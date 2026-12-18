@@ -5,8 +5,11 @@ it, and the transcript is POSTed to a webhook (Make, Zapier, n8n or any generic 
 
 ## Status
 
-Plan 1 is done: the core library (`crates/scribehook-core`) and a developer CLI
-(`crates/scribehook-dev`) for manual end-to-end checks. The desktop app is planned next.
+The core library and a developer CLI work and are tested; the tray app is not built yet.
+Until then, the CLI is the way to try the whole flow end to end.
+
+- `crates/scribehook-core`: recording, transcription, delivery, queue, settings, secrets.
+- `crates/scribehook-dev`: the `scribehook-dev` command-line tool.
 
 ## Building
 
@@ -21,7 +24,15 @@ cargo build --workspace
 cargo test --workspace
 ```
 
-## Manual checks
+The tests need no network, microphone or credentials. The few that would touch real
+hardware or Credential Manager are `#[ignore]`d (the latter use a throwaway
+`ScribeHook-test` service).
 
+## Trying it
+
+```powershell
+cargo run -p scribehook-dev -- --help
+```
+
+The CLI keeps its secrets in a development Credential Manager service, never the app's.
 Hardware and network scenarios are in [docs/manual-checks.md](docs/manual-checks.md).
-Run the CLI with `cargo run -p scribehook-dev -- --help`.
