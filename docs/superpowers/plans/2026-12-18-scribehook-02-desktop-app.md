@@ -322,7 +322,7 @@ Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting�
 
 ---
 
-### Task 10: Tray icon and menu
+### Task 10: Tray icon and menu — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/tray.rs`, `ui/main_pump.rs` (main-thread `SetTimer` callback); Test unit tests
 
