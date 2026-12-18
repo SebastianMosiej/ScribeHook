@@ -245,7 +245,7 @@ Rules (spec §6.1, §6.7, §6.8a):
 
 ---
 
-### Task 8: Controller runtime + pipeline host (threads and channels) — 🔄 in progress on `feat/desktop`
+### Task 8: Controller runtime + pipeline host (threads and channels) — ✅ done: `e627c42`, `a06220e`, `f8d9736` on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/runtime/mod.rs` (`join_logged`), `runtime/pipeline_host.rs`, `runtime/control.rs` (the controller thread), `runtime/snapshot.rs`; Test `crates/scribehook-app/tests/pipeline_host.rs` (wiremock as in core `tests/pipeline.rs`), `tests/runtime.rs` (controller thread with a fake capture source and a pipeline channel)
 
@@ -292,9 +292,9 @@ impl ControlThread { pub fn spawn(deps: ControlDeps, channel: (Sender<ControlMsg
 // store points at the new root before the reply (Task 15 saves work_dir only after Ok). A failed free-space probe counts as plenty
 // (the recorder still guards the disk). Sends DeviceChanged once at startup. Start order: channel → PipelineHost::spawn → recorder/watcher → ControlThread::spawn.
 ```
-- [ ] **Step 1: Failing tests:** `host_delivers_enqueued_job_and_reports_summary`; `host_reconfigure_requeues_config_failures` (401 first → Failed/Config; Reconfigure with a fixed key → Delivered); `host_delete_failed_updates_summary`; `host_relocate_moves_pending_jobs_and_new_jobs_land_in_new_root` (a job created in the reported root after the move is processed there); `host_relocate_failure_is_reported_and_keeps_the_root`; `host_shutdown_keeps_the_job_and_a_new_host_resumes_it`; `host_wakes_for_retry_without_commands` (fake clock + 20 ms `max_wait`); `host_reports_its_state_at_startup`. `tests/runtime.rs`: `hotkey_records_and_enqueues_the_job`, `discard_removes_the_job_directory`, `pipeline_status_fills_the_snapshot_and_forwards_queue_events`, `relocate_moves_new_jobs_to_the_new_folder_before_answering`, `relocate_is_refused_while_recording`, `quit_when_idle_exits_and_ends_the_thread`.
-- [ ] **Step 2–4:** FAIL (both test files failed to compile before the modules existed; the review-fix tests were written with the fixes) → implement → PASS. End to end with the real UI in Task 9.
-- [ ] **Step 5:** Commits `Add the pipeline host: the worker on its own thread, driven by commands`, `Add the controller thread that executes the controller's effects`.
+- [x] **Step 1: Failing tests:** `host_delivers_enqueued_job_and_reports_summary`; `host_reconfigure_requeues_config_failures` (401 first → Failed/Config; Reconfigure with a fixed key → Delivered); `host_delete_failed_updates_summary`; `host_relocate_moves_pending_jobs_and_new_jobs_land_in_new_root` (a job created in the reported root after the move is processed there); `host_relocate_failure_is_reported_and_keeps_the_root`; `host_shutdown_keeps_the_job_and_a_new_host_resumes_it`; `host_wakes_for_retry_without_commands` (fake clock + 20 ms `max_wait`); `host_reports_its_state_at_startup`. `tests/runtime.rs`: `hotkey_records_and_enqueues_the_job`, `discard_removes_the_job_directory`, `pipeline_status_fills_the_snapshot_and_forwards_queue_events`, `relocate_moves_new_jobs_to_the_new_folder_before_answering`, `relocate_is_refused_while_recording`, `quit_when_idle_exits_and_ends_the_thread`.
+- [x] **Step 2–4:** FAIL (both test files failed to compile before the modules existed; the review-fix tests were written with the fixes) → implement → PASS. End to end with the real UI in Task 9.
+- [x] **Step 5:** Commits `Add the pipeline host: the worker on its own thread, driven by commands`, `Add the controller thread that executes the controller's effects`.
 
 ---
 
