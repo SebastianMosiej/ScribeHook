@@ -172,12 +172,14 @@ pub enum ConfirmAction {
         /// How many.
         n: usize,
     },
-    /// Quit while a recording runs or recordings wait to be sent.
+    /// Quit while a recording runs, recordings wait to be sent or settings are unsaved.
     QuitWithWork {
         /// Recordings waiting to be sent.
         pending: usize,
         /// A recording is in progress.
         recording: bool,
+        /// The settings window has unsaved changes.
+        unsaved: bool,
     },
 }
 
@@ -359,6 +361,7 @@ mod tests {
                     ConfirmAction::QuitWithWork {
                         pending: n,
                         recording: false,
+                        unsaved: false,
                     },
                 ] {
                     let text = confirm_text(lang, action);
@@ -373,6 +376,7 @@ mod tests {
                 ConfirmAction::QuitWithWork {
                     pending: 0,
                     recording: true,
+                    unsaved: false,
                 },
             );
             let both = confirm_text(
@@ -380,9 +384,19 @@ mod tests {
                 ConfirmAction::QuitWithWork {
                     pending: 2,
                     recording: true,
+                    unsaved: false,
                 },
             );
             assert!(both.len() > recording.len(), "{lang:?}: {both}");
+            let unsaved = confirm_text(
+                lang,
+                ConfirmAction::QuitWithWork {
+                    pending: 2,
+                    recording: true,
+                    unsaved: true,
+                },
+            );
+            assert!(unsaved.len() > both.len(), "{lang:?}: {unsaved}");
             assert!(archive_summary(lang, 7, 1_900_000_000).contains('7'));
         }
     }

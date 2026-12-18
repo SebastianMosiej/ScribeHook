@@ -52,6 +52,7 @@ use crate::ui::disk_blocked::{self, DiskBlockedAction};
 use crate::ui::draft::{self, ApplyError};
 use crate::ui::main_window::{MainWindow, MoveState, WindowAction, WindowView};
 use crate::ui::missing_mic::{self, MissingMicAction};
+use crate::ui::quit::{self, QuitAsk};
 use crate::ui::tab_status::StatusAction;
 use crate::ui::widget;
 use crate::win::main_pump::MainPump;
@@ -386,6 +387,11 @@ struct App {
     missing_mic: Option<Dialog<Vec<(DeviceInfo, MicGroup)>>>,
     /// The disk-blocked window, while open: free space and the block value.
     disk_blocked: Option<Dialog<(u64, u64)>>,
+    /// The question before quitting, while it is shown.
+    quit_ask: Option<QuitAsk>,
+    /// Quit once the running queue move has answered (the controller thread is busy
+    /// with it).
+    quit_after_move: bool,
 }
 
 impl App {
@@ -502,6 +508,8 @@ impl App {
             unsaved_move: false,
             missing_mic: None,
             disk_blocked: None,
+            quit_ask: None,
+            quit_after_move: false,
         };
         for n in s.notices {
             app.notify(n);
@@ -567,6 +575,55 @@ impl App {
             self.main.on_hide();
         }
         self.root_shown = shown;
+    }
+
+    /// ✕ on the main window: to the tray when the user chose so and there is a tray to
+    /// come back from, otherwise a quit.
+    fn on_close(&mut self) {
+        if self.main.draft.base().close_to_tray && self.tray.is_some() {
+            if let Some(h) = self.root() {
+                win::hide(h);
+            }
+            // Not left to the visibility poll: it needs a pass, which a hidden window
+            // may not get.
+            self.main.on_hide();
+            self.root_shown = false;
+        } else {
+            self.request_quit();
+        }
+    }
+
+    /// A quit was asked for (tray Quit, or ✕ without close-to-tray): at once when nothing
+    /// would be interrupted, otherwise after a question in the main window. A running
+    /// transcription test is not work: quitting discards it.
+    fn request_quit(&mut self) {
+        if matches!(self.relocation, Some(Relocation::Moving { .. })) {
+            self.quit_after_move = true;
+            return;
+        }
+        let (pending, recording) = self
+            .snapshot
+            .read()
+            .map(|s| {
+                let idle = matches!(s.phase, RecPhaseView::Idle | RecPhaseView::Saved);
+                (s.queue.pending, !idle)
+            })
+            .unwrap_or_default();
+        let unsaved = self.main.draft.is_dirty() || self.unsaved_move;
+        match quit::ask(pending, recording, unsaved) {
+            None => self.quit_now(),
+            Some(ask) => {
+                self.quit_ask = Some(ask);
+                self.open_main_window(None);
+            }
+        }
+    }
+
+    /// Quits: the controller stops a recording (it is kept and queued) and answers with
+    /// `Effect::Exit`, which runs [`Self::quit`].
+    fn quit_now(&self) {
+        // Fails only once the controller has ended, which quits anyway.
+        let _ = self.to_control.send(ControlMsg::Input(Input::Quit));
     }
 
     /// Shows the main window in front, on `tab` (`None`: the tab it was on).
@@ -770,7 +827,8 @@ impl App {
                 }
             }
             // Sent to the controller by the menu handler.
-            MenuId::RecordStop | MenuId::Quit => {}
+            MenuId::Quit => self.request_quit(),
+            MenuId::RecordStop => {}
         }
     }
 
@@ -998,9 +1056,7 @@ fn start_tray(
             Some(MenuId::RecordStop) => {
                 let _ = control.send(ControlMsg::Input(Input::Hotkey));
             }
-            Some(MenuId::Quit) => {
-                let _ = control.send(ControlMsg::Input(Input::Quit));
-            }
+
             Some(id) => {
                 let _ = menu_tx.send(id);
                 menu_ctx.request_repaint();
@@ -1073,10 +1129,13 @@ impl eframe::App for App {
         self.settle_root(ctx);
         self.track_root_visibility();
         self.poll_relocation(ctx);
-        // For now closing the window quits (there is no tray to reopen it from yet).
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            let _ = self.to_control.send(ControlMsg::Input(Input::Quit));
+            self.on_close();
+        }
+        if self.quit_after_move && !matches!(self.relocation, Some(Relocation::Moving { .. })) {
+            self.quit_after_move = false;
+            self.request_quit();
         }
         while let Ok(e) = self.ui_events.try_recv() {
             self.on_ui_event(ctx, e);
@@ -1137,6 +1196,16 @@ impl eframe::App for App {
             }
             Some(WindowAction::Status(a)) => self.on_status_action(a),
             None => {}
+        }
+        if let Some(ask) = self.quit_ask {
+            match quit::draw(ui, ask, self.lang) {
+                Some(true) => {
+                    self.quit_ask = None;
+                    self.quit_now();
+                }
+                Some(false) => self.quit_ask = None,
+                None => {}
+            }
         }
         let ctx = ui.ctx().clone();
         self.draw_dialogs(&ctx);

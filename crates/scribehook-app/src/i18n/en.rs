@@ -351,7 +351,11 @@ impl Catalog for En {
             ConfirmAction::ClearArchive { n } => {
                 format!("Delete {n} archived note{} (audio and transcripts)?", s(n))
             }
-            ConfirmAction::QuitWithWork { pending, recording } => {
+            ConfirmAction::QuitWithWork {
+                pending,
+                recording,
+                unsaved,
+            } => {
                 let mut text = String::new();
                 if recording {
                     text.push_str(
@@ -364,6 +368,9 @@ impl Catalog for En {
                         "{pending} recording{} {verb} to be sent; sending resumes at the next start. ",
                         s(pending)
                     ));
+                }
+                if unsaved {
+                    text.push_str("Unsaved settings changes will be lost. ");
                 }
                 text.push_str("Quit anyway?");
                 text

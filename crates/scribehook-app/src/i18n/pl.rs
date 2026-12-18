@@ -381,7 +381,11 @@ impl Catalog for Pl {
                 Plural::Few => format!("Usunąć {n} notatki z archiwum (nagrania i transkrypcje)?"),
                 Plural::Many => format!("Usunąć {n} notatek z archiwum (nagrania i transkrypcje)?"),
             },
-            ConfirmAction::QuitWithWork { pending, recording } => {
+            ConfirmAction::QuitWithWork {
+                pending,
+                recording,
+                unsaved,
+            } => {
                 let mut text = String::new();
                 if recording {
                     text.push_str(
@@ -394,6 +398,9 @@ impl Catalog for Pl {
                         Plural::Few => format!("{pending} nagrania czekają na wysłanie; wysyłanie wznowi się po następnym uruchomieniu. "),
                         Plural::Many => format!("{pending} nagrań czeka na wysłanie; wysyłanie wznowi się po następnym uruchomieniu. "),
                     });
+                }
+                if unsaved {
+                    text.push_str("Niezapisane zmiany ustawień zostaną utracone. ");
                 }
                 text.push_str("Zakończyć mimo to?");
                 text
