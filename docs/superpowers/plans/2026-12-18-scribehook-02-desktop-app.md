@@ -567,7 +567,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 ---
 
-### Task 19: Background checks and housekeeping
+### Task 19: Background checks and housekeeping — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `runtime/disk.rs`; Modify `runtime/control.rs`, `runtime/snapshot.rs`; Test unit tests in `runtime/disk.rs`, `tests/runtime.rs`
 
