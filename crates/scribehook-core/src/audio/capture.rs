@@ -8,7 +8,9 @@ use windows::Win32::Foundation::E_FAIL;
 /// Native format of a started capture stream (samples are interleaved `f32`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureFormat {
+    /// Native device rate in Hz; the recorder resamples from it.
     pub sample_rate: u32,
+    /// Channels per interleaved frame; the recorder downmixes them to mono.
     pub channels: u16,
 }
 
@@ -107,7 +109,8 @@ pub struct WasapiSource {
 unsafe impl Send for WasapiSource {}
 
 impl WasapiSource {
-    /// A source with no device; call [`CaptureSource::open`] on the recorder thread.
+    /// A source with no device. Hand it to the recorder unopened: `open` must run on the
+    /// recorder thread (the `Send` impl relies on it holding no COM objects when moved).
     pub fn new() -> Self {
         Self::default()
     }

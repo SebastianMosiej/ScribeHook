@@ -27,11 +27,18 @@ pub enum RecorderCommand {
     /// Open (pre-initialise) the device. While recording, it is applied after the
     /// recording ends.
     Prepare { device_id: String },
-    /// Start recording into `path`. Requires a successful `Prepare`.
+    /// Start recording into `path`. Requires a successful `Prepare`. On failure an
+    /// `Error` is emitted and no WAV is left behind.
     Start {
+        /// WAV to create (truncated if it exists).
         path: PathBuf,
+        /// Output sample rate of the WAV.
         quality: Quality,
+        /// Limit measured in written audio (not wall time); reaching it ends the
+        /// recording with `LimitReached`.
         max_duration: Duration,
+        /// Free-space floor: checked every `disk_check_interval`; below it the recording
+        /// ends with `DiskBlocked`.
         block_bytes: u64,
     },
     /// Stop, finish and keep the WAV.
@@ -42,29 +49,33 @@ pub enum RecorderCommand {
 
 /// Events from the recorder thread.
 ///
-/// A `duration_ms` of 0 means nothing was recorded: the WAV has already been deleted and
-/// the orchestrator must not create a job for it.
+/// Orchestration contract:
+/// - Every ending that keeps audio carries `duration_ms` (`Stopped`, `DeviceLost`,
+///   `LimitReached`, `DiskBlocked`, `Interrupted`).
+/// - `duration_ms: 0` means no sample was written: the WAV has already been deleted and
+///   no job must be created for it.
+/// - A plain `Error` means nothing was kept: a failed `Prepare` or `Start`, `NotPrepared`,
+///   or `MicNotResponding`. A failed `Start` leaves no WAV, so the caller removes its job
+///   directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecorderEvent {
+    /// `Prepare` succeeded (also when a deferred `Prepare` is applied after a recording).
+    Prepared { device_name: String },
     /// The first captured audio has been written.
-    Live {
-        device_name: String,
-    },
-    Stopped {
-        duration_ms: u64,
-    },
+    Live { device_name: String },
+    /// Ended by `Stop` (or by dropping the handle); the WAV is kept.
+    Stopped { duration_ms: u64 },
     /// The device disappeared; the partial WAV is kept. A new `Prepare` is needed.
-    DeviceLost {
-        duration_ms: u64,
-    },
-    LimitReached {
-        duration_ms: u64,
-    },
+    DeviceLost { duration_ms: u64 },
+    /// The written audio reached `max_duration`; the WAV is kept and holds exactly that.
+    LimitReached { duration_ms: u64 },
     /// Free space fell below `block_bytes`; the WAV is kept.
-    DiskBlocked {
-        duration_ms: u64,
-    },
-    /// The recording (or the command) failed. After a WAV write error the WAV is kept.
+    DiskBlocked { duration_ms: u64 },
+    /// The recording ended on a failure but the WAV is kept: a source read error (a new
+    /// `Prepare` is then needed) or a WAV write/finish error
+    /// (`Io { op: "wav_write" | "wav_finish", .. }`).
+    Interrupted { duration_ms: u64, error: AudioError },
+    /// A command failed and nothing was kept (see the contract above).
     Error(AudioError),
 }
 
@@ -73,6 +84,7 @@ pub enum RecorderEvent {
 pub struct RecorderOptions {
     /// Free-space probe for the disk guard.
     pub free_bytes: fn(&Path) -> io::Result<u64>,
+    /// How often `free_bytes` is probed while recording.
     pub disk_check_interval: Duration,
 }
 
@@ -88,7 +100,8 @@ impl Default for RecorderOptions {
 /// Owner side of the recorder thread.
 ///
 /// Dropping it disconnects the command channel: the thread finishes any active
-/// recording (keeping the WAV) and exits; `drop` waits for that.
+/// recording (keeping the WAV) and exits. `drop` blocks until the thread has ended, so
+/// drop it off the UI thread or at shutdown.
 pub struct RecorderHandle {
     commands: Option<Sender<RecorderCommand>>,
     events: Receiver<RecorderEvent>,
@@ -96,6 +109,7 @@ pub struct RecorderHandle {
 }
 
 impl RecorderHandle {
+    /// Queue a command; it never blocks. Dropped with a warning if the thread is gone.
     pub fn send(&self, c: RecorderCommand) {
         let sent = self.commands.as_ref().is_some_and(|tx| tx.send(c).is_ok());
         if !sent {
@@ -103,6 +117,7 @@ impl RecorderHandle {
         }
     }
 
+    /// Events from the recorder thread, in the order they happened.
     pub fn events(&self) -> &Receiver<RecorderEvent> {
         &self.events
     }
@@ -120,12 +135,15 @@ impl Drop for RecorderHandle {
 }
 
 /// Spawns the recorder thread with the default options.
+///
+/// Hand over a source that has not been opened yet: `open` must run on the recorder thread
+/// (see [`WasapiSource`](super::capture::WasapiSource)).
 pub fn spawn_recorder(source: Box<dyn CaptureSource>) -> RecorderHandle {
     spawn_recorder_with(source, RecorderOptions::default())
 }
 
 /// Spawns the recorder thread. COM (MTA) is initialised on that thread, and the source is
-/// only ever used there.
+/// only ever used there. As with [`spawn_recorder`], the source must not be opened yet.
 pub fn spawn_recorder_with(
     source: Box<dyn CaptureSource>,
     opts: RecorderOptions,
@@ -180,26 +198,19 @@ enum End {
     DeviceLost,
     LimitReached,
     DiskBlocked,
-    /// Writing the WAV failed: finish best-effort and keep the file.
-    WriteFailed(io::ErrorKind),
-    /// The source failed mid-recording.
-    Failed(AudioError),
+    /// The source failed mid-recording (not a device loss); the client is presumed dead.
+    ReadFailed(AudioError),
+    /// Writing the WAV failed; finish best-effort and keep the file.
+    WriteFailed(AudioError),
 }
 
-impl End {
-    fn into_event(self, duration_ms: u64) -> RecorderEvent {
-        match self {
-            End::Stopped => RecorderEvent::Stopped { duration_ms },
-            End::DeviceLost => RecorderEvent::DeviceLost { duration_ms },
-            End::LimitReached => RecorderEvent::LimitReached { duration_ms },
-            End::DiskBlocked => RecorderEvent::DiskBlocked { duration_ms },
-            End::WriteFailed(kind) => RecorderEvent::Error(AudioError::Io {
-                op: "wav_write",
-                kind,
-            }),
-            End::Failed(e) => RecorderEvent::Error(e),
-        }
-    }
+/// Outcome of one read-and-write step.
+enum Step {
+    Wrote,
+    Nothing,
+    Lost,
+    ReadFailed(AudioError),
+    WriteFailed(AudioError),
 }
 
 struct Active {
@@ -218,7 +229,7 @@ struct Active {
 }
 
 impl Active {
-    /// Downmix, resample and write, never past `max_samples`.
+    /// Write already-resampled mono samples, never past `max_samples`.
     fn write(&mut self, mono: &[f32]) -> io::Result<()> {
         let room = usize::try_from(self.max_samples - self.written).unwrap_or(usize::MAX);
         let chunk = &mono[..mono.len().min(room)];
@@ -233,12 +244,31 @@ impl Active {
         self.channels = format.channels;
         Ok(())
     }
+
+    /// One source read, then downmix, resample and write.
+    fn capture_step(&mut self, source: &mut dyn CaptureSource, buf: &mut Vec<f32>) -> Step {
+        buf.clear();
+        match source.read(buf) {
+            Err(e) => Step::ReadFailed(e),
+            Ok(ReadOutcome::DeviceLost) => Step::Lost,
+            Ok(ReadOutcome::Data) if !buf.is_empty() => {
+                let mono = downmix(buf, self.channels);
+                let out = self.resampler.process(&mono);
+                match self.write(&out) {
+                    Ok(()) => Step::Wrote,
+                    Err(e) => Step::WriteFailed(io_error("wav_write")(e)),
+                }
+            }
+            Ok(_) => Step::Nothing,
+        }
+    }
 }
 
 struct Recorder {
     source: Box<dyn CaptureSource>,
     opts: RecorderOptions,
     events: Sender<RecorderEvent>,
+    /// Id of the last `Prepare`; always `Some` while `prepared`.
     device_id: Option<String>,
     prepared: bool,
     pending_prepare: Option<String>,
@@ -306,7 +336,10 @@ impl Recorder {
                 block_bytes,
             } => self.start(path, quality, max_duration, block_bytes),
             RecorderCommand::Stop if recording => self.finish(End::Stopped),
-            RecorderCommand::Discard if recording => self.discard(),
+            RecorderCommand::Discard if recording => {
+                self.stop_and_delete();
+                self.after_recording();
+            }
             RecorderCommand::Stop | RecorderCommand::Discard => {
                 tracing::warn!("Stop/Discard while idle ignored");
             }
@@ -315,7 +348,12 @@ impl Recorder {
 
     fn prepare(&mut self, device_id: String) {
         match self.source.open(&device_id) {
-            Ok(()) => self.prepared = true,
+            Ok(()) => {
+                self.prepared = true;
+                self.emit(RecorderEvent::Prepared {
+                    device_name: self.source.device_name(),
+                });
+            }
             Err(e) => {
                 self.prepared = false;
                 tracing::warn!(error = %e, "capture device open failed");
@@ -349,6 +387,8 @@ impl Recorder {
             Ok(v) => v,
             Err(e) => {
                 self.source.stop();
+                // A failed Start leaves no WAV behind.
+                remove_wav(&path);
                 self.emit(RecorderEvent::Error(e));
                 return;
             }
@@ -371,33 +411,25 @@ impl Recorder {
         });
     }
 
-    /// One read from the source, then the watchdog, limit and disk checks.
+    /// One read from the source, then the limit, watchdog and disk checks.
     fn pump(&mut self) {
         let Some(a) = self.active.as_mut() else {
             return;
         };
-        self.buf.clear();
-        match self.source.read(&mut self.buf) {
-            Err(e) => return self.finish(End::Failed(e)),
-            Ok(ReadOutcome::DeviceLost) => return self.finish(End::DeviceLost),
-            Ok(ReadOutcome::Data) if !self.buf.is_empty() => {
-                let mono = downmix(&self.buf, a.channels);
-                let out = a.resampler.process(&mono);
-                if let Err(e) = a.write(&out) {
-                    return self.finish(End::WriteFailed(e.kind()));
-                }
-                if !a.live {
-                    a.live = true;
-                    let _ = self.events.send(RecorderEvent::Live {
-                        device_name: self.source.device_name(),
-                    });
-                }
+        match a.capture_step(&mut *self.source, &mut self.buf) {
+            Step::ReadFailed(e) => return self.finish(End::ReadFailed(e)),
+            Step::Lost => return self.finish(End::DeviceLost),
+            Step::WriteFailed(e) => return self.finish(End::WriteFailed(e)),
+            Step::Wrote if !a.live => {
+                a.live = true;
+                // `a` still borrows `self.active`, so send through the field rather than
+                // `self.emit` (which borrows all of `self`).
+                let _ = self.events.send(RecorderEvent::Live {
+                    device_name: self.source.device_name(),
+                });
             }
-            Ok(_) => {}
+            Step::Wrote | Step::Nothing => {}
         }
-        let Some(a) = self.active.as_mut() else {
-            return;
-        };
         if a.written >= a.max_samples {
             return self.finish(End::LimitReached);
         }
@@ -429,8 +461,11 @@ impl Recorder {
         tracing::warn!("no capture data after start; re-opening the device");
         a.retried = true;
         self.source.stop();
-        let id = self.device_id.clone().unwrap_or_default();
-        let restarted = self.source.open(&id).and_then(|()| {
+        let id = self
+            .device_id
+            .as_deref()
+            .expect("a recording starts only when prepared, and Prepare stores the id");
+        let restarted = self.source.open(id).and_then(|()| {
             let format = self.source.start()?;
             a.reformat(format)
         });
@@ -443,64 +478,77 @@ impl Recorder {
         }
     }
 
-    /// End a recording that has no audio: delete the WAV and report `e`.
-    fn abandon(&mut self, e: AudioError) {
+    /// Stop the source, close and delete the WAV of the active recording, if any.
+    fn stop_and_delete(&mut self) {
         let Some(a) = self.active.take() else {
             return;
         };
         self.source.stop();
         drop(a.sink);
         remove_wav(&a.path);
+    }
+
+    /// End a recording that has no audio: delete the WAV and report `e`.
+    fn abandon(&mut self, e: AudioError) {
+        self.stop_and_delete();
         self.emit(RecorderEvent::Error(e));
         self.after_recording();
     }
 
-    fn discard(&mut self) {
-        let Some(a) = self.active.take() else {
-            return;
-        };
-        self.source.stop();
-        drop(a.sink);
-        remove_wav(&a.path);
-        self.after_recording();
-    }
-
-    /// Flush the resampler, finish the WAV and report. A WAV with 0 ms of audio is
-    /// deleted (the event then carries `duration_ms: 0`), except after a write error.
+    /// Finish the WAV and report. On `Stop` (and handle drop) the source is read once
+    /// more first, so audio captured since the last read is kept. Then the resampler is
+    /// flushed. A WAV with 0 samples is deleted (the event carries `duration_ms: 0`).
     fn finish(&mut self, end: End) {
         let Some(mut a) = self.active.take() else {
             return;
         };
+        let end = match end {
+            End::Stopped => match a.capture_step(&mut *self.source, &mut self.buf) {
+                Step::WriteFailed(e) => End::WriteFailed(e),
+                // Empty, a device loss or a read error here: a plain finish.
+                _ => End::Stopped,
+            },
+            other => other,
+        };
         self.source.stop();
-        let tail = a.resampler.flush();
-        let tail_written = a.write(&tail);
-        let result = tail_written.and(a.sink.finish());
-        match &end {
+        let mut error = match end {
             End::DeviceLost => {
                 tracing::warn!("capture device lost; partial WAV kept");
                 self.prepared = false;
+                None
             }
-            End::Failed(e) => tracing::warn!(error = %e, "capture failed; partial WAV kept"),
-            End::WriteFailed(kind) => tracing::warn!(?kind, "WAV write failed; file kept"),
-            _ => {}
+            End::ReadFailed(ref e) => {
+                tracing::warn!(error = %e, "capture failed; partial WAV kept");
+                self.prepared = false;
+                Some(e.clone())
+            }
+            End::WriteFailed(ref e) => {
+                tracing::warn!(error = %e, "WAV write failed; file kept");
+                Some(e.clone())
+            }
+            _ => None,
+        };
+        let tail = a.resampler.flush();
+        if let Err(e) = a.write(&tail) {
+            error.get_or_insert(io_error("wav_write")(e));
         }
-        let event = match result {
-            Ok(duration_ms) => {
-                if duration_ms == 0 && !matches!(end, End::WriteFailed(_)) {
-                    remove_wav(&a.path);
-                }
-                end.into_event(duration_ms)
-            }
-            Err(e) => {
-                tracing::warn!(kind = ?e.kind(), "finishing the WAV failed; file kept");
-                let kind = match end {
-                    End::WriteFailed(kind) => kind,
-                    _ => e.kind(),
-                };
-                RecorderEvent::Error(AudioError::Io {
-                    op: "wav_write",
-                    kind,
-                })
+        let samples = a.sink.samples();
+        let duration_ms = a.sink.duration_ms();
+        if let Err(e) = a.sink.finish() {
+            tracing::warn!(kind = ?e.kind(), "finishing the WAV failed; file kept");
+            error.get_or_insert(io_error("wav_finish")(e));
+        }
+        if samples == 0 {
+            remove_wav(&a.path);
+        }
+        let event = match (error, end) {
+            (Some(error), _) => RecorderEvent::Interrupted { duration_ms, error },
+            (None, End::Stopped) => RecorderEvent::Stopped { duration_ms },
+            (None, End::DeviceLost) => RecorderEvent::DeviceLost { duration_ms },
+            (None, End::LimitReached) => RecorderEvent::LimitReached { duration_ms },
+            (None, End::DiskBlocked) => RecorderEvent::DiskBlocked { duration_ms },
+            (None, End::ReadFailed(error) | End::WriteFailed(error)) => {
+                RecorderEvent::Interrupted { duration_ms, error }
             }
         };
         self.emit(event);

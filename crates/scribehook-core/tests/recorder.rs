@@ -2,8 +2,8 @@ use crossbeam_channel::RecvTimeoutError;
 use scribehook_core::audio::AudioError;
 use scribehook_core::audio::capture::{CaptureFormat, CaptureSource, ReadOutcome};
 use scribehook_core::audio::recorder::{
-    RecorderCommand, RecorderEvent, RecorderHandle, RecorderOptions, spawn_recorder,
-    spawn_recorder_with,
+    RecorderCommand, RecorderEvent, RecorderHandle, RecorderOptions, START_WATCHDOG,
+    spawn_recorder, spawn_recorder_with,
 };
 use scribehook_core::audio::wav::pcm_data_range;
 use scribehook_core::settings::Quality;
@@ -29,7 +29,16 @@ struct FakeConfig {
     lose_after_reads: Option<usize>,
     /// `read` never returns data.
     never_data: bool,
+    /// After this many `Data` reads, `read` returns `Err(READ_ERROR)`.
+    err_after_reads: Option<usize>,
+    /// The n-th `open` (1-based) and every later one fails with `DeviceNotFound`.
+    fail_open_from: Option<usize>,
 }
+
+const READ_ERROR: AudioError = AudioError::Backend {
+    op: "read",
+    code: 0x8000_4005_u32 as i32,
+};
 
 /// 44.1 kHz stereo sine paced by real elapsed time, so durations track the wall clock.
 struct FakeSource {
@@ -58,7 +67,10 @@ impl FakeSource {
 
 impl CaptureSource for FakeSource {
     fn open(&mut self, _device_id: &str) -> Result<(), AudioError> {
-        self.opens.fetch_add(1, Ordering::SeqCst);
+        let n = self.opens.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.cfg.fail_open_from.is_some_and(|from| n >= from) {
+            return Err(AudioError::DeviceNotFound);
+        }
         Ok(())
     }
 
@@ -91,6 +103,13 @@ impl CaptureSource for FakeSource {
         {
             return Ok(ReadOutcome::DeviceLost);
         }
+        if self
+            .cfg
+            .err_after_reads
+            .is_some_and(|n| self.data_reads >= n)
+        {
+            return Err(READ_ERROR);
+        }
         let due = (from.elapsed().as_secs_f64() * f64::from(FAKE_RATE)) as u64;
         if due <= self.frames_out {
             return Ok(ReadOutcome::Empty);
@@ -122,10 +141,22 @@ fn start_cmd(path: &Path, max_duration: Duration) -> RecorderCommand {
     }
 }
 
-fn prepare(h: &RecorderHandle) {
+fn send_prepare(h: &RecorderHandle) {
     h.send(RecorderCommand::Prepare {
         device_id: "fake-id".into(),
     });
+}
+
+fn expect_prepared(h: &RecorderHandle) {
+    match recv(h) {
+        RecorderEvent::Prepared { device_name } => assert_eq!(device_name, FAKE_NAME),
+        other => panic!("expected Prepared, got {other:?}"),
+    }
+}
+
+fn prepare(h: &RecorderHandle) {
+    send_prepare(h);
+    expect_prepared(h);
 }
 
 fn recv(h: &RecorderHandle) -> RecorderEvent {
@@ -172,12 +203,18 @@ fn start_emits_live_then_stop_writes_wav() {
     h.send(start_cmd(&p, LONG));
     expect_live(&h);
     std::thread::sleep(Duration::from_millis(600));
-    let elapsed = t0.elapsed().as_millis() as u64;
+    let before_stop = t0.elapsed().as_millis() as u64;
     h.send(RecorderCommand::Stop);
     let RecorderEvent::Stopped { duration_ms } = recv(&h) else {
         panic!("expected Stopped")
     };
-    assert_near(duration_ms, elapsed);
+    let after_stop = t0.elapsed().as_millis() as u64;
+    // Audio runs from Start until Stop is processed, somewhere in [before, after].
+    assert!(
+        duration_ms + TOLERANCE_MS as u64 >= before_stop
+            && duration_ms <= after_stop + TOLERANCE_MS as u64,
+        "{duration_ms} ms outside [{before_stop}, {after_stop}] ± {TOLERANCE_MS} ms"
+    );
     assert_eq!(wav_ms(&p), duration_ms);
 }
 
@@ -246,8 +283,13 @@ fn watchdog_reinitialises_when_first_start_gives_no_data() {
     });
     let h = spawn_recorder(Box::new(src));
     prepare(&h);
+    let t0 = Instant::now();
     h.send(start_cmd(&p, LONG));
     expect_live(&h);
+    assert!(
+        t0.elapsed() >= START_WATCHDOG,
+        "Live only after the watchdog re-open"
+    );
     assert_eq!(opens.load(Ordering::SeqCst), 2, "Prepare + one re-open");
     h.send(RecorderCommand::Stop);
     let RecorderEvent::Stopped { duration_ms } = recv(&h) else {
@@ -268,7 +310,8 @@ fn watchdog_gives_up_with_mic_not_responding() {
     let t0 = Instant::now();
     h.send(start_cmd(&p, LONG));
     assert_eq!(recv(&h), RecorderEvent::Error(AudioError::MicNotResponding));
-    assert_near(t0.elapsed().as_millis() as u64, 1000);
+    let ms = t0.elapsed().as_millis();
+    assert!((950..=1500).contains(&ms), "gave up after {ms} ms");
     assert_eq!(opens.load(Ordering::SeqCst), 2);
     assert!(!p.exists(), "empty WAV must be deleted");
 }
@@ -302,7 +345,10 @@ fn disk_guard_stops_and_keeps_wav() {
     assert_eq!(wav_ms(&p), duration_ms);
 }
 
+static FAILING_PROBES: AtomicUsize = AtomicUsize::new(0);
+
 fn failing_free(_: &Path) -> io::Result<u64> {
+    FAILING_PROBES.fetch_add(1, Ordering::SeqCst);
     Err(io::Error::other("probe failed"))
 }
 
@@ -324,6 +370,10 @@ fn disk_probe_error_does_not_stop() {
         h.events().recv_timeout(Duration::from_millis(400)),
         Err(RecvTimeoutError::Timeout),
         "a probe error must not stop the recording"
+    );
+    assert!(
+        FAILING_PROBES.load(Ordering::SeqCst) > 0,
+        "probe was called"
     );
     h.send(RecorderCommand::Stop);
     let RecorderEvent::Stopped { duration_ms } = recv(&h) else {
@@ -374,6 +424,110 @@ fn dropping_handle_finishes_recording() {
     let (offset, len) = pcm_data_range(&p).unwrap();
     assert_eq!(offset + len, std::fs::metadata(&p).unwrap().len());
     assert!(wav_ms(&p) >= 200);
+}
+
+#[test]
+fn read_error_mid_recording_keeps_wav_with_duration() {
+    let (_dir, p) = tmp_wav();
+    let (src, _) = FakeSource::new(FakeConfig {
+        err_after_reads: Some(20),
+        ..FakeConfig::default()
+    });
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    expect_live(&h);
+    let RecorderEvent::Interrupted { duration_ms, error } = recv(&h) else {
+        panic!("expected Interrupted")
+    };
+    assert_eq!(error, READ_ERROR);
+    assert!(duration_ms > 0);
+    assert_eq!(wav_ms(&p), duration_ms);
+    // The client is presumed dead: a new Prepare is required.
+    let (_dir2, p2) = tmp_wav();
+    h.send(start_cmd(&p2, LONG));
+    assert_eq!(recv(&h), RecorderEvent::Error(AudioError::NotPrepared));
+}
+
+#[test]
+fn prepare_emits_prepared() {
+    let (src, opens) = FakeSource::new(FakeConfig::default());
+    let h = spawn_recorder(Box::new(src));
+    send_prepare(&h);
+    expect_prepared(&h);
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn failed_prepare_emits_error() {
+    let (src, _) = FakeSource::new(FakeConfig {
+        fail_open_from: Some(1),
+        ..FakeConfig::default()
+    });
+    let h = spawn_recorder(Box::new(src));
+    send_prepare(&h);
+    assert_eq!(recv(&h), RecorderEvent::Error(AudioError::DeviceNotFound));
+}
+
+#[test]
+fn prepare_during_recording_is_deferred_until_it_ends() {
+    let (_dir, p) = tmp_wav();
+    let (src, opens) = FakeSource::new(FakeConfig::default());
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    expect_live(&h);
+    send_prepare(&h);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        1,
+        "not applied while recording"
+    );
+    h.send(RecorderCommand::Stop);
+    let RecorderEvent::Stopped { duration_ms } = recv(&h) else {
+        panic!("expected Stopped first")
+    };
+    assert_eq!(wav_ms(&p), duration_ms);
+    expect_prepared(&h);
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn device_lost_requires_new_prepare() {
+    let (_dir, p) = tmp_wav();
+    let (src, _) = FakeSource::new(FakeConfig {
+        lose_after_reads: Some(5),
+        ..FakeConfig::default()
+    });
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    expect_live(&h);
+    assert!(matches!(recv(&h), RecorderEvent::DeviceLost { .. }));
+    let (_dir2, p2) = tmp_wav();
+    h.send(start_cmd(&p2, LONG));
+    assert_eq!(recv(&h), RecorderEvent::Error(AudioError::NotPrepared));
+    assert!(!p2.exists());
+}
+
+#[test]
+fn watchdog_reopen_failure_reports_error_and_deletes_wav() {
+    let (_dir, p) = tmp_wav();
+    let (src, opens) = FakeSource::new(FakeConfig {
+        never_data: true,
+        fail_open_from: Some(2),
+        ..FakeConfig::default()
+    });
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    assert_eq!(recv(&h), RecorderEvent::Error(AudioError::DeviceNotFound));
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
+    assert!(!p.exists(), "empty WAV must be deleted");
+    let (_dir2, p2) = tmp_wav();
+    h.send(start_cmd(&p2, LONG));
+    assert_eq!(recv(&h), RecorderEvent::Error(AudioError::NotPrepared));
 }
 
 /// Real hardware, prepare only: enumerates, opens the first active capture device by id
