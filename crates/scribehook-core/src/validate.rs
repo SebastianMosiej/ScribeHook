@@ -2,7 +2,7 @@
 
 use crate::destination::{AuthMode, host_matches};
 use crate::disk::block_threshold;
-use crate::paths::{FsProbe, default_archive_dir, default_work_dir};
+use crate::paths::{FsProbe, default_work_dir};
 use crate::secrets::{SecretKey, SecretStore};
 use crate::settings::{MicGroup, Settings};
 use std::path::Path;
@@ -184,7 +184,7 @@ pub fn validate(s: &Settings, secrets: &dyn SecretStore, fs: &dyn FsProbe) -> Ve
         &mut out,
     );
     if s.archive.enabled {
-        let dir = s.archive.dir.clone().unwrap_or_else(default_archive_dir);
+        let dir = s.archive.effective_dir();
         check_dir(
             fs,
             &dir,

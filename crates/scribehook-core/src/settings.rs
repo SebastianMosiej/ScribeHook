@@ -98,14 +98,17 @@ impl Default for ArchiveSettings {
 }
 
 impl ArchiveSettings {
-    /// Where delivered notes are archived: `None` when archiving is off, else the
-    /// configured directory or [`crate::paths::default_archive_dir`].
+    /// The configured archive directory, or [`crate::paths::default_archive_dir`];
+    /// independent of `enabled`.
+    pub fn effective_dir(&self) -> PathBuf {
+        self.dir
+            .clone()
+            .unwrap_or_else(crate::paths::default_archive_dir)
+    }
+
+    /// Where delivered notes are archived: `None` when archiving is off.
     pub fn root(&self) -> Option<PathBuf> {
-        self.enabled.then(|| {
-            self.dir
-                .clone()
-                .unwrap_or_else(crate::paths::default_archive_dir)
-        })
+        self.enabled.then(|| self.effective_dir())
     }
 }
 
