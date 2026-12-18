@@ -316,7 +316,7 @@ Body = `encode(d.payload_format, p)`. Headers: `Content-Type: application/json; 
 
 ---
 
-### Task 10: Retention policy + archive
+### Task 10: Retention policy + archive — 🔄 in progress on `feat/core`
 
 **Files:** Create `src/retention.rs`, `src/archive.rs`; Test `tests/retention.rs`, `tests/archive.rs`
 
