@@ -494,6 +494,26 @@ fn device_change_while_recording_waits_for_the_end() {
 }
 
 #[test]
+fn settings_saved_while_recording_reprepare_at_the_end() {
+    let t = Instant::now();
+    let mut c = live_ctl(t);
+    // A new preferred microphone saved mid-recording must not be forgotten.
+    assert!(
+        c.handle(t, Input::SettingsApplied(Box::new(settings()), Vec::new()))
+            .is_empty()
+    );
+    c.handle(t, Input::Hotkey);
+    c.handle(
+        t,
+        Input::Recorder(RecorderEvent::Stopped { duration_ms: 900 }),
+    );
+    assert_eq!(
+        c.handle(t + Duration::from_secs(2), Input::Tick),
+        vec![Effect::HideWidget, Effect::ListDevices]
+    );
+}
+
+#[test]
 fn reprepare_after_device_lost() {
     let t = Instant::now();
     let mut c = live_ctl(t);

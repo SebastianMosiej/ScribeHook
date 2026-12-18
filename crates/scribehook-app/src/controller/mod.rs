@@ -204,9 +204,12 @@ impl Controller {
             Input::SettingsApplied(settings, problems) => {
                 self.settings = *settings;
                 self.problems = problems;
+                // The preferred microphone may have changed: prepare it now, or once the
+                // current recording is over.
                 if self.phase == RecPhase::Idle {
-                    // The preferred microphone may have changed.
                     out.push(Effect::ListDevices);
+                } else {
+                    self.device_change_pending = true;
                 }
             }
             Input::MissingMicClosed => self.missing_mic_open = false,
