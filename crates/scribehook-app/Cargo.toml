@@ -19,6 +19,7 @@ chrono = { workspace = true, features = ["clock"] }
 crossbeam-channel = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
 tracing = { workspace = true }
+zeroize = "1.9"
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",
