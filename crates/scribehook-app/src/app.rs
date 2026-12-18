@@ -47,6 +47,7 @@ use crate::panic;
 use crate::runtime::control::{self, ControlDeps, ControlMsg, ControlThread, UiEvent};
 use crate::runtime::pipeline_host::{HostDeps, MAX_WAIT, PipelineCommand, PipelineHost};
 use crate::runtime::snapshot::{RecPhaseView, UiSnapshot};
+use crate::runtime::test_transcription;
 use crate::theme::Theme;
 use crate::tray::{self, MenuId, Tray};
 use crate::ui::disk_blocked::{self, DiskBlockedAction};
@@ -203,6 +204,11 @@ pub fn run() -> i32 {
         .map(|g| Box::new(g) as LogGuard);
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
     panic::install();
+    // Only the first instance gets here, so no transcription test is running.
+    let removed = test_transcription::remove_leftovers(&std::env::temp_dir());
+    if removed > 0 {
+        tracing::info!(removed, "leftover test recordings deleted");
+    }
     let path = settings_path();
     // A file that exists but cannot be read must never be overwritten by a save (a JSON
     // error is safe: `load_or_recover` moved that file aside).

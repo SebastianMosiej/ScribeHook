@@ -5,7 +5,7 @@
 //! The controller thread runs it, because it owns the recorder: see
 //! [`ControlMsg::TestTranscription`](crate::runtime::control::ControlMsg).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -231,9 +231,52 @@ fn transcribe_or_cancel(
     })
 }
 
+/// Deletes test folders left in `temp` by a quit or crash during a transcription test.
+/// Call it at startup, in the first instance only (a running test's folder looks the
+/// same). Returns how many were deleted; failures are logged.
+pub fn remove_leftovers(temp: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(temp) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(TEMP_PREFIX);
+        if !ours || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        match std::fs::remove_dir_all(entry.path()) {
+            Ok(()) => removed += 1,
+            Err(e) => tracing::warn!(kind = ?e.kind(), "leftover test recording not deleted"),
+        }
+    }
+    removed
+}
+
 /// Deletes the test's folder; a failure is logged (the folder is in `%TEMP%`).
 fn remove(dir: tempfile::TempDir) {
     if let Err(e) = dir.close() {
         tracing::warn!(kind = ?e.kind(), "test recording not deleted");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leftover_test_folders_are_removed_and_nothing_else() {
+        let temp = tempfile::tempdir().unwrap();
+        let left = temp.path().join(format!("{TEMP_PREFIX}abc123"));
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("test.wav"), b"RIFF").unwrap();
+        let other = temp.path().join("other-app-folder");
+        std::fs::create_dir(&other).unwrap();
+        let file = temp.path().join(format!("{TEMP_PREFIX}not-a-folder.txt"));
+        std::fs::write(&file, b"x").unwrap();
+
+        assert_eq!(remove_leftovers(temp.path()), 1);
+        assert!(!left.exists());
+        assert!(other.exists());
+        assert!(file.exists(), "only folders are ours");
     }
 }
