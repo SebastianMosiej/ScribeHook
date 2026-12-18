@@ -100,6 +100,10 @@ keys! {
     WorkFolder, ArchiveFolder, ChangeFolder, ArchiveEnabled, ArchiveMaxDays, ArchiveMaxEntries,
     Days, Notes, NoLimitHint, DiskWarnBelow, BlockModeLabel, BlockFixed, BlockFromLimit,
     BlockComputed, MovingQueue, MoveAfterRecording, MoveFailed, WorkDirRejected,
+    // General tab
+    UiLanguageLabel, HotkeyLabel, HotkeyRecord, HotkeyPress, HotkeyHint, FailedReminder,
+    SourceLabel, SourceHint, Autostart, StartMinimized, CloseToTray, NotifyOnSuccess,
+    AboutHeading, Version,
     // Secret fields
     SecretSaved, SecretNotSet, SecretWillBeRemoved, SecretRemove, SecretKeep,
 }

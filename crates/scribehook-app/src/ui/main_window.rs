@@ -22,6 +22,7 @@ use crate::theme::Theme;
 use crate::ui::draft::{Draft, DraftSecretView, SecretEdits};
 use crate::ui::secret_field::StoredSecrets;
 use crate::ui::tab_destinations::{DestinationsTab, DestinationsView};
+use crate::ui::tab_general::GeneralTab;
 use crate::ui::tab_mics::MicsTab;
 use crate::ui::tab_storage::{self, StorageAction, StorageView};
 use crate::ui::tab_transcription::{TranscriptionTab, TranscriptionView};
@@ -196,6 +197,8 @@ pub struct MainWindow {
     dests: DestinationsTab,
     /// The Transcription tab (the last test).
     transcription: TranscriptionTab,
+    /// The General tab (shortcut capture).
+    general: GeneralTab,
     /// Which secrets are saved, for the secret fields.
     stored: StoredSecrets,
     /// Id of the request `problems` answers (0: none yet, they belong to the saved
@@ -250,6 +253,7 @@ impl MainWindow {
             mics: MicsTab::default(),
             dests: DestinationsTab::default(),
             transcription: TranscriptionTab::default(),
+            general: GeneralTab::default(),
             stored,
         }
     }
@@ -428,8 +432,7 @@ impl MainWindow {
                         action = Some(WindowAction::CancelMove);
                     }
                 }
-                // Not built yet.
-                MainTab::General => {}
+                MainTab::General => self.general.draw(ui, &mut self.draft, lang, theme),
             }
         });
         // After the panels, so this frame's edits are seen now.

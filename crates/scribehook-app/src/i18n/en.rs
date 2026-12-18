@@ -145,6 +145,22 @@ impl Catalog for En {
             T::WorkDirRejected => {
                 "This folder cannot hold the queue: it is not writable or it is on a network drive."
             }
+            T::UiLanguageLabel => "Language",
+            T::HotkeyLabel => "Shortcut",
+            T::HotkeyRecord => "Press new…",
+            T::HotkeyPress => "Press the new combination (Esc cancels).",
+            T::HotkeyHint => {
+                "Ctrl, Alt or Win with a letter, a digit or F1–F24; F13–F24 also alone. Shortcuts with Win are typed."
+            }
+            T::FailedReminder => "Remind about failed recordings after",
+            T::SourceLabel => "Source",
+            T::SourceHint => "Sent with every note as \"source\".",
+            T::Autostart => "Start with Windows",
+            T::StartMinimized => "Start minimized to the tray",
+            T::CloseToTray => "Closing the window keeps the app running in the tray",
+            T::NotifyOnSuccess => "Notify when a note is delivered",
+            T::AboutHeading => "About",
+            T::Version => "version",
             T::SecretSaved => "Saved; type to replace",
             T::SecretNotSet => "Not set",
             T::SecretWillBeRemoved => "Removed when you save",

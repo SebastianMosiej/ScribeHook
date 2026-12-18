@@ -147,6 +147,22 @@ impl Catalog for Pl {
             T::WorkDirRejected => {
                 "Ten folder nie może przechowywać kolejki: nie ma do niego prawa zapisu albo jest na dysku sieciowym."
             }
+            T::UiLanguageLabel => "Język",
+            T::HotkeyLabel => "Skrót",
+            T::HotkeyRecord => "Naciśnij nowy…",
+            T::HotkeyPress => "Naciśnij nową kombinację (Esc anuluje).",
+            T::HotkeyHint => {
+                "Ctrl, Alt lub Win z literą, cyfrą albo F1–F24; F13–F24 także same. Skróty z Win wpisz ręcznie."
+            }
+            T::FailedReminder => "Przypominaj o nagraniach z błędem po",
+            T::SourceLabel => "Źródło",
+            T::SourceHint => "Wysyłane z każdą notatką jako \"source\".",
+            T::Autostart => "Uruchamiaj z systemem Windows",
+            T::StartMinimized => "Uruchamiaj w zasobniku, bez okna",
+            T::CloseToTray => "Zamknięcie okna zostawia aplikację w zasobniku",
+            T::NotifyOnSuccess => "Powiadamiaj o dostarczeniu notatki",
+            T::AboutHeading => "O programie",
+            T::Version => "wersja",
             T::SecretSaved => "Zapisano; wpisz, aby zastąpić",
             T::SecretNotSet => "Nie ustawiono",
             T::SecretWillBeRemoved => "Zostanie usunięte po zapisaniu",
