@@ -9,6 +9,9 @@ const BITS: u16 = 16;
 const BYTES_PER_SAMPLE: u64 = 2;
 const I16_SCALE: f32 = 32767.0;
 const WAVE_PCM: u16 = 1;
+/// Length of the canonical PCM WAV header that [`WavSink`] writes. A shorter file holds no
+/// audio at all.
+pub const WAV_HEADER_LEN: u64 = 44;
 
 fn duration_ms(samples: u64, rate: u32) -> u64 {
     samples * 1000 / u64::from(rate)

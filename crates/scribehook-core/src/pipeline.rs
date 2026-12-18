@@ -12,7 +12,7 @@
 //! is the job id).
 
 use crate::archive::archive_job;
-use crate::audio::wav::repair_wav;
+use crate::audio::wav::{WAV_HEADER_LEN, repair_wav};
 use crate::clock::Clock;
 use crate::errors::{ErrorClass, Stage, StageError};
 use crate::fs_move::sweep_leftovers;
@@ -436,8 +436,13 @@ impl Worker {
         }
     }
 
+    /// A crashed recording: kept as `Recorded` when it holds audio, removed when the audio
+    /// is missing, empty or shorter than a WAV header, `Failed/Content` when unreadable.
     fn recover_recording(&mut self, mut job: Job) {
-        match repair_wav(&self.deps.store.audio_path(job.id)) {
+        let audio = self.deps.store.audio_path(job.id);
+        let no_audio = std::fs::metadata(&audio).is_ok_and(|m| m.len() < WAV_HEADER_LEN);
+        let repaired = if no_audio { Ok(0) } else { repair_wav(&audio) };
+        match repaired {
             Ok(0) => self.remove_job_dir(job.id),
             Err(e) if e.kind() == io::ErrorKind::NotFound => self.remove_job_dir(job.id),
             Ok(ms) => {

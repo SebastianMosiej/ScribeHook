@@ -471,13 +471,35 @@ async fn resume_discards_recording_with_empty_audio() {
 }
 
 #[tokio::test]
+async fn resume_discards_recording_shorter_than_a_wav_header() {
+    let env = Env::new().await;
+    let store = env.store();
+    let mut ids = Vec::new();
+    for (i, len) in [0usize, 20, 43].into_iter().enumerate() {
+        let t = t0() + Duration::seconds(i as i64);
+        let job = store
+            .create(t, local(t), Quality::Khz16, "Mic", &dest("a"))
+            .unwrap();
+        std::fs::write(store.audio_path(job.id), vec![b'R'; len]).unwrap();
+        ids.push(job.id);
+    }
+    let (mut w, _rx) = env.worker(false);
+    assert_eq!(w.resume().unwrap(), 0);
+    assert!(w.jobs().is_empty());
+    for id in ids {
+        assert!(!store.job_dir(id).exists());
+    }
+}
+
+#[tokio::test]
 async fn resume_marks_unreadable_recording_failed_and_keeps_audio() {
     let env = Env::new().await;
     let store = env.store();
     let job = store
         .create(t0(), local(t0()), Quality::Khz16, "Mic", &dest("a"))
         .unwrap();
-    std::fs::write(store.audio_path(job.id), b"not a wav at all").unwrap();
+    // Long enough to hold a header, but not a WAV.
+    std::fs::write(store.audio_path(job.id), [b'x'; 64]).unwrap();
     let (mut w, _rx) = env.worker(false);
     assert_eq!(w.resume().unwrap(), 0);
     let j = env.load(job.id).unwrap();

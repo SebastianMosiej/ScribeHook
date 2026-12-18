@@ -1,4 +1,4 @@
-use scribehook_core::audio::wav::{WavSink, pcm_data_range, repair_wav};
+use scribehook_core::audio::wav::{WAV_HEADER_LEN, WavSink, pcm_data_range, repair_wav};
 use std::io::{Read, Seek, SeekFrom, Write};
 
 fn tone(rate: u32, secs: f32) -> Vec<f32> {
@@ -277,4 +277,14 @@ fn samples_counts_written_samples() {
         0,
         "10 samples floor to 0 ms but are not empty"
     );
+}
+
+#[test]
+fn empty_sink_is_exactly_one_header_long() {
+    let dir = tempfile::tempdir().unwrap();
+    for rate in [16_000, 24_000, 48_000] {
+        let p = dir.path().join(format!("{rate}.wav"));
+        drop(WavSink::create(&p, rate).unwrap());
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), WAV_HEADER_LEN);
+    }
 }
