@@ -64,6 +64,13 @@ pub enum RecPhaseView {
     Saved,
 }
 
+impl RecPhaseView {
+    /// A recording is being started or made: the widget offers Stop and Discard.
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Starting | Self::Recording { .. })
+    }
+}
+
 impl From<&RecPhase> for RecPhaseView {
     fn from(p: &RecPhase) -> Self {
         match p {

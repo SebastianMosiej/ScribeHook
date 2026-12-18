@@ -51,8 +51,11 @@ impl Catalog for Pl {
             T::LanguageSystem => "Systemowy",
             T::LanguageEnglish => "English",
             T::LanguagePolish => "Polski",
-            T::HotkeyUnparsable => "Skrót jest nieprawidłowy: użyj modyfikatora, np. Ctrl+Alt+R",
-            T::HotkeyInUse => "Skrót jest już używany przez inny program",
+            T::HotkeyUnparsable => {
+                "Nieprawidłowy skrót (np. Ctrl+Alt+R: Ctrl, Alt lub Win i jeden klawisz)"
+            }
+            T::HotkeyInUse => "Ten skrót jest już zajęty przez inny program",
+            T::HotkeyUnavailable => "Skróty są niedostępne; nagrywaj z menu w zasobniku",
         }
     }
 

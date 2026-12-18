@@ -51,8 +51,11 @@ impl Catalog for En {
             T::LanguageSystem => "System",
             T::LanguageEnglish => "English",
             T::LanguagePolish => "Polski",
-            T::HotkeyUnparsable => "The shortcut is not valid: use a modifier, e.g. Ctrl+Alt+R",
+            T::HotkeyUnparsable => {
+                "The shortcut is not valid (e.g. Ctrl+Alt+R: Ctrl, Alt or Win plus one key)"
+            }
             T::HotkeyInUse => "The shortcut is already used by another program",
+            T::HotkeyUnavailable => "Shortcuts are unavailable; record from the tray menu",
         }
     }
 

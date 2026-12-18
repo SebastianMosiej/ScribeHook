@@ -1,23 +1,29 @@
 //! The global shortcut: parsing the settings text and keeping one binding registered.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use global_hotkey::GlobalHotKeyManager;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 
 /// Why a shortcut cannot be used (shown with the problems list, translated by i18n).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyIssue {
-    /// Not a valid shortcut: unknown key, or a key without a modifier (only F13–F24 may
-    /// stand alone).
+    /// Not a valid shortcut: an unknown or second key, a repeated modifier, or no Ctrl, Alt
+    /// or Win (only F13–F24 may go without one).
     Unparsable,
-    /// Another program (or Windows) already uses it.
+    /// Windows refused to register it, usually because another program uses it.
     InUse,
+    /// The system's shortcut service could not be started: no shortcut works.
+    Unavailable,
 }
 
-/// Parses `Ctrl+Alt+R`-style text: modifiers (`Ctrl`, `Alt`, `Shift`, `Win`) and one key
-/// (`A`–`Z`, `0`–`9`, `F1`–`F24`), case and spaces ignored.
+/// Parses `Ctrl+Alt+R`-style text: modifiers first (`Ctrl`, `Alt`, `Shift`, `Win`), then
+/// one key (`A`–`Z`, `0`–`9`, `F1`–`F24`); case and spaces are ignored. Shift alone is not
+/// enough, because it would take a capital letter away from every program.
 ///
 /// # Errors
-/// [`HotkeyIssue::Unparsable`].
+/// [`HotkeyIssue::Unparsable`] for anything else.
 pub fn parse(s: &str) -> Result<HotKey, HotkeyIssue> {
     let mut mods = Modifiers::empty();
     let mut key = None;
@@ -42,7 +48,8 @@ pub fn parse(s: &str) -> Result<HotKey, HotkeyIssue> {
         mods |= m;
     }
     let key = key.ok_or(HotkeyIssue::Unparsable)?;
-    if mods.is_empty() && !is_standalone(key) {
+    let real_modifier = Modifiers::CONTROL | Modifiers::ALT | Modifiers::META;
+    if !mods.intersects(real_modifier) && !is_standalone(key) {
         return Err(HotkeyIssue::Unparsable);
     }
     Ok(HotKey::new(Some(mods), key))
@@ -102,17 +109,24 @@ fn is_standalone(key: Code) -> bool {
 pub struct HotkeyBinding {
     manager: GlobalHotKeyManager,
     current: Option<HotKey>,
+    /// The registered shortcut's id (0: none), for the press handler.
+    current_id: Arc<AtomicU32>,
 }
 
 impl HotkeyBinding {
     /// A binding with nothing registered yet.
     ///
     /// # Errors
-    /// The OS hotkey machinery is unavailable.
-    pub fn new() -> Result<Self, global_hotkey::Error> {
+    /// [`HotkeyIssue::Unavailable`]: the system's shortcut service could not be started.
+    pub fn new() -> Result<Self, HotkeyIssue> {
+        let manager = GlobalHotKeyManager::new().map_err(|e| {
+            tracing::error!(error = ?e, "shortcut service unavailable");
+            HotkeyIssue::Unavailable
+        })?;
         Ok(Self {
-            manager: GlobalHotKeyManager::new()?,
+            manager,
             current: None,
+            current_id: Arc::new(AtomicU32::new(0)),
         })
     }
 
@@ -121,41 +135,36 @@ impl HotkeyBinding {
         self.current
     }
 
-    /// Registers the shortcut `s` in place of the current one. On failure the current one
-    /// stays registered (it is put back if it had to be released first).
+    /// The registered shortcut's id, kept up to date: the press handler compares event
+    /// ids with it, so a shortcut released late can never start a recording.
+    pub fn current_id(&self) -> Arc<AtomicU32> {
+        self.current_id.clone()
+    }
+
+    /// Registers the shortcut `s` in place of the current one; `Ok` at once if it is the
+    /// same. The new one is registered before the old one is released, so a failure
+    /// leaves the old one working.
     ///
     /// # Errors
-    /// [`HotkeyIssue::Unparsable`] or [`HotkeyIssue::InUse`].
+    /// [`HotkeyIssue::Unparsable`], or [`HotkeyIssue::InUse`] if Windows refuses it.
     pub fn rebind(&mut self, s: &str) -> Result<(), HotkeyIssue> {
         let new = parse(s)?;
         if self.current.is_some_and(|old| old.id() == new.id()) {
             return Ok(());
         }
-        let old = self.current.take();
-        if let Some(old) = old
+        if let Err(e) = self.manager.register(new) {
+            tracing::warn!(error = ?e, "shortcut not registered");
+            return Err(HotkeyIssue::InUse);
+        }
+        if let Some(old) = self.current.replace(new)
             && let Err(e) = self.manager.unregister(old)
         {
             tracing::warn!(error = ?e, "old shortcut not released");
         }
-        match self.manager.register(new) {
-            Ok(()) => {
-                self.current = Some(new);
-                Ok(())
-            }
-            Err(e) => {
-                tracing::warn!(error = ?e, "shortcut not registered");
-                if let Some(old) = old {
-                    match self.manager.register(old) {
-                        Ok(()) => self.current = Some(old),
-                        Err(e) => tracing::warn!(error = ?e, "old shortcut not restored"),
-                    }
-                }
-                Err(HotkeyIssue::InUse)
-            }
-        }
+        self.current_id.store(new.id(), Ordering::Relaxed);
+        Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_rejects_bare_letter_and_garbage() {
+    fn parse_rejects_missing_modifier_and_malformed_text() {
         for s in [
             "R",
             "F9",
@@ -188,14 +197,35 @@ mod tests {
             "Ctrl+Ctrl+R",
             "+R",
             "Ctrl+F25",
+            "Ctrl+F0",
+            "Ctrl+F01",
             "Ctrl+Ä",
+            "R+Ctrl",
+            "Win+Super+R",
         ] {
             assert_eq!(parse(s), Err(HotkeyIssue::Unparsable), "{s:?}");
         }
     }
 
     #[test]
-    fn parse_is_case_and_space_insensitive() {
+    fn shift_alone_is_not_enough() {
+        // It would take the capital letter away from every program.
+        for s in ["Shift+A", "Shift+5", "Shift+F9"] {
+            assert_eq!(parse(s), Err(HotkeyIssue::Unparsable), "{s:?}");
+        }
+        assert!(parse("Shift+F13").is_ok());
+        assert!(parse("Ctrl+Shift+A").is_ok());
+    }
+
+    #[test]
+    fn win_key_aliases_are_one_modifier() {
+        let win = parse("Win+R").unwrap();
+        assert_eq!(parse("super+r").unwrap(), win);
+        assert_eq!(parse("Meta+R").unwrap(), win);
+    }
+
+    #[test]
+    fn parse_ignores_case_spaces_and_modifier_order() {
         assert_eq!(
             parse("ctrl + alt + r").unwrap(),
             parse("Ctrl+Alt+R").unwrap()

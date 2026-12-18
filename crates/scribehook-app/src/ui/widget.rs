@@ -18,24 +18,32 @@ pub const SIZE: [f32; 2] = [254.0, 80.0];
 /// How often the timer redraws while recording.
 pub const TICK: Duration = Duration::from_millis(250);
 
+/// Corner radius of the painted body.
+const RADIUS: f32 = 6.0;
+/// Inner padding: left and right, and above the status line.
+const PAD_X: f32 = 10.0;
+const PAD_TOP: f32 = 6.0;
+/// Space between the status line and the buttons.
+const GAP: f32 = 4.0;
+/// The recording dot: its cell and its radius (1 px inside the cell).
+const DOT_CELL: f32 = 12.0;
+const DOT_RADIUS: f32 = DOT_CELL / 2.0 - 1.0;
+
 /// Draws the widget for `phase`; returns the input a button asks for.
 pub fn draw(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Theme) -> Option<Input> {
     let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, 6.0, theme.surface);
+    ui.painter().rect_filled(rect, RADIUS, theme.surface);
     let mut action = None;
     let mut over_button = false;
-    ui.add_space(6.0);
+    ui.add_space(PAD_TOP);
     ui.horizontal(|ui| {
-        ui.add_space(10.0);
+        ui.add_space(PAD_X);
         status_line(ui, phase, lang, theme);
     });
-    if matches!(
-        phase,
-        RecPhaseView::Starting | RecPhaseView::Recording { .. }
-    ) {
-        ui.add_space(4.0);
+    if phase.is_active() {
+        ui.add_space(GAP);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(10.0);
+            ui.add_space(PAD_X);
             let stop = ui.button(i18n::t(lang, T::WidgetStopSend));
             let discard = ui.button(i18n::t(lang, T::WidgetDiscard));
             over_button = stop.hovered() || discard.hovered();
@@ -58,6 +66,8 @@ pub fn draw(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Theme) 
     action
 }
 
+/// What the phase looks like: busy "Starting…", the red dot with the time and the
+/// microphone, the busy dot while the recording is finished, or green "Saved".
 fn status_line(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Theme) {
     match phase {
         RecPhaseView::Idle => {}
@@ -86,6 +96,6 @@ fn status_line(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Them
 
 /// The "●": painted, because the default font may lack the glyph.
 fn dot(ui: &mut egui::Ui, color: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 5.0, color);
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(DOT_CELL), Sense::hover());
+    ui.painter().circle_filled(rect.center(), DOT_RADIUS, color);
 }

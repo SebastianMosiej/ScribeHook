@@ -6,7 +6,10 @@
 //! visibility".
 
 use std::any::Any;
+use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
@@ -19,10 +22,10 @@ use scribehook_core::clock::SystemClock;
 use scribehook_core::disk;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::logging::init_logging;
-use scribehook_core::paths::{RealFsProbe, default_log_dir};
+use scribehook_core::paths::{RealFsProbe, default_log_dir, default_work_dir};
 use scribehook_core::pipeline::WorkerDeps;
 use scribehook_core::secrets::{KeyringStore, SecretKey, SecretStore};
-use scribehook_core::settings::{Settings, load_or_recover, settings_path};
+use scribehook_core::settings::{Settings, SettingsError, load_or_recover, settings_path};
 use scribehook_core::sink::SettingsSinkResolver;
 use scribehook_core::transcribe::Transcriber;
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
@@ -40,9 +43,15 @@ use crate::win::{self, Hwnd, placement, widget as win_widget};
 
 /// The root (settings) window's title; also used to find its HWND.
 pub const ROOT_TITLE: &str = "ScribeHook";
+/// Logical size of the root window.
+const ROOT_SIZE: [f32; 2] = [720.0, 520.0];
 /// Distance of the widget's default place from the work area's corner, in pixels.
 const WIDGET_MARGIN: i32 = 16;
+/// How long startup keeps repainting while it waits for eframe to show the root once
+/// (eframe shows it after its first painted frame; only then can it be hidden for good).
+const ROOT_SETTLE: Duration = Duration::from_secs(3);
 
+/// The widget's egui viewport.
 fn widget_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("scribehook-widget")
 }
@@ -58,12 +67,13 @@ pub fn transcriber(s: &Settings, secrets: &dyn SecretStore) -> Arc<dyn Transcrib
     Arc::new(ElevenLabs::new(ElevenLabsConfig::from_settings(s, key)))
 }
 
-/// Runs the app; returns the process exit code.
+/// Runs the app; returns the process exit code: 0, or 1 when no working folder (not
+/// even the default one) can be used or the window system fails.
 pub fn run() -> i32 {
-    let log_guard: Option<Box<dyn Any>> = match init_logging(&default_log_dir()) {
-        Ok(g) => Some(Box::new(g)),
-        Err(_) => None, // no file log; the app still works
-    };
+    // Without a file log the app still works.
+    let log_guard: Option<LogGuard> = init_logging(&default_log_dir())
+        .ok()
+        .map(|g| Box::new(g) as LogGuard);
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
     let path = settings_path();
     let settings = match load_or_recover(&path) {
@@ -74,17 +84,35 @@ pub fn run() -> i32 {
             s
         }
         Err(e) => {
-            tracing::error!(error = %e, "settings unreadable; using defaults");
+            // Never the file's text: a JSON error can quote it.
+            match &e {
+                SettingsError::Io(e) => {
+                    tracing::error!(kind = ?e.kind(), "settings unreadable; using defaults");
+                }
+                SettingsError::Json(e) => tracing::error!(
+                    line = e.line(),
+                    column = e.column(),
+                    "settings are not valid JSON; using defaults"
+                ),
+            }
             Settings::default()
         }
     };
     let secrets: Arc<dyn SecretStore> = Arc::new(KeyringStore::new());
     let problems = validate(&settings, secrets.as_ref(), &RealFsProbe);
-    let work_dir = settings.effective_work_dir();
-    let (store, store_again) = match (JobStore::open(&work_dir), JobStore::open(&work_dir)) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) => {
-            tracing::error!(kind = ?e.kind(), "working folder unusable");
+    // One store for the pipeline, one for the controller's new jobs, on the same root.
+    // An unusable configured folder falls back to the default one; `validate` already
+    // lists the problem, so the window opens and shows it.
+    let open_both =
+        |dir: &Path| Ok::<_, std::io::Error>((JobStore::open(dir)?, JobStore::open(dir)?));
+    let stores = open_both(&settings.effective_work_dir()).or_else(|e| {
+        tracing::error!(kind = ?e.kind(), "working folder unusable; trying the default one");
+        open_both(&default_work_dir())
+    });
+    let (store, store_again) = match stores {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(kind = ?e.kind(), "default working folder unusable");
             return 1;
         }
     };
@@ -99,6 +127,7 @@ pub fn run() -> i32 {
                 transcriber: transcriber(&settings, secrets.as_ref()),
                 sinks: Arc::new(SettingsSinkResolver::new(path, secrets.clone())),
                 source: settings.source.clone(),
+                // Set by the host from `archive`.
                 archive_root: None,
                 clock: Arc::new(SystemClock),
                 events,
@@ -115,7 +144,7 @@ pub fn run() -> i32 {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(ROOT_TITLE)
-            .with_inner_size([720.0, 520.0])
+            .with_inner_size(ROOT_SIZE)
             .with_visible(false),
         ..Default::default()
     };
@@ -137,11 +166,14 @@ pub fn run() -> i32 {
         }),
     );
     if let Err(e) = result {
-        tracing::error!(error = %e, "window system failed");
+        tracing::error!(error = ?e, "window system failed");
         return 1;
     }
     0
 }
+
+/// The log writer's guard: dropping it flushes the file log.
+type LogGuard = Box<dyn Any>;
 
 /// What `run` prepared before the event loop exists.
 struct Startup {
@@ -150,9 +182,11 @@ struct Startup {
     store: JobStore,
     pipeline: PipelineHost,
     control_channel: (Sender<ControlMsg>, Receiver<ControlMsg>),
-    log_guard: Option<Box<dyn Any>>,
+    log_guard: Option<LogGuard>,
 }
 
+/// The UI thread's state. `lang` and `hotkey_error` live here, not in the snapshot: the
+/// widget, the tray and notices render on this thread, and the controller needs neither.
 struct App {
     lang: Lang,
     theme: Theme,
@@ -163,14 +197,17 @@ struct App {
     pipeline: Option<PipelineHost>,
     hotkey: Option<HotkeyBinding>,
     hotkey_error: Option<HotkeyIssue>,
+    /// Held so device changes keep arriving.
     _watcher: Option<DeviceWatcher>,
-    log_guard: Option<Box<dyn Any>>,
+    /// Dropped (flushing the log) just before the process exits.
+    log_guard: Option<LogGuard>,
     widget: Option<Hwnd>,
     /// Show the widget as soon as its window exists.
     widget_pending_show: bool,
-    /// Keep the root window shown after its first frame (eframe always shows it then).
+    /// Keep the root window shown once eframe has shown it (it always does, once).
     show_root: bool,
-    passes: u64,
+    /// Until when startup waits for eframe's one show of the root; `None` once settled.
+    root_settle_until: Option<Instant>,
 }
 
 impl App {
@@ -180,19 +217,23 @@ impl App {
         let lang = i18n::resolve(s.settings.ui_language, i18n::system_ui_lang_id());
         let to_control = s.control_channel.0.clone();
 
-        // The hotkey is registered on this (UI) thread; its handler runs here too.
-        let mut hotkey = HotkeyBinding::new()
-            .inspect_err(|e| tracing::error!(error = ?e, "hotkeys unavailable"))
-            .ok();
-        let hotkey_error = hotkey
-            .as_mut()
-            .and_then(|h| h.rebind(&s.settings.hotkey).err());
-        let tx = to_control.clone();
-        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-            if e.state == HotKeyState::Pressed {
-                let _ = tx.send(ControlMsg::Input(Input::Hotkey));
+        // The hotkey is registered on this (UI) thread; its handler runs here too, and
+        // reacts only to the shortcut currently registered.
+        let (hotkey, hotkey_error) = match HotkeyBinding::new() {
+            Ok(mut h) => {
+                let issue = h.rebind(&s.settings.hotkey).err();
+                (Some(h), issue)
             }
-        }));
+            Err(issue) => (None, Some(issue)),
+        };
+        if let Some(h) = &hotkey {
+            let (tx, current) = (to_control.clone(), h.current_id());
+            GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+                if e.state == HotKeyState::Pressed && e.id == current.load(Ordering::Relaxed) {
+                    let _ = tx.send(ControlMsg::Input(Input::Hotkey));
+                }
+            }));
+        }
 
         let (dev_tx, dev_rx) = crossbeam_channel::unbounded();
         let watcher = DeviceWatcher::start(dev_tx)
@@ -201,7 +242,10 @@ impl App {
 
         let (ui_tx, ui_events) = crossbeam_channel::unbounded();
         let snapshot = Arc::new(RwLock::new(UiSnapshot::default()));
-        let show_root = has_errors(&s.problems) || !s.settings.start_minimized;
+        // A shortcut that does not work is a problem too: without the window the user
+        // would have no way to learn why nothing happens.
+        let show_root =
+            has_errors(&s.problems) || hotkey_error.is_some() || !s.settings.start_minimized;
         let (ui_ctx, repaint_ctx) = (ctx.clone(), ctx.clone());
         let pipeline_tx = s.pipeline.sender();
         let control = ControlThread::spawn(
@@ -242,7 +286,7 @@ impl App {
             widget: None,
             widget_pending_show: false,
             show_root,
-            passes: 0,
+            root_settle_until: Some(Instant::now() + ROOT_SETTLE),
         }
     }
 
@@ -293,15 +337,48 @@ impl App {
         win::find_own_window(ROOT_TITLE)
     }
 
+    /// Shows the widget, or as soon as its window exists.
+    fn show_widget(&mut self, ctx: &egui::Context) {
+        match self.widget {
+            Some(h) => {
+                self.widget_pending_show = false;
+                win_widget::show(h);
+                ctx.request_repaint_of(widget_id());
+            }
+            None => {
+                self.widget_pending_show = true;
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Startup: once eframe has shown the root (after its first painted frame), keep it
+    /// or hide it. Decided by the window's state, not by counting passes, because eframe
+    /// may run passes before it paints.
+    fn settle_root(&mut self, ctx: &egui::Context) {
+        let Some(until) = self.root_settle_until else {
+            return;
+        };
+        match self.root() {
+            Some(h) if win::is_visible(h) => {
+                if self.show_root {
+                    win::bring_to_front(h);
+                } else {
+                    win::hide(h);
+                }
+                self.root_settle_until = None;
+            }
+            _ if Instant::now() >= until => {
+                tracing::warn!("main window was never shown at startup");
+                self.root_settle_until = None;
+            }
+            _ => ctx.request_repaint(),
+        }
+    }
+
     fn on_ui_event(&mut self, ctx: &egui::Context, e: UiEvent) {
         match e {
-            UiEvent::Effect(Effect::ShowWidget) => match self.widget {
-                Some(h) => {
-                    win_widget::show(h);
-                    ctx.request_repaint_of(widget_id());
-                }
-                None => self.widget_pending_show = true,
-            },
+            UiEvent::Effect(Effect::ShowWidget) => self.show_widget(ctx),
             UiEvent::Effect(Effect::HideWidget) => {
                 self.widget_pending_show = false;
                 if let Some(h) = self.widget {
@@ -315,17 +392,20 @@ impl App {
                 }
             }
             UiEvent::Effect(Effect::Exit) => self.quit(),
-            // Windows for these and the notifications come with their own UI.
+            // These get their own windows and notifications later; until then only their
+            // kind is logged (never a payload).
             UiEvent::Effect(other) => {
-                tracing::info!(effect = ?effect_name(&other), "not shown yet")
+                tracing::info!(effect = %effect_name(&other), "not shown yet");
             }
             UiEvent::Queue(_) => {}
         }
     }
 
-    /// The quit path: the controller has ended; stop the pipeline, release the hotkey and
-    /// flush the log, then leave (eframe's own close path needs a visible frame).
-    fn quit(&mut self) {
+    /// The quit path; never returns. The controller has ended; this stops the pipeline,
+    /// releases the hotkey and flushes the log, then exits the process directly, because
+    /// eframe's own close path needs a visible frame. Remaining threads (recorder, device
+    /// watcher) end with the process.
+    fn quit(&mut self) -> ! {
         if let Some(c) = self.control.take() {
             c.join();
         }
@@ -339,42 +419,36 @@ impl App {
     }
 }
 
-/// The effect's variant name only: the notice payloads are not logged.
+/// The effect's variant name only: payloads (devices, notices) are not logged.
 fn effect_name(e: &Effect) -> &'static str {
     match e {
+        Effect::ShowWidget => "ShowWidget",
+        Effect::HideWidget => "HideWidget",
+        Effect::RepaintWidget => "RepaintWidget",
+        Effect::Recorder(_) => "Recorder",
+        Effect::CreateJob { .. } => "CreateJob",
+        Effect::CompleteJob(_) => "CompleteJob",
+        Effect::RemoveJob => "RemoveJob",
         Effect::ShowMissingMic { .. } => "ShowMissingMic",
         Effect::FocusMissingMic => "FocusMissingMic",
         Effect::ShowDiskBlocked => "ShowDiskBlocked",
+        Effect::OpenSettings { .. } => "OpenSettings",
         Effect::Notify(_) => "Notify",
-        _ => "other",
+        Effect::ListDevices => "ListDevices",
+        Effect::CheckFreeSpace => "CheckFreeSpace",
+        Effect::Exit => "Exit",
     }
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.passes += 1;
         self.declare_widget(ctx);
         self.find_widget();
-        if self.widget_pending_show
-            && let Some(h) = self.widget
-        {
-            self.widget_pending_show = false;
-            win_widget::show(h);
-            ctx.request_repaint_of(widget_id());
+        if self.widget_pending_show {
+            self.show_widget(ctx);
         }
-        // eframe shows the root after its first frame; hide it unless it is wanted.
-        if self.passes == 2
-            && let Some(h) = self.root()
-        {
-            if self.show_root {
-                win::bring_to_front(h);
-            } else {
-                win::hide(h);
-            }
-        }
-        if self.passes < 3 {
-            ctx.request_repaint();
-        }
+        self.settle_root(ctx);
+        // For now closing the window quits (there is no tray to reopen it from yet).
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             let _ = self.to_control.send(ControlMsg::Input(Input::Quit));
@@ -389,8 +463,8 @@ impl eframe::App for App {
             Ok(s) => (s.problems.clone(), s.queue),
             Err(_) => (Vec::new(), Default::default()),
         };
+        // A placeholder until the settings window exists.
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(ROOT_TITLE);
             ui.label(i18n::queue_summary(self.lang, queue.pending, queue.failed));
             if let Some(issue) = self.hotkey_error {
                 ui.colored_label(self.theme.error, i18n::hotkey_issue(self.lang, issue));

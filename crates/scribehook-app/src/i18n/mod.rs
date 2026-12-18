@@ -75,7 +75,7 @@ keys! {
     // Labels
     UnnamedDevice, LanguageSystem, LanguageEnglish, LanguagePolish,
     // Shortcut problems
-    HotkeyUnparsable, HotkeyInUse,
+    HotkeyUnparsable, HotkeyInUse, HotkeyUnavailable,
 }
 
 /// Everything one language provides. A new key or core code is added to every language
@@ -153,6 +153,7 @@ pub fn hotkey_issue(lang: Lang, i: crate::hotkey::HotkeyIssue) -> &'static str {
         match i {
             crate::hotkey::HotkeyIssue::Unparsable => T::HotkeyUnparsable,
             crate::hotkey::HotkeyIssue::InUse => T::HotkeyInUse,
+            crate::hotkey::HotkeyIssue::Unavailable => T::HotkeyUnavailable,
         },
     )
 }
