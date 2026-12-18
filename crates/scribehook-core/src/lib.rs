@@ -1,3 +1,4 @@
+pub mod audio;
 pub mod destination;
 pub mod disk;
 pub mod errors;
