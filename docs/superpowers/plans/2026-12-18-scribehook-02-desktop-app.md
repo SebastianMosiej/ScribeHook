@@ -322,7 +322,7 @@ Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting�
 
 ---
 
-### Task 10: Tray icon and menu — 🔄 in progress on `feat/desktop`
+### Task 10: Tray icon and menu — ✅ done: `4c8173a`, `b0a227e`, `4957dc1` on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/tray.rs`, `ui/main_pump.rs` (main-thread `SetTimer` callback); Test unit tests
 
@@ -343,9 +343,9 @@ pub fn tooltip(lang: Lang, q: &QueueSummary) -> String              // "ScribeHo
 // RecPhaseView::is_live() (Recording only); UiSnapshot.store_root: Option<PathBuf> (the pipeline's queue folder, follows a relocation)
 ```
 The tray glyph and the exe icon (`build.rs`) come from **one** drawing function in a small module that `build.rs` includes with `#[path]`, so the two never diverge. The shared module takes plain `[u8; 4]` colors (a build script cannot use egui); `tray.rs` passes `Color32::to_array()` of the theme token per state: Recording = `recording`, Processing = `busy`, Warning = `warning`, Error = `error`, Normal = `muted_text`. As built: the main pump (`win/main_pump.rs`, a 100 ms Win32 thread timer on the UI thread) only requests a pass; `App::logic` calls `sync_tray` every pass, which builds the model from the snapshot and lets `Tray::sync` apply icon, tooltip and labels that differ. The menu has one fixed structure: labels (also after a language switch) and enabled flags are set in place, never by rebuilding a menu that may be open. The icon is redrawn when its colors change, so a theme change shows even in the same state. The menu opens on a right click only (`with_menu_on_left_click(false)`; a left click would swallow the double-click). Routing: Record/Stop → `Input::Hotkey` and Quit → `Input::Quit` go straight to the controller; Retry all (`PipelineCommand::RetryFailed(None)` to the pipeline), Open queue folder (`UiSnapshot.store_root`, the default work dir before the first report), Open log, Reset widget position (default place) and Settings stay on the UI thread through a `Receiver<MenuId>`; a left double-click sends `MenuId::Settings` there (open the main window, §6.6). Disk state and overdue failures are passed as named placeholders (`Ok`, 0) until Task 19.
-- [ ] **Step 1:** Tests: `tray_state_follows_priority_order` (each priority pair); `menu_labels_follow_language`; `language_switch_relabels_tray_menu` (same structure, every label different); `tooltip_contains_version_and_counts_and_fits_127`; also `record_item_follows_the_phase`, `retry_all_needs_failed_jobs`, `icon_colors_follow_state_and_theme`, `menu_ids_round_trip`, glyph `dot_in_the_middle_transparent_corners`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** Commit `Add tray icon states and translated menu`.
+- [x] **Step 1:** Tests: `tray_state_follows_priority_order` (each priority pair); `menu_labels_follow_language`; `language_switch_relabels_tray_menu` (same structure, every label different); `tooltip_contains_version_and_counts_and_fits_127`; also `record_item_follows_the_phase`, `retry_all_needs_failed_jobs`, `icon_colors_follow_state_and_theme`, `menu_ids_round_trip`, glyph `dot_in_the_middle_transparent_corners`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5:** Commit `Add tray icon states and translated menu`.
 
 ---
 
