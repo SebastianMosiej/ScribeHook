@@ -164,7 +164,7 @@ Severity table: Warning = `WebhookUrlInsecureHttp, WorkDirCloudSynced, ArchiveDi
 
 ---
 
-### Task 5: Error classification + retry schedule
+### Task 5: Error classification + retry schedule — ✅ done: `e350e42` on `feat/core`
 
 **Files:** Create `src/errors.rs`, `src/retry.rs`; Test `tests/retry.rs`
 
@@ -180,8 +180,8 @@ pub const GIVE_UP_AFTER: Duration = 24h;
 pub fn next_delay(attempt: u32) -> Duration       // attempt 1→10s … 5→1800s, ≥6→3600s
 pub fn is_exhausted(first_failure_at: DateTime<Utc>, now: DateTime<Utc>) -> bool // now - first >= 24h
 ```
-- [ ] **Step 1:** Tests: `http_table` (401,403,404→Config; 408,429,500,502,503→Retryable; 400,413,415,422→Content); `backoff_sequence` (attempts 1..=7 → 10,30,120,600,1800,3600,3600 s); `exhausted_after_24h_wall_clock` (23h59m → false, 24h → true).
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add HTTP error classification and retry schedule`.
+- [x] **Step 1:** Tests: `http_table` (401,403,404→Config; 408,429,500,502,503→Retryable; 400,413,415,422→Content); `backoff_sequence` (attempts 1..=7 → 10,30,120,600,1800,3600,3600 s); `exhausted_after_24h_wall_clock` (23h59m → false, 24h → true).
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add HTTP error classification and retry schedule`.
 
 ---
 
