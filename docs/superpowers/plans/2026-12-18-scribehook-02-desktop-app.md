@@ -202,14 +202,16 @@ pub struct Debouncer; impl Debouncer { pub fn new(delay: Duration) -> Self; pub 
 
 **Interfaces — Consumes:** core `select_device`, `disk::{evaluate, block_threshold}`, `RecorderEvent`, `validate::has_errors`. **Produces:**
 ```rust
-pub enum RecPhase { Idle, Preparing, Starting { stop_requested: bool }, Live { since: Instant, device_name: String }, Finishing, Saved { until: Instant } }
+pub enum RecPhase { Idle, Checking { stop_requested: bool }, Preparing { stop_requested: bool, device: String }, Starting { stop_requested: bool }, Live { since: Instant, device_name: String }, Finishing, Saved { until: Instant } }
 pub enum Input {
   Hotkey, WidgetStop, WidgetDiscard, Quit,
   Recorder(RecorderEvent),
   DeviceChanged, DevicesListed(Vec<DeviceInfo>),
   FreeBytes(u64), SettingsApplied(Box<Settings>, Vec<Problem>),
-  Tick(Instant),
+  MissingMicClosed,                             // every close path of that window
+  Tick,                                         // sent when next_deadline() is reached; `now` comes with handle()
 }
+pub enum Notice { ConfigIncomplete, DiskLow, MicLost, LimitReached, DiskFull, RecordingInterrupted(AudioError), RecordingFailed(AudioError) }
 pub enum Effect {
   ShowWidget, HideWidget, RepaintWidget,
   Recorder(RecorderCommand),
@@ -223,20 +225,22 @@ pub enum Effect {
   Exit,
 }
 pub struct Controller { /* phase, settings, problems, pending quit, … */ }
-impl Controller { pub fn new(settings: Settings, problems: Vec<Problem>) -> Self; pub fn handle(&mut self, now: Instant, input: Input) -> Vec<Effect>; pub fn phase(&self) -> &RecPhase; }
+impl Controller { pub fn new(settings: Settings, problems: Vec<Problem>) -> Self; pub fn handle(&mut self, now: Instant, input: Input) -> Vec<Effect>; pub fn phase(&self) -> &RecPhase;
+                  pub fn settings(&self) -> &Settings /* the one copy: Start parameters */; pub fn next_deadline(&self) -> Option<Instant>; }
+// RecPhase::is_idle_or_saved(), has_job() (Starting | Live | Finishing)
 ```
 Rules (spec §6.1, §6.7, §6.8a):
-- `Hotkey` in `Idle`: config errors (`has_errors`) → `OpenSettings{Status}` + `Notify(ConfigIncomplete)`, no recording. Otherwise `CheckFreeSpace` → `FreeBytes`: Block → `ShowDiskBlocked`; Warn → `Notify(DiskLow)` and go on → `ListDevices` → `DevicesListed`: `NoPreferred` → `ShowMissingMic`, `Use(d)` → `Preparing` and `Recorder(Prepare)` if the prepared device differs (else straight to `CreateJob`) → `ShowWidget` ("Starting…").
-- `Hotkey` while the missing-mic window is open → `FocusMissingMic` (never a second window).
+- `Hotkey` in `Idle`: config errors (`has_errors`) → `OpenSettings{Status}` + `Notify(ConfigIncomplete)`, no recording. Otherwise `CheckFreeSpace` → `FreeBytes`: Block → `ShowDiskBlocked`; Warn → `Notify(DiskLow)` and go on → `ListDevices` → `DevicesListed`: `NoPreferred` → `ShowMissingMic`, `Use(d)` → `ShowWidget` ("Starting…"; only now, so a refusal never flashes the widget) → `Preparing{device}` and `Recorder(Prepare)` unless that device is already prepared with nothing in flight (then straight to `CreateJob`). The hotkey first enters `Checking`, so a second hotkey during the checks only sets `stop_requested`. Every `Prepare` sent is queued; `Prepared`/`Error` answer the oldest, and only the answer for the device `Preparing` waits for (with nothing newer in flight) advances it. A hotkey while "Saved" is shown starts the next note at once (no second `ShowWidget`).
+- `Hotkey` while idle and the missing-mic window is open → `FocusMissingMic` (never a second window); a running recording is always stopped first.
 - `Hotkey` or `WidgetStop` in `Preparing`/`Starting` → remember `stop_requested`; after `Live` the controller stops immediately (a record of ≥ 1 packet is kept). In `Live` → `Recorder(Stop)`, `Finishing`.
 - `WidgetDiscard` in `Starting`/`Live` → `Recorder(Discard)` + `RemoveJob` + `HideWidget` (no `CompleteJob`: Discard emits no event).
-- Recorder endings → `CompleteJob(ev)`; `DeviceLost`/`LimitReached`/`DiskBlocked`/`Interrupted` also `Notify(…)`; then `Saved{until: now+1.5 s}` → `Tick` past `until` → `HideWidget`, `Idle`. `Error(e)` → `RemoveJob` + `Notify(RecordingFailed(e))` + `HideWidget`.
-- After `DeviceLost` or an `Interrupted` read failure → the next hotkey re-`Prepare`s (recorder contract).
+- Recorder endings → `CompleteJob(ev)`; `DeviceLost`/`LimitReached`/`DiskBlocked`/`Interrupted` also `Notify(…)`; then `Saved{until: now+SAVED_SHOWN}` → `Tick` past `until` → `HideWidget`, `Idle`; an ending with `duration_ms == 0` (`complete_recording` removes the job) hides at once instead. Notices: `MicLost`, `LimitReached`, `DiskFull`, `RecordingInterrupted(e)`. `Error(e)` in `Starting` (a failed Start) → `RemoveJob` + `Notify(RecordingFailed(e))` + `HideWidget`; in `Preparing` for the awaited device → the same without `RemoveJob`; in `Live`/`Finishing` it never removes the job (the ending decides). Any `Error` forgets the prepared device.
+- After `DeviceLost` or an `Interrupted` read failure (not `AudioError::is_wav_write_failure`) → the next hotkey re-`Prepare`s (recorder contract); so does a prepared device missing from `DevicesListed`.
 - Every raw `DeviceChange` only `touch`es a `Debouncer` (`debounce.rs`, 500 ms) in the controller runtime, which waits with `recv_timeout` until its `deadline`; `Controller::handle` stays pure. one `DeviceChanged` input is produced when it is `due`. `DeviceChanged` while `Idle` → `ListDevices` and re-`Prepare` the preferred device (§6.1 "on device change"); while recording → handled after the ending.
 - `Quit` in `Live`/`Starting` → `Recorder(Stop)`, then `Exit` after the ending's `CompleteJob`; a 5 s guard `Tick` exits anyway (the `Recording` job is then recovered by `resume`).
 - The controller never emits a focus-taking effect for the widget (no `bring_to_front` on the widget, by construction: `ShowWidget` maps to `show_no_activate` only).
-- [ ] **Step 1: Failing tests:** `hotkey_idle_with_preferred_mic_starts_recording` (effect sequence up to `Recorder(Start)` via `CreateJob`); `hotkey_live_stops`; `double_hotkey_during_start_creates_one_job`; `discard_removes_job_and_enqueues_nothing`; `no_preferred_shows_missing_mic_and_second_hotkey_focuses_it`; `disk_block_refuses_and_warn_records_with_notice`; `config_errors_open_settings_instead_of_recording`; `device_lost_keeps_audio_and_notifies`; `error_event_removes_job`; `saved_state_hides_after_1500ms`; `quit_while_live_stops_and_keeps_audio`; `quit_guard_exits_after_timeout`; `device_change_while_idle_reprepares`; `reprepare_after_device_lost`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 1: Failing tests:** `hotkey_idle_with_preferred_mic_starts_recording` (effect sequence up to `Recorder(Start)` via `CreateJob`); `hotkey_live_stops`; `double_hotkey_during_start_creates_one_job`; `discard_removes_job_and_enqueues_nothing`; `no_preferred_shows_missing_mic_and_second_hotkey_focuses_it`; `disk_block_refuses_and_warn_records_with_notice`; `config_errors_open_settings_instead_of_recording`; `device_lost_keeps_audio_and_notifies`; `error_event_removes_job`; `saved_hides_after_saved_shown`; `quit_while_live_stops_and_keeps_audio`; `quit_guard_exits_after_timeout`; `device_change_while_idle_reprepares`; `reprepare_after_device_lost`. Also added: `second_recording_reuses_the_prepared_device`, `widget_stop_acts_like_hotkey`, `discard_while_preparing_…`, `settings_applied_…`, `other_endings_notify`, `prepare_error_…`, `quit_when_idle_…`, `device_change_while_recording_…`, `reprepare_after_read_failure_but_not_after_write_failure`, `widget_is_never_shown_with_focus`, and (review) `stale_prepare_answer_is_not_credited_to_another_device`, `stale_prepare_error_does_not_abort_the_current_attempt`, `failed_start_after_discard_forces_a_new_prepare`, `unplugged_prepared_device_is_prepared_again`, `error_while_live_never_removes_the_job`, `zero_length_ending_hides_instead_of_showing_saved`, `settings_are_readable_for_the_start_command`.
+- [ ] **Step 2–4:** FAIL → implement → PASS. (The review-fix tests were written with the fix; their FAIL run was not observed.)
 - [ ] **Step 5:** Commit `Add the app controller state machine`.
 
 ---
@@ -257,7 +261,11 @@ pub struct PipelineHost; impl PipelineHost { pub fn spawn(deps: WorkerDeps, on_c
 // loop: resume() once → requeue_config_failures() → run_once until None → sleep until min(next_due_at, next archive cleanup (24 h), next disk check (5 min if queue non-empty)) or a command
 // Reconfigure = worker.reconfigure(...) + requeue_config_failures() (§6.2 "saving settings resumes Failed/Config")
 // archive cleanup at startup, after each Delivered with archive on, and daily (§6.8a)
-// runtime/mod.rs — the controller thread: Controller + RecorderHandle + JobStore + DeviceWatcher; executes Effects; writes the snapshot; requests repaints
+// runtime/mod.rs — the controller thread: Controller + RecorderHandle + JobStore + DeviceWatcher; executes Effects IN ORDER; writes the snapshot; requests repaints
+// waits with recv_timeout(min(controller.next_deadline(), debouncer deadline, disk schedule) − now), then sends Tick with its own Instant::now()
+// (the widget's 250 ms repaint belongs to the UI, not the controller). Keeps no Settings copy: on CreateJob it reads controller.settings() and sends
+// Start { path: store.audio_path(job.id), quality, max_duration, block_bytes: block_threshold(&s.disk.block, s.quality, s.max_recording_min) }.
+// A settings save reaches the controller (SettingsApplied) and the pipeline (Reconfigure) from one place, in that order. Sends DeviceChanged once at startup.
 ```
 - [ ] **Step 1: Failing tests:** `host_delivers_enqueued_job_and_reports_summary`; `host_reconfigure_requeues_config_failures` (401 first → Failed/Config; Reconfigure with a fixed key → Delivered); `host_delete_failed_updates_summary`; `host_relocate_moves_pending_jobs_and_new_jobs_land_in_new_root` (the controller's own `JobStore` is retargeted from `Worker::store_root` after `Relocate`; a job created after the move lands in the new root); `host_shutdown_leaves_jobs_on_disk` (a pending job stays `Recorded` on disk, a new host resumes it); `host_wakes_for_retry_without_commands` (fake clock or short real backoff via an injectable schedule).
 - [ ] **Step 2–4:** FAIL → implement → PASS. The controller runtime is wired, but it is only tested end to end in Task 9 (thin glue: every decision is in the Task 7 state machine).
@@ -294,6 +302,7 @@ Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting�
 ```rust
 pub enum TrayState { Normal, Recording, Processing, Warning, Error }  // icons drawn in code (RGBA 32×32, theme tokens), no image files
 pub fn tray_state(phase: &RecPhaseView, q: &QueueSummary, disk: DiskStatus, overdue_failed: usize) -> TrayState
+// RecPhaseView: Checking maps to the Idle view (widget hidden); Preparing and Starting map to Starting; the tray shows Recording only from Live.
    // Recording > Error (failed > 0 or disk Block) > Warning (disk Warn or overdue) > Processing (pending > 0) > Normal
 pub enum MenuId { RecordStop, RetryAll, OpenQueueFolder, Settings, OpenLog, ResetWidget, Quit }
 pub fn menu_model(lang: Lang, phase: &RecPhaseView, q: &QueueSummary) -> Vec<MenuItemModel> // labels + enabled; "Queue (N pending, M errors)" submenu
@@ -396,7 +405,11 @@ pub fn confirm_text(lang: Lang, action: ConfirmAction) -> String   // ConfirmAct
 - **Disk blocked** (§6.8a): the same pattern; text with the free space and the block value, **"Open working folder"**, **"Close"**.
 - **Notifications** (§6.7): Windows toast through WinRT (`windows` crate: `ToastNotificationManager::CreateToastNotifierWithId`), with an AppUserModelID registered per user under `HKCU\Software\Classes\AppUserModelId\ScribeHook` (DisplayName + icon path). If toasts fail (old build, policy), use a tray balloon (`Shell_NotifyIconW` `NIF_INFO`) and log once. Success notices only when `notify_on_success`. The low-space notice includes the archive size and an "Open archive" action (§6.8a). The failed reminder appears once per day while `overdue_failed > 0` (§6.2).
 ```rust
-pub enum Notice { Delivered, Failed(FailureClass), Retrying, DeviceLost, LimitReached, DiskBlockedStopped, DiskLow { archive_bytes: u64 }, FailedOverdue { n: usize }, RecordingFailed(AudioError), ConfigIncomplete, SettingsRecovered, Panic }
+pub enum Notice { Delivered, Failed(FailureClass), Retrying, DeviceLost, LimitReached, DiskBlockedStopped, DiskLow { archive_bytes: u64 }, FailedOverdue { n: usize }, RecordingInterrupted(AudioError), RecordingFailed(AudioError), ConfigIncomplete, SettingsRecovered, Panic }
+// the superset: impl From<controller::Notice> maps MicLost→DeviceLost, DiskFull→DiskBlockedStopped, RecordingInterrupted→RecordingInterrupted;
+// the runtime fills DiskLow's archive_bytes. Delivered/Failed/Retrying come from the pipeline's on_change, FailedOverdue and SettingsRecovered from
+// housekeeping and startup. Every close path of the missing-mic window (Close, "Microphone settings", Esc, title-bar ✕) sends Input::MissingMicClosed,
+// or the hotkey only ever focuses that window.
 pub fn render(lang: Lang, n: &Notice) -> (String, String) // title, body — no transcript text, ever
 pub fn should_show(n: &Notice, notify_on_success: bool) -> bool
 ```
@@ -420,7 +433,7 @@ pub fn signal_first()                                    // Second → AllowSetF
 pub trait RunKey { fn get(&self) -> io::Result<Option<String>>; fn set(&self, v: &str) -> io::Result<()>; fn delete(&self) -> io::Result<()>; }
 pub fn sync(enabled: bool, exe: &Path, key: &dyn RunKey) -> io::Result<()> // enabled: write `"<exe>"` if missing or different (fixes a moved exe at startup); disabled: delete if present
 ```
-Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray`, otherwise quit. Quitting with a recording in progress or pending jobs asks for confirmation (in-window dialog, `ConfirmAction::QuitWithWork`). Quit path (spike): stop the recording through the controller (Task 7 rule) → pipeline `Shutdown` → unregister the hotkey → drop the `TrayIcon` → flush logs → `std::process::exit(0)`.
+Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray`, otherwise quit. Quitting with a recording in progress or pending jobs asks for confirmation (in-window dialog, `ConfirmAction::QuitWithWork`). Quit path (spike): stop the recording through the controller (Task 7 rule) → pipeline `Shutdown` → unregister the hotkey → drop the `TrayIcon` → flush logs → `std::process::exit(0)`. The runtime executes effects in order: on an ending during quit they are `CompleteJob`, `Notify`, `Exit`, and `CompleteJob` (`complete_recording` + `Enqueue` sent) finishes before `Exit` triggers `Shutdown`. On the 5 s guard path there is no `CompleteJob`: the job stays `Recording` and `Worker::resume` recovers it.
 - [ ] **Step 1:** Tests (fake `RunKey`): `sync_writes_quoted_path_when_enabled`; `sync_fixes_moved_exe`; `sync_removes_when_disabled`; `sync_noop_when_already_correct`; `second_instance_signals_first` (`#[ignore]`-free: two `acquire` calls in one test process with a unique test name → the second sees `Second`).
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commits: `Add single-instance guard with activation of the first instance`, `Add start-with-Windows registry sync`, `Add close-to-tray and safe quit`.
@@ -443,10 +456,10 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 **Files:** Modify `runtime/mod.rs`, `runtime/pipeline_host.rs`; Test `tests/controller.rs`, `tests/pipeline_host.rs`
 
-- Disk checks (§6.8a): at startup, before each recording (Task 7), every 30 s while recording (the recorder already guards every 5 s; the 30 s check updates the tray/warn state), every 5 min while the queue is not empty, for each volume that holds the work folder or the archive.
+- Disk checks (§6.8a): at startup, before each recording (Task 7), every 30 s while recording (the recorder already guards every 5 s; the 30 s check updates the tray/warn state), every 5 min while the queue is not empty, for each volume that holds the work folder or the archive. The schedule is a pure `DiskSchedule::next(now, recording, queue_nonempty)` in `runtime/disk.rs`; periodic results go straight to `UiSnapshot.disk` and the tray warn state, never through `Input::FreeBytes` (the controller ignores it outside `Checking`). A `Block` while recording is only displayed: the recorder already ends the recording. `DiskLow` toasts from periodic checks are rate-limited (once per day).
 - Failed reminder (§6.2): `retention::overdue_failed(jobs, now, failed_reminder_days)` → tray Warning + one notice per day.
 - Remove the `--probe` code from Task 1 (`src/probe.rs` and the `--probe` branch in `main.rs`).
-- [ ] **Step 1:** Tests: `disk_checks_follow_schedule` (fake clock: the effects at 0, 30 s while live; 5 min with a pending queue; none while idle with an empty queue); `failed_reminder_once_per_day`.
+- [ ] **Step 1:** Tests: `disk_checks_follow_schedule` (in `runtime/disk.rs`; fake clock: the effects at 0, 30 s while live; 5 min with a pending queue; none while idle with an empty queue); `failed_reminder_once_per_day`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `Add periodic disk checks and the failed-job reminder`.
 
