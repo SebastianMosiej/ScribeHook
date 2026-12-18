@@ -49,7 +49,7 @@
 
 ---
 
-### Task 2: Core additions the app needs (queue management, archive cleanup, settings fields) — 🔄 in progress on `feat/desktop`
+### Task 2: Core additions the app needs (queue management, archive cleanup, settings fields) — ✅ done: `8234348`, `1d2f04b`, `4e356ab`, `2b0bb0b` on `feat/desktop`
 
 **Files:** Modify `crates/scribehook-core/src/pipeline.rs`, `archive.rs`, `settings.rs`, `crates/scribehook-dev/src/commands/archive.rs` (reuse); Test `tests/pipeline.rs`, `tests/archive.rs`, `tests/settings.rs`
 
@@ -60,8 +60,9 @@ pub struct QueueSummary { pub pending: usize, pub failed: usize, pub retrying: u
 impl Worker {
   pub fn summary(&self) -> QueueSummary;                              // derived from jobs(); the ONE place that counts states
   pub fn delete_failed(&mut self, id: Option<JobId>) -> io::Result<usize>; // §6.2a manual "Delete": only Failed jobs; None = all Failed; emits QueueChanged
-  pub fn is_idle(&self) -> bool;                                      // no job in progress and next_due_at None or > now
-  pub fn relocate(&mut self, to: &Path) -> io::Result<()>;            // §6.8a: Err(WouldBlock) unless no job is Recorded/Transcribed/Recording; wraps JobStore::relocate
+  pub fn relocate(&mut self, to: &Path) -> io::Result<()>;            // §6.8a: moves the whole queue (all states) via JobStore::relocate; idle = between worker calls (the host serialises them);
+                                                                      // the CALLER guarantees no recording is in progress and retargets its own JobStore afterwards
+  pub fn store_root(&self) -> &Path;
 }
 // archive.rs
 pub fn cleanup(root: &Path, now: DateTime<Utc>, max_days: u32, max_entries: u32) -> io::Result<usize> // list_entries → expired_archive_entries → delete_entries; THE cleanup the CLI and the app call
@@ -71,7 +72,7 @@ pub const WIN_WIDGET: &str = "widget"; pub const WIN_MAIN: &str = "main"; pub co
 pub enum MainTab { Status, Microphones, Transcription, Destinations, Storage, General } // default Status
 // Settings gains: `main_tab: MainTab`
 ```
-- [ ] **Step 1: Failing tests:** `summary_counts_states` (one job in each state); `delete_failed_one_and_all` (deletes only Failed, keeps Recorded; dirs gone; count returned); `delete_failed_refuses_non_failed_id` (`Ok(0)`, job untouched); `relocate_refused_while_jobs_pending` (`WouldBlock`); `relocate_when_only_failed_moves_them` (Failed jobs move too: they are queue content); `archive_cleanup_applies_both_limits` (reuses the `whichever_first` fixture); `archive_total_bytes_sums_entries`; `old_settings_without_main_tab_default_to_status`.
+- [ ] **Step 1: Failing tests:** `summary_counts_states` (one job in each state); `delete_failed_one_and_all` (deletes only Failed, keeps Recorded; dirs gone; count returned); a non-Failed id gives `Ok(0)` and leaves the job untouched (folded into the previous test); `delete_all_failed_keeps_other_jobs`; `relocate_moves_queue_and_keeps_processing` (Failed, retrying and queued jobs all move; processing continues in the new root); `archive_cleanup_applies_both_limits` (reuses the `whichever_first` fixture); `archive_cleanup_of_missing_root_is_zero`; `archive_total_bytes_sums_entries`; `old_settings_without_main_tab_default_to_status`; `main_tab_roundtrips_as_snake_case`; `window_keys_are_distinct`.
 - [ ] **Step 2–4:** FAIL → implement → PASS. Switch `scribehook-dev archive-cleanup` to `archive::cleanup` (no logic left in the CLI).
 - [ ] **Step 5:** Commit `Add queue summary, failed-job deletion, relocation and archive cleanup to core` (and `Add main window tab to settings` separately if the diff is not small).
 
@@ -238,7 +239,7 @@ pub struct PipelineHost; impl PipelineHost { pub fn spawn(deps: WorkerDeps, on_c
 // archive cleanup at startup, after each Delivered with archive on, and daily (§6.8a)
 // runtime/mod.rs — the controller thread: Controller + RecorderHandle + JobStore + DeviceWatcher; executes Effects; writes the snapshot; requests repaints
 ```
-- [ ] **Step 1: Failing tests:** `host_delivers_enqueued_job_and_reports_summary`; `host_reconfigure_requeues_config_failures` (401 first → Failed/Config; Reconfigure with a fixed key → Delivered); `host_delete_failed_updates_summary`; `host_relocate_refused_while_pending`; `host_shutdown_leaves_jobs_on_disk` (a pending job stays `Recorded` on disk, a new host resumes it); `host_wakes_for_retry_without_commands` (fake clock or short real backoff via an injectable schedule).
+- [ ] **Step 1: Failing tests:** `host_delivers_enqueued_job_and_reports_summary`; `host_reconfigure_requeues_config_failures` (401 first → Failed/Config; Reconfigure with a fixed key → Delivered); `host_delete_failed_updates_summary`; `host_relocate_moves_pending_jobs_and_new_jobs_land_in_new_root` (the controller's own `JobStore` is retargeted from `Worker::store_root` after `Relocate`; a job created after the move lands in the new root); `host_shutdown_leaves_jobs_on_disk` (a pending job stays `Recorded` on disk, a new host resumes it); `host_wakes_for_retry_without_commands` (fake clock or short real backoff via an injectable schedule).
 - [ ] **Step 2–4:** FAIL → implement → PASS. The controller runtime is wired, but it is only tested end to end in Task 9 (thin glue: every decision is in the Task 7 state machine).
 - [ ] **Step 5:** Commit `Add controller runtime and pipeline host`.
 
@@ -355,7 +356,7 @@ pub async fn run_test(recorder: &RecorderHandle, transcriber: &dyn Transcriber, 
 
 **Files:** Create `crates/scribehook-app/src/ui/tab_storage.rs`, `ui/tab_general.rs`, `ui/tab_status.rs`; Test unit tests for pure helpers
 
-- **Storage** (§6.8a): work folder and archive folder (rfd folder picker, `FsProbe` warnings shown live), archive on/off, max days / max entries (0 = no limit, warning when both are 0), warning threshold, block mode (fixed / from limit) with the **computed block value shown live** (`block_threshold`), "Open folder" buttons. Changing the work folder: saved immediately into settings only after the pipeline host reports `Relocate` OK. While not idle → "will move when the queue is idle" and a retry on idle.
+- **Storage** (§6.8a): work folder and archive folder (rfd folder picker, `FsProbe` warnings shown live), archive on/off, max days / max entries (0 = no limit, warning when both are 0), warning threshold, block mode (fixed / from limit) with the **computed block value shown live** (`block_threshold`), "Open folder" buttons. Changing the work folder: saved immediately into settings only after the pipeline host reports `Relocate` OK. The move is refused while the controller is recording (`Starting`/`Live`/`Finishing`: "will move after the recording" and a retry when the controller is `Idle`); pending jobs do not block it (§6.8a idle = no recording and no worker call in progress). After the move the controller retargets its `JobStore`.
 - **General** (§6.6): UI language (English / Polski / System), hotkey field ("press the combination" capture: the next key chord with a modifier is captured via egui input events, Esc cancels; text edit as fallback), start with Windows, start minimized, close = minimize to tray, notify on success, failed reminder days, `source`, About (version).
 - **Status** (§6.2a): queue rows (state, time, duration, translated error, next retry), per-row **Retry** / **Delete** (Failed only; confirmation each), **Retry all**, **Delete all failed (N)** with the count in the confirmation; archive list (paged, newest first) with **Delete** and **Clear archive (N)**, archive size; "Open log", "Open working folder".
 ```rust
