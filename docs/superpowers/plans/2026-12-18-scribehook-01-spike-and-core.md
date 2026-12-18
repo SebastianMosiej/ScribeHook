@@ -8,13 +8,14 @@
 
 **Tech Stack:** Rust 2024 edition (cargo 1.91), tokio, reqwest (rustls, multipart, stream), serde/serde_json, chrono, uuid (v7), hmac + sha2 + hex, keyring (Windows Credential Manager backend), wasapi, rubato, hound, tracing + tracing-appender, windows (Win32 FFI), async-trait, crossbeam-channel, wiremock + tempfile (tests).
 
-**Spec:** `docs/superpowers/specs/2026-12-18-scribehook-rust-design.md` (Polish). Section numbers below (§x.y) refer to it.
+**Spec:** `docs/superpowers/specs/2026-12-18-scribehook-rust-design.md`. Section numbers below (§x.y) refer to it.
 
 ## Global Constraints
 
 - Windows 10/11 x64 only. One `.exe` per binary, no external programs (no ffmpeg, no curl).
 - Secrets (`elevenlabs_api_key`, `webhook_url`, `hmac_secret`) only in Windows Credential Manager, service name `ScribeHook`; never in `settings.json`, logs or command lines.
 - Logs: never secrets, never transcript text; webhook URL logged as host only. Logs in English.
+- All documents (notes, checklists, README) in English; app default UI language English (Polish and System selectable).
 - Core returns codes/enums with parameters, never translated strings (§6.8b).
 - Data root: `%LOCALAPPDATA%\ScribeHook` — `settings.json`, `jobs\`, `archive\`, `logs\`.
 - Size units: 1 MB = 1 000 000 bytes, 1 GB = 1 000 000 000 bytes (spec values are decimal).
@@ -82,7 +83,7 @@ pub fn data_root() -> PathBuf  // %LOCALAPPDATA%\ScribeHook
 ```
 
 - [ ] **Step 1: Failing tests** in `tests/settings.rs`:
-  - `defaults_match_spec`: `schema_version==1`, `hotkey=="Ctrl+Alt+R"`, `transcription_language=="pl"`, `model_id=="scribe_v1"`, `source=="windows-scribehook"`, `!tag_audio_events`, `quality==Khz16`, `max_recording_min==30`, `archive.enabled && max_days==30 && max_entries==500`, `disk.warn_bytes==2_000_000_000`, `disk.block==Fixed{bytes:500_000_000}`, `failed_reminder_days==7`, `!autostart && start_minimized && close_to_tray && !notify_on_success`, `ui_language==System`.
+  - `defaults_match_spec`: `schema_version==1`, `hotkey=="Ctrl+Alt+R"`, `transcription_language=="pl"`, `model_id=="scribe_v1"`, `source=="windows-scribehook"`, `!tag_audio_events`, `quality==Khz16`, `max_recording_min==30`, `archive.enabled && max_days==30 && max_entries==500`, `disk.warn_bytes==2_000_000_000`, `disk.block==Fixed{bytes:500_000_000}`, `failed_reminder_days==7`, `!autostart && start_minimized && close_to_tray && !notify_on_success`, `ui_language==En`.
   - `missing_file_loads_defaults`; `save_then_load_roundtrips` (tempdir, non-default values incl. a `MicEntry` with a non-ASCII name); `save_is_atomic_no_tmp_left`; `unknown_fields_are_ignored_and_missing_fields_defaulted` (load JSON `{"schema_version":1,"hotkey":"F13","future":1}` → hotkey F13, rest default).
   - `quality_rates`: sample_rate 16000/24000/48000, bytes_per_min as above.
 - [ ] **Step 2:** `cargo test -p scribehook-core --test settings` → FAIL (unresolved items).
