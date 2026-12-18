@@ -239,6 +239,8 @@ impl Catalog for Pl {
             T::SecretNotSet => "Nie ustawiono",
             T::SecretWillBeRemoved => "Zostanie usunięte po zapisaniu",
             T::SecretRemove => "Usuń",
+            T::SecretShow => "Pokaż",
+            T::SecretHide => "Ukryj",
             T::SecretKeep => "Cofnij",
             T::MicsHint => {
                 "Nagrywanie używa pierwszego podłączonego preferowanego mikrofonu, licząc od góry"

@@ -219,6 +219,8 @@ impl Catalog for En {
             T::SecretNotSet => "Not set",
             T::SecretWillBeRemoved => "Removed when you save",
             T::SecretRemove => "Remove",
+            T::SecretShow => "Show",
+            T::SecretHide => "Hide",
             T::SecretKeep => "Undo",
             T::MicsHint => {
                 "Recording uses the first connected preferred microphone, counting from the top"

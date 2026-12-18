@@ -58,14 +58,18 @@ impl StoredSecrets {
 
 /// A masked field for one secret. `stored`: the store holds a value now. Typing sets a
 /// new value; emptying the field again keeps the stored one; "Remove" deletes it on save.
+/// "Show" reveals a new value (never the stored one) until it is saved or reverted.
 pub fn secret_field(
     ui: &mut egui::Ui,
-    id_salt: impl egui::AsIdSalt,
+    id_salt: &str,
     field: &mut SecretField,
     stored: bool,
     lang: Lang,
 ) {
     ui.horizontal(|ui| {
+        let edit_id = ui.make_persistent_id(id_salt);
+        let show_id = edit_id.with("show");
+        let mut shown = ui.data(|d| d.get_temp::<bool>(show_id)).unwrap_or(false);
         // A zeroized copy for the widget; it is wiped when dropped at the end of the frame.
         let mut text = match field {
             SecretField::Set(v) => v.clone(),
@@ -77,8 +81,8 @@ pub fn secret_field(
             _ => T::SecretNotSet,
         };
         let edit = egui::TextEdit::singleline(&mut *text)
-            .id_salt(id_salt)
-            .password(true)
+            .id(edit_id)
+            .password(masked(shown, field))
             .hint_text(i18n::t(lang, hint))
             .desired_width(FIELD_WIDTH);
         let response = ui.add(edit);
@@ -98,6 +102,16 @@ pub fn secret_field(
                 SecretField::Unchanged
             };
         }
+        if matches!(field, SecretField::Set(_)) {
+            let label = if shown { T::SecretHide } else { T::SecretShow };
+            if ui.small_button(i18n::t(lang, label)).clicked() {
+                shown = !shown;
+            }
+        } else {
+            // Saved, reverted or emptied: the next new value starts masked again.
+            shown = false;
+        }
+        ui.data_mut(|d| d.insert_temp(show_id, shown));
         if *field == SecretField::Clear {
             if ui.small_button(i18n::t(lang, T::SecretKeep)).clicked() {
                 *field = SecretField::Unchanged;
@@ -106,4 +120,28 @@ pub fn secret_field(
             *field = SecretField::Clear;
         }
     });
+}
+
+/// The field is drawn masked unless the user asked to see it and it holds a new value
+/// (the stored value is never loaded, so there is nothing else to show).
+fn masked(shown: bool, field: &SecretField) -> bool {
+    !(shown && matches!(field, SecretField::Set(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_new_value_can_be_shown() {
+        let new = SecretField::Set(Zeroizing::new("https://example.invalid/hook".into()));
+        assert!(masked(false, &new), "masked by default");
+        assert!(!masked(true, &new), "shown on request");
+        assert!(masked(true, &SecretField::Unchanged), "nothing new to show");
+        assert!(masked(true, &SecretField::Clear));
+        for lang in [Lang::En, Lang::Pl] {
+            assert!(!i18n::t(lang, T::SecretShow).is_empty());
+            assert!(!i18n::t(lang, T::SecretHide).is_empty());
+        }
+    }
 }

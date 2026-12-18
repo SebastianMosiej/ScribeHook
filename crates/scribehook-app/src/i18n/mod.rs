@@ -118,7 +118,7 @@ keys! {
     // Notifications
     OpenArchive,
     // Secret fields
-    SecretSaved, SecretNotSet, SecretWillBeRemoved, SecretRemove, SecretKeep,
+    SecretSaved, SecretNotSet, SecretWillBeRemoved, SecretRemove, SecretKeep, SecretShow, SecretHide,
 }
 
 /// Everything one language provides. A new key or core code is added to every language
