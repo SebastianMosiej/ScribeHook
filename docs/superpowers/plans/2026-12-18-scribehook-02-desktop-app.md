@@ -453,7 +453,7 @@ pub fn confirm_text(lang: Lang, action: ConfirmAction) -> String   // ConfirmAct
 
 ---
 
-### Task 16: Dialog windows, notifications, panic hook
+### Task 16: Dialog windows, notifications, panic hook — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/ui/missing_mic.rs`, `ui/disk_blocked.rs`, `notify.rs`, `panic.rs`; Test unit tests in `notify.rs`
 
