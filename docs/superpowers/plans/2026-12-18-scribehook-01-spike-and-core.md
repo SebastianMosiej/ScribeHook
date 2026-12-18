@@ -450,7 +450,7 @@ pub fn spawn_recorder(source: Box<dyn CaptureSource>) -> RecorderHandle  // own 
 
 ---
 
-### Task 15: Logging + developer CLI + manual end-to-end
+### Task 15: Logging + developer CLI + manual end-to-end — 🔄 in progress on `feat/core`
 
 **Files:** Create `src/logging.rs`, `crates/scribehook-dev/Cargo.toml`, `crates/scribehook-dev/src/main.rs`, `docs/manual-checks.md`; Test `tests/logging.rs`
 
