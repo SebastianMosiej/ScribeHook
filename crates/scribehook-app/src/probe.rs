@@ -16,9 +16,7 @@ use global_hotkey::GlobalHotKeyManager;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::BOOL;
 
 const ROOT_TITLE: &str = "ScribeHook probe root";
 const WIDGET_TITLE: &str = "ScribeHook probe widget";
@@ -51,40 +49,7 @@ thread_local! {
 }
 
 fn find_own_window(title: &str) -> Option<HWND> {
-    struct Find {
-        pid: u32,
-        title: Vec<u16>,
-        found: Option<HWND>,
-    }
-    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
-        // SAFETY: lp is the `&mut Find` passed to the synchronous EnumWindows call below,
-        // which outlives every callback.
-        let f = unsafe { &mut *(lp.0 as *mut Find) };
-        let mut pid = 0u32;
-        // SAFETY: hwnd is valid for the duration of the callback; pid and buf are locals.
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid == f.pid {
-            let mut buf = [0u16; 256];
-            // SAFETY: as above.
-            let n = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
-            if buf[..n] == f.title[..] {
-                f.found = Some(hwnd);
-                return false.into();
-            }
-        }
-        true.into()
-    }
-    let mut f = Find {
-        // SAFETY: no preconditions.
-        pid: unsafe { GetCurrentProcessId() },
-        title: title.encode_utf16().collect(),
-        found: None,
-    };
-    // SAFETY: `f` outlives the synchronous EnumWindows call that passes it to `cb`.
-    unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(&mut f as *mut Find as isize));
-    }
-    f.found
+    crate::win::find_own_window(title).map(crate::win::Hwnd::raw)
 }
 
 fn ex_style(h: HWND) -> u32 {

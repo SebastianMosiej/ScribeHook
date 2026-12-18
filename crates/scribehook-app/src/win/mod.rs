@@ -1,0 +1,121 @@
+//! The Win32 window layer: the only module that shows, hides, moves or restyles windows.
+//!
+//! "egui draws, Win32 decides visibility" (UI spike): eframe's `ViewportCommand::Visible`
+//! is never used. Windows are shown without activation, the widget never takes focus, and
+//! the settings window is brought to the front explicitly.
+
+pub mod placement;
+pub mod widget;
+
+use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SetForegroundWindow, ShowWindow,
+};
+use windows::core::BOOL;
+
+/// A window handle that can cross threads. Win32 window calls such as `ShowWindow` may be
+/// made from any thread; they are delivered to the owning thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Hwnd(pub isize);
+
+impl Hwnd {
+    pub fn from_raw(h: HWND) -> Self {
+        Self(h.0 as isize)
+    }
+
+    pub fn raw(self) -> HWND {
+        HWND(self.0 as *mut core::ffi::c_void)
+    }
+}
+
+/// Shows the window without activating it (focus stays where the user is typing).
+pub fn show_no_activate(h: Hwnd) {
+    // SAFETY: ShowWindow accepts any handle; a stale one fails harmlessly.
+    unsafe {
+        let _ = ShowWindow(h.raw(), SW_SHOWNOACTIVATE);
+    }
+}
+
+pub fn hide(h: Hwnd) {
+    // SAFETY: as in `show_no_activate`.
+    unsafe {
+        let _ = ShowWindow(h.raw(), SW_HIDE);
+    }
+}
+
+pub fn is_visible(h: Hwnd) -> bool {
+    // SAFETY: as in `show_no_activate`.
+    unsafe { IsWindowVisible(h.raw()).as_bool() }
+}
+
+/// Shows the window, restores it if minimised and makes it the foreground window (the
+/// settings window, opened from the tray or a dialog). When Windows refuses the
+/// foreground change (another app holds the foreground lock), this thread's input is
+/// attached to the foreground thread for the call, which Windows accepts.
+pub fn bring_to_front(h: Hwnd) {
+    let hwnd = h.raw();
+    // SAFETY: all calls take any handle and fail harmlessly on a stale one. The input
+    // attachment is undone before returning, and only made between two different threads.
+    unsafe {
+        let cmd = if IsIconic(hwnd).as_bool() {
+            SW_RESTORE
+        } else {
+            SW_SHOW
+        };
+        let _ = ShowWindow(hwnd, cmd);
+        if SetForegroundWindow(hwnd).as_bool() {
+            return;
+        }
+        let fg_thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let me = GetCurrentThreadId();
+        if fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool() {
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = AttachThreadInput(me, fg_thread, false);
+        }
+    }
+}
+
+/// A top-level window of this process with exactly this title (eframe exposes no handle
+/// of a deferred viewport, so the handle is found by title; the UI spike did the same).
+pub fn find_own_window(title: &str) -> Option<Hwnd> {
+    struct Find {
+        pid: u32,
+        title: Vec<u16>,
+        found: Option<Hwnd>,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: lp is the `&mut Find` passed to the synchronous EnumWindows call below,
+        // which outlives every callback.
+        let f = unsafe { &mut *(lp.0 as *mut Find) };
+        let mut pid = 0u32;
+        // SAFETY: hwnd is valid for the duration of the callback; pid and buf are locals.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == f.pid {
+            let mut buf = [0u16; 256];
+            // SAFETY: as above.
+            let n = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
+            if buf[..n] == f.title[..] {
+                f.found = Some(Hwnd::from_raw(hwnd));
+                return false.into();
+            }
+        }
+        true.into()
+    }
+    let mut f = Find {
+        // SAFETY: no preconditions.
+        pid: unsafe { GetCurrentProcessId() },
+        title: title.encode_utf16().collect(),
+        found: None,
+    };
+    // SAFETY: `f` outlives the synchronous EnumWindows call that passes it to `cb`.
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut f as *mut Find as isize));
+    }
+    f.found
+}

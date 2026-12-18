@@ -9,6 +9,9 @@ mod probe;
 // Not wired up yet: the widget is the first consumer.
 #[allow(dead_code)]
 mod theme;
+// Not wired up yet: the widget is the first consumer.
+#[allow(dead_code)]
+mod win;
 
 fn main() {
     // Dev-only flag until Task 19. A release build has no console, so its output is
