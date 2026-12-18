@@ -111,14 +111,14 @@ impl Catalog for En {
             T::Minutes => "min",
             T::TestTranscription => "Test ElevenLabs",
             T::TestTranscriptionHint => {
-                "Records a few seconds with the preferred microphone and transcribes them; nothing is kept or sent."
+                "Records a few seconds with the preferred microphone and sends them to ElevenLabs to be transcribed; nothing is saved."
             }
             T::TestRecording => "Recording… speak now",
             T::TestTranscribing => "Transcribing…",
             T::TranscriptHeading => "Transcript:",
             T::TestBusy => "A recording is in progress; try again when it has ended",
             T::TestNoMicrophone => "No preferred microphone is connected",
-            T::TestNoAudio => "The microphone gave no audio",
+            T::TestNoAudio => "No audio was recorded",
             T::TestTempFolder => "The temporary folder for the test could not be created",
             T::TestCancelled => "Cancelled",
             T::SecretSaved => "Saved; type to replace",

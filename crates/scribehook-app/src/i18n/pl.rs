@@ -111,14 +111,14 @@ impl Catalog for Pl {
             T::Minutes => "min",
             T::TestTranscription => "Testuj ElevenLabs",
             T::TestTranscriptionHint => {
-                "Nagrywa kilka sekund preferowanym mikrofonem i je transkrybuje; nic nie jest zachowywane ani wysyłane."
+                "Nagrywa kilka sekund preferowanym mikrofonem i wysyła nagranie do ElevenLabs w celu transkrypcji; nic nie jest zapisywane."
             }
             T::TestRecording => "Nagrywanie… mów teraz",
             T::TestTranscribing => "Transkrypcja…",
             T::TranscriptHeading => "Transkrypcja:",
             T::TestBusy => "Trwa nagrywanie; spróbuj ponownie, gdy się zakończy",
-            T::TestNoMicrophone => "Nie podłączono preferowanego mikrofonu",
-            T::TestNoAudio => "Mikrofon nie dał dźwięku",
+            T::TestNoMicrophone => "Preferowany mikrofon nie jest podłączony",
+            T::TestNoAudio => "Nie nagrano dźwięku",
             T::TestTempFolder => "Nie udało się utworzyć folderu tymczasowego na test",
             T::TestCancelled => "Anulowano",
             T::SecretSaved => "Zapisano; wpisz, aby zastąpić",
