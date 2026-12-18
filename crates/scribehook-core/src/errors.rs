@@ -48,6 +48,11 @@ impl StageError {
         }
     }
 
+    /// A configuration problem the user must fix; `detail` is fixed text without secrets.
+    pub fn config(stage: Stage, detail: impl Into<String>) -> Self {
+        Self::new(stage, ErrorClass::Config, None, detail)
+    }
+
     /// Non-success HTTP status of `service`, classified by [`classify_http`]. The detail
     /// is fixed text; the response body is never included.
     pub fn http(stage: Stage, status: u16, service: &str) -> Self {

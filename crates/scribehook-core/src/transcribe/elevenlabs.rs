@@ -19,7 +19,6 @@ use crate::settings::Settings;
 
 const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
 const PATH: &str = "/v1/speech-to-text";
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// ElevenLabs client configuration. `Debug` redacts the API key.
 #[derive(Clone)]
@@ -86,20 +85,7 @@ impl ElevenLabs {
     /// Builds the HTTP client (15 s connect timeout, redirects disabled so the API key is
     /// never forwarded to another host).
     pub fn new(cfg: ElevenLabsConfig) -> Self {
-        let client = match Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-        {
-            Ok(c) => Some(c),
-            Err(e) => {
-                tracing::error!(
-                    kind = transport_kind(&e),
-                    "failed to build ElevenLabs HTTP client"
-                );
-                None
-            }
-        };
+        let client = crate::http_client::build(None, "ElevenLabs");
         Self { cfg, client }
     }
 

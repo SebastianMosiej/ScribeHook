@@ -4,6 +4,7 @@ pub mod disk;
 pub mod errors;
 mod fs_atomic;
 mod fs_move;
+mod http_client;
 pub mod jobs;
 pub mod paths;
 pub mod payload;

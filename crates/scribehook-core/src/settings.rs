@@ -247,6 +247,14 @@ pub fn save(path: &Path, s: &Settings) -> Result<(), SettingsError> {
     Ok(crate::fs_atomic::write_atomic(path, json.as_bytes())?)
 }
 
+/// File name of the settings file inside [`data_root`].
+pub const SETTINGS_FILE: &str = "settings.json";
+
+/// Path of the settings file. The CLI and the GUI use this; no caller spells the name.
+pub fn settings_path() -> PathBuf {
+    data_root().join(SETTINGS_FILE)
+}
+
 /// `%LOCALAPPDATA%\ScribeHook`, falling back to the temp dir if unset.
 pub fn data_root() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")

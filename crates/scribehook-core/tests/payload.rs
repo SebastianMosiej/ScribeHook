@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use scribehook_core::destination::{DestinationId, PayloadFormat};
 use scribehook_core::jobs::{Job, JobState, Transcript, UploadMode};
-use scribehook_core::payload::{Payload, build_payload, encode, sign};
+use scribehook_core::payload::{Payload, TEST_TEXT, build_payload, encode, sign, test_payload};
 
 fn local(s: &str) -> DateTime<FixedOffset> {
     DateTime::parse_from_rfc3339(s).unwrap()
@@ -138,13 +138,13 @@ fn sign_matches_encoded_body() {
 #[test]
 fn test_payload_has_test_flag_and_fresh_id() {
     let now = local("2026-12-18T10:00:00+01:00");
-    let a = scribehook_core::payload::test_payload("cli", now);
-    let b = scribehook_core::payload::test_payload("cli", now);
+    let a = test_payload("cli", now);
+    let b = test_payload("cli", now);
     assert_eq!(a.test, Some(true));
     assert_eq!(a.source, "cli");
     assert_eq!(a.duration_sec, 0);
     assert_eq!(a.language, None);
-    assert_eq!(a.text, scribehook_core::payload::TEST_TEXT);
+    assert_eq!(a.text, TEST_TEXT);
     assert_eq!(a.timestamp, "2026-12-18 10:00:00");
     assert_eq!(a.recorded_at, "2026-12-18T10:00:00+01:00");
     assert_ne!(a.id, b.id);

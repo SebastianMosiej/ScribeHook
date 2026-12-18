@@ -14,10 +14,13 @@ use crate::settings;
 mod http;
 
 pub use http::HttpSink;
-use http::{config_err, token_header_name};
+use http::{config_err, validate_auth};
 
 /// A place a finished transcript is delivered to. Errors are classified for the retry
 /// policy and never contain the URL, secrets, response bodies or transcript text.
+/// Success is any 2xx. `Config`: a 3xx (redirects are not followed), 401/403/404, or an
+/// unusable URL, client or credentials. `Retryable`: network failures and 408/429/5xx.
+/// `Content`: other 4xx.
 #[async_trait]
 pub trait Sink: Send + Sync {
     async fn deliver(&self, p: &Payload) -> Result<(), StageError>;
@@ -44,17 +47,14 @@ pub fn build_sink(d: &Destination, secrets: &dyn SecretStore) -> Result<Arc<dyn 
         return Err(config_err("destination URL must be http or https"));
     }
 
-    let secret = secrets
-        .get(&SecretKey::DestinationSecret(d.id.clone()))
-        .map_err(unavailable)?
-        .filter(|s| !s.is_empty());
-    // A token header needs a legal name and a token; checked here so nothing is sent.
-    if let AuthMode::HeaderToken { header } = &d.auth {
-        token_header_name(header)?;
-        if secret.is_none() {
-            return Err(config_err("auth token missing"));
-        }
-    }
+    // Only modes that use a secret read it, so a store failure cannot block `None`.
+    let secret = match d.auth {
+        AuthMode::None => None,
+        AuthMode::Hmac | AuthMode::HeaderToken { .. } => secrets
+            .get(&SecretKey::DestinationSecret(d.id.clone()))
+            .map_err(unavailable)?,
+    };
+    validate_auth(&d.auth, secret.as_deref())?;
 
     match d.kind {
         // Every kind posts the encoded payload over HTTP in v1. A platform that needs a
@@ -78,6 +78,7 @@ pub struct SettingsSinkResolver {
 }
 
 impl SettingsSinkResolver {
+    /// `settings_path` is usually [`settings::settings_path`].
     pub fn new(settings_path: PathBuf, secrets: Arc<dyn SecretStore>) -> Self {
         Self {
             settings_path,

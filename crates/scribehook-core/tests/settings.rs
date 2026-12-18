@@ -164,3 +164,10 @@ fn failed_save_removes_tmp_file() {
     let tmp = dir.path().join("settings.json.tmp");
     assert!(!tmp.exists());
 }
+
+#[test]
+fn settings_path_is_settings_json_under_data_root() {
+    let p = scribehook_core::settings::settings_path();
+    assert!(p.ends_with("settings.json"));
+    assert!(p.starts_with(scribehook_core::settings::data_root()));
+}

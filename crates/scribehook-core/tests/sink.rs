@@ -6,8 +6,8 @@ use scribehook_core::destination::{
     AuthMode, Destination, DestinationId, DestinationKind, PayloadFormat,
 };
 use scribehook_core::errors::{ErrorClass, Stage};
-use scribehook_core::payload::{Payload, sign, test_payload};
-use scribehook_core::secrets::{MemoryStore, SecretKey, SecretStore};
+use scribehook_core::payload::{Payload, encode, sign, test_payload};
+use scribehook_core::secrets::{MemoryStore, SecretError, SecretKey, SecretStore};
 use scribehook_core::settings::{self, Settings};
 use scribehook_core::sink::{HttpSink, SettingsSinkResolver, Sink, SinkResolver, build_sink};
 use wiremock::matchers::method;
@@ -67,10 +67,7 @@ async fn posts_json_with_idempotency_key() {
         "application/json; charset=utf-8"
     );
     assert_eq!(hdr(r, "idempotency-key").unwrap(), p.id);
-    assert_eq!(
-        r.body,
-        scribehook_core::payload::encode(PayloadFormat::ScribeHookV1, &p)
-    );
+    assert_eq!(r.body, encode(PayloadFormat::ScribeHookV1, &p));
 }
 
 #[tokio::test]
@@ -92,7 +89,7 @@ async fn no_signature_headers_without_secret() {
     for secret in [None, Some("")] {
         let srv = ok_server().await;
         let d = dest("t", DestinationKind::Generic, AuthMode::Hmac);
-        let st = store(&d, &srv.uri(), secret.filter(|s| !s.is_empty()));
+        let st = store(&d, &srv.uri(), secret);
         let sink = build_sink(&d, &st).unwrap();
         sink.deliver(&payload()).await.unwrap();
         let r = &srv.received_requests().await.unwrap()[0];
@@ -229,6 +226,29 @@ async fn connect_failure_is_retryable_and_leaks_nothing() {
 }
 
 #[test]
+fn factory_empty_url_is_config() {
+    let d = dest("t", DestinationKind::Generic, AuthMode::None);
+    let e = build_sink(&d, &store(&d, "", None)).err().unwrap();
+    assert_eq!(e.class, ErrorClass::Config);
+}
+
+#[tokio::test]
+async fn header_token_invalid_value_is_config() {
+    let srv = ok_server().await;
+    let d = dest(
+        "t",
+        DestinationKind::Generic,
+        AuthMode::HeaderToken {
+            header: "X-Token".into(),
+        },
+    );
+    let st = store(&d, &srv.uri(), Some("tok\nX-Evil: 1"));
+    let e = build_sink(&d, &st).err().unwrap();
+    assert_eq!(e.class, ErrorClass::Config);
+    assert_eq!(srv.received_requests().await.unwrap().len(), 0);
+}
+
+#[test]
 fn factory_missing_url_is_config() {
     let d = dest("t", DestinationKind::Generic, AuthMode::None);
     let e = build_sink(&d, &MemoryStore::new()).err().unwrap();
@@ -253,13 +273,13 @@ fn non_http_scheme_is_config() {
 
 struct BrokenStore;
 impl SecretStore for BrokenStore {
-    fn get(&self, _: &SecretKey) -> Result<Option<String>, scribehook_core::secrets::SecretError> {
-        Err(scribehook_core::secrets::SecretError::Store("boom"))
+    fn get(&self, _: &SecretKey) -> Result<Option<String>, SecretError> {
+        Err(SecretError::Store("boom"))
     }
-    fn put(&self, _: &SecretKey, _: &str) -> Result<(), scribehook_core::secrets::SecretError> {
+    fn put(&self, _: &SecretKey, _: &str) -> Result<(), SecretError> {
         Ok(())
     }
-    fn delete(&self, _: &SecretKey) -> Result<(), scribehook_core::secrets::SecretError> {
+    fn delete(&self, _: &SecretKey) -> Result<(), SecretError> {
         Ok(())
     }
 }
@@ -341,7 +361,8 @@ async fn resolver_builds_sink_and_reloads_settings() {
     let mut s = settings::load(&path).unwrap();
     s.destinations.clear();
     settings::save(&path, &s).unwrap();
-    assert!(r.sink_for(&d.id).await.is_err());
+    let e = r.sink_for(&d.id).await.err().unwrap();
+    assert_eq!(e.class, ErrorClass::Config);
 }
 
 #[tokio::test]
