@@ -349,7 +349,7 @@ The tray glyph and the exe icon (`build.rs`) come from **one** drawing function 
 
 ---
 
-### Task 11: Main window shell — tabs, problem list, apply flow — 🔄 in progress on `feat/desktop`
+### Task 11: Main window shell — ✅ done: `180ee41`, `cbc96b1`, `5c79341`, `804c0dc` on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/ui/main_window.rs`, `ui/draft.rs`; Test unit tests in `draft.rs`
 
@@ -365,9 +365,9 @@ pub fn apply(draft: &Draft, store: &dyn SecretStore, path: &Path) -> Result<Appl
    // new secret values, then settings::save, then deletions; Applied tells the runtime what changed: hotkey, language, mic order, transcription config, dirs, autostart
 ```
 Layout: a left tab list (`MainTab`), a top banner with **all problems at once** (§6.6), errors first, each with a "Go to" link to its tab, a Save / Revert bar. Problems are re-validated live against the draft (validation runs on a worker thread, debounced 300 ms, because it touches Credential Manager and the filesystem). Save → `apply` → the runtime gets `SettingsApplied` → pipeline `Reconfigure`, hotkey rebind, language swap, recorder re-`Prepare` if the preferred mic changed. No restart (§6.6). ✕ → hide (close-to-tray) or quit (Task 17). The last tab and the placement are persisted (Task 18).
-- [ ] **Step 1:** Tests: `draft_dirty_and_revert`; `apply_writes_secrets_then_settings` (MemoryStore + tempdir; a cleared field deletes the secret); `apply_failure_on_secret_leaves_settings_file_unchanged`; `applied_reports_changed_parts`; (built and review) `empty_value_deletes_the_secret`, `deletes_wait_for_the_settings_file`, `window_state_is_not_an_edit`, `rebase_changes_saved_and_draft_alike`, `draft_view_sees_unsaved_secrets`, `secret_debug_is_redacted`, `problems_point_to_the_tab_that_fixes_them`, `banner_lists_errors_first_with_their_tabs`, `every_tab_has_a_label_in_both_languages`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** Commit `Add main window with problem banner and save flow`.
+- [x] **Step 1:** Tests: `draft_dirty_and_revert`; `apply_writes_secrets_then_settings` (MemoryStore + tempdir; a cleared field deletes the secret); `apply_failure_on_secret_leaves_settings_file_unchanged`; `applied_reports_changed_parts`; (built and review) `empty_value_deletes_the_secret`, `deletes_wait_for_the_settings_file`, `window_state_is_not_an_edit`, `rebase_changes_saved_and_draft_alike`, `draft_view_sees_unsaved_secrets`, `secret_debug_is_redacted`, `problems_point_to_the_tab_that_fixes_them`, `banner_lists_errors_first_with_their_tabs`, `every_tab_has_a_label_in_both_languages`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5:** Commit `Add main window with problem banner and save flow`.
 
 ---
 
