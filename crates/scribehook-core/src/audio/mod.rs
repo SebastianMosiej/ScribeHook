@@ -38,6 +38,20 @@ pub enum AudioError {
     },
 }
 
+impl AudioError {
+    /// A WAV write or finish failure (`Io { op: "wav_write" | "wav_finish" }`): the audio on
+    /// disk may need a header repair, and the capture device itself is still usable.
+    pub fn is_wav_write_failure(&self) -> bool {
+        matches!(
+            self,
+            AudioError::Io {
+                op: "wav_write" | "wav_finish",
+                ..
+            }
+        )
+    }
+}
+
 const fn assert_send<T: Send>() {}
 const _: () = assert_send::<dsp::Resampler>();
 const _: () = assert_send::<wav::WavSink>();

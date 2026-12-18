@@ -18,7 +18,6 @@ use std::io;
 
 use super::store::JobStore;
 use super::{Job, JobState};
-use crate::audio::AudioError;
 use crate::audio::recorder::RecorderEvent;
 use crate::audio::wav::repair_wav;
 
@@ -46,14 +45,7 @@ fn outcome(ended: &RecorderEvent) -> Option<Outcome> {
         | RecorderEvent::DiskBlocked { duration_ms } => Some(keep(*duration_ms, false)),
         RecorderEvent::Interrupted { duration_ms, error } => {
             // A failed write or finish can leave the header behind the audio on disk.
-            let repair = matches!(
-                error,
-                AudioError::Io {
-                    op: "wav_write" | "wav_finish",
-                    ..
-                }
-            );
-            Some(keep(*duration_ms, repair))
+            Some(keep(*duration_ms, error.is_wav_write_failure()))
         }
         RecorderEvent::Error(_) => Some(Outcome::Remove),
         RecorderEvent::Prepared { .. } | RecorderEvent::Live { .. } => None,

@@ -168,3 +168,22 @@ fn wav_finish_failure_repairs_the_header_first() {
     let r = hound::WavReader::open(store.audio_path(done.id)).unwrap();
     assert_eq!(r.duration(), 19_200);
 }
+
+#[test]
+fn wav_write_failure_is_recognised_by_op() {
+    use scribehook_core::audio::AudioError;
+    let io = |op| AudioError::Io {
+        op,
+        kind: std::io::ErrorKind::Other,
+    };
+    assert!(io("wav_write").is_wav_write_failure());
+    assert!(io("wav_finish").is_wav_write_failure());
+    assert!(!io("resampler").is_wav_write_failure());
+    assert!(
+        !AudioError::Backend {
+            op: "read",
+            code: -1
+        }
+        .is_wav_write_failure()
+    );
+}
