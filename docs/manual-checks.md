@@ -135,3 +135,10 @@ h.HTTPServer(('127.0.0.1', $port), H).handle_request()"
 
 All steps behave as written. Record any deviation, with the CLI output, before merging a
 change that touches audio, the pipeline or delivery.
+
+## Results
+
+| Date | Steps | Result | Notes |
+|---|---|---|---|
+| 2026-12-18 | 1–8 | ✅ pass | Configure, validate, devices, no-preferred refusal, prefer, test destination, record + deliver, second destination. |
+| — | 9–17 | pending | Failures and retry, kill/unplug, prepare, latency, reuse, archive cleanup, logs, clean-up. |

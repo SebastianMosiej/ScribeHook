@@ -450,7 +450,7 @@ pub fn spawn_recorder(source: Box<dyn CaptureSource>) -> RecorderHandle  // own 
 
 ---
 
-### Task 15: Logging + developer CLI + manual end-to-end — ✅ done: `0065223`, `abbe79e`, `e76f14e`, `0a7b033`, `78b8fb2`, `1c2dc29`, `d2461f7` on `feat/core` (manual hardware run of `docs/manual-checks.md` pending — user)
+### Task 15: Logging + developer CLI + manual end-to-end — ✅ done: `0065223`, `abbe79e`, `e76f14e`, `0a7b033`, `78b8fb2`, `1c2dc29`, `d2461f7` on `feat/core` (manual hardware run of `docs/manual-checks.md`: steps 1–8 ✅ 2026-12-18, steps 9–17 pending — user)
 
 **Files:** Create `src/logging.rs`, `crates/scribehook-dev/Cargo.toml`, `crates/scribehook-dev/src/main.rs`, `docs/manual-checks.md`; Test `tests/logging.rs`
 
@@ -466,7 +466,7 @@ CLI `scribehook-dev` subcommands: `devices` (list with group from settings), `se
 // global --data-root/--secret-service, extra `devices prefer <index>`, `secret delete`, `run --retry-failed` (requeue_config_failures after resume; exit 1 when failed remain).
 - [x] **Step 1:** Tests: `mask_url_keeps_scheme_and_host_only`; `log_never_contains_secret` (init into tempdir, log a StageError whose detail was built by the transcriber from a 401 — assert the API key string does not appear in the file).
 - [x] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** *(checklist written ✅; the hardware/network run is the user's — see docs/manual-checks.md)* Write `docs/manual-checks.md` (kept for Plan 2 too) and run it: a real USB microphone: `record 5` → `run` with the user's real key and a local test webhook (`python -I` one-shot server) → transcript arrives, Polish text intact, job gone, archive entry present; repeat with a second destination (`destinations add make …`, `use`) and confirm a job queued before the switch still goes to the first; unplug mic during `record 20` → partial WAV delivered; disconnect network → `run` shows Retrying, reconnect → Delivered; kill the CLI during `record` → next `run` resumes the job.
+- [ ] **Step 5:** *(checklist written ✅; the hardware/network run is the user's — steps 1–8 ✅ 2026-12-18, 9–17 pending; results in docs/manual-checks.md)* Write `docs/manual-checks.md` (kept for Plan 2 too) and run it: a real USB microphone: `record 5` → `run` with the user's real key and a local test webhook (`python -I` one-shot server) → transcript arrives, Polish text intact, job gone, archive entry present; repeat with a second destination (`destinations add make …`, `use`) and confirm a job queued before the switch still goes to the first; unplug mic during `record 20` → partial WAV delivered; disconnect network → `run` shows Retrying, reconnect → Delivered; kill the CLI during `record` → next `run` resumes the job.
 - [x] **Step 6:** Commit `Add logging, developer CLI and manual end-to-end checklist`.
 
 ---
