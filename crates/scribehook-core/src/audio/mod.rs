@@ -13,6 +13,7 @@ pub use select::{Selection, merge_known, select_device};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AudioError {
+    /// The requested device is not among the active capture endpoints.
     #[error("device_not_found")]
     DeviceNotFound,
     /// A backend (WASAPI/COM) call failed; `code` is the HRESULT.

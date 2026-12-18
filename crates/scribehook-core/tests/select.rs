@@ -132,6 +132,44 @@ fn merge_adds_new_as_neutral_and_updates_names() {
 }
 
 #[test]
+fn merge_ignores_duplicate_in_connected() {
+    let mut mics = Vec::new();
+    merge_known(&mut mics, &[dev("A", "a"), dev("A", "a2")]);
+    assert_eq!(mics, vec![mic("A", "a", MicGroup::Neutral)]);
+}
+
+#[test]
+fn merge_refreshes_only_first_duplicate_entry() {
+    let mut mics = vec![
+        mic("A", "x", MicGroup::Preferred),
+        mic("A", "y", MicGroup::Blocked),
+    ];
+    merge_known(&mut mics, &[dev("A", "new")]);
+    assert_eq!(
+        mics,
+        vec![
+            mic("A", "new", MicGroup::Preferred),
+            mic("A", "y", MicGroup::Blocked)
+        ]
+    );
+}
+
+#[test]
+fn merge_appends_new_device_with_empty_name() {
+    let mut mics = Vec::new();
+    merge_known(&mut mics, &[dev("A", "")]);
+    assert_eq!(mics, vec![mic("A", "", MicGroup::Neutral)]);
+}
+
+#[test]
+fn select_with_no_mics_and_no_devices() {
+    assert_eq!(
+        select_device(&[], &[]),
+        Selection::NoPreferred { connected: vec![] }
+    );
+}
+
+#[test]
 #[ignore = "needs real audio hardware; enumerates only"]
 fn list_devices_smoke() {
     let devices = list_input_devices().expect("enumeration");
