@@ -71,12 +71,17 @@ fn widget_id() -> egui::ViewportId {
 /// Builds the transcriber from the settings and the stored API key (an empty key fails
 /// every job with a configuration error, shown as a problem).
 pub fn transcriber(s: &Settings, secrets: &dyn SecretStore) -> Arc<dyn Transcriber> {
-    let key = secrets
+    let key = stored_api_key(secrets).unwrap_or_default();
+    Arc::new(ElevenLabs::new(ElevenLabsConfig::from_settings(s, key)))
+}
+
+/// The stored ElevenLabs API key, if one is stored and readable and not empty.
+pub fn stored_api_key(secrets: &dyn SecretStore) -> Option<String> {
+    secrets
         .get(&SecretKey::ElevenLabsApiKey)
         .ok()
         .flatten()
-        .unwrap_or_default();
-    Arc::new(ElevenLabs::new(ElevenLabsConfig::from_settings(s, key)))
+        .filter(|k| !k.is_empty())
 }
 
 /// Runs the app; returns the process exit code: 0, or 1 when no working folder (not

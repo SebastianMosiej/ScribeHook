@@ -18,7 +18,7 @@ use scribehook_core::settings::Quality;
 use scribehook_core::transcribe::{AudioUpload, Transcriber};
 use tokio::sync::Notify;
 
-/// How long the test records.
+/// How long the test records, in seconds.
 pub const TEST_SECONDS: u64 = 5;
 /// Name of the thread that transcribes the test recording.
 const TRANSCRIBE_THREAD: &str = "transcription-test";
@@ -26,6 +26,9 @@ const TRANSCRIBE_THREAD: &str = "transcription-test";
 const TEMP_PREFIX: &str = "scribehook-test-";
 /// File name of the test recording.
 const TEMP_FILE: &str = "test.wav";
+/// `block_bytes` that turns the recorder's disk guard off: a few seconds in the temporary
+/// folder are not the work dir's recordings it protects.
+const NO_DISK_GUARD: u64 = 0;
 
 /// A test to run.
 pub struct TestRequest {
@@ -74,9 +77,13 @@ pub enum TestError {
 pub(crate) struct TestRecording {
     /// Holds the recording; deleted with everything in it when the test ends.
     dir: tempfile::TempDir,
+    /// The WAV inside `dir`.
     path: PathBuf,
+    /// Built from the saved settings and key when the test was asked for.
     transcriber: Arc<dyn Transcriber>,
+    /// The recording's quality (decides the upload format).
     quality: Quality,
+    /// To the window.
     reply: Sender<TestEvent>,
     /// Cancel was asked while recording: the recording is stopped and thrown away.
     cancelled: bool,
@@ -112,8 +119,7 @@ impl TestRecording {
             path: path.clone(),
             quality: req.quality,
             max_duration: Duration::from_secs(req.secs),
-            // A few seconds in the temporary folder: the work dir's guard does not apply.
-            block_bytes: 0,
+            block_bytes: NO_DISK_GUARD,
         };
         let _ = req.reply.send(TestEvent::Recording);
         let test = Self {
@@ -146,7 +152,8 @@ impl TestRecording {
                 (0, Some(error))
             }
         };
-        let reprepare = error.is_some();
+        // A failed device must be prepared again; a failed WAV write leaves it usable.
+        let reprepare = error.as_ref().is_some_and(|e| !e.is_wav_write_failure());
         if self.cancelled {
             self.finish(Err(TestError::Cancelled));
         } else if let Some(e) = error {
@@ -213,15 +220,7 @@ fn transcribe_or_cancel(
     upload: &AudioUpload,
     cancel: &Notify,
 ) -> Result<String, TestError> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| {
-            TestError::Transcription(StageError::config(
-                Stage::Transcription,
-                "test runtime unavailable",
-            ))
-        })?;
+    let rt = super::test_runtime(Stage::Transcription).map_err(TestError::Transcription)?;
     rt.block_on(async {
         tokio::select! {
             r = transcriber.transcribe(upload) => {

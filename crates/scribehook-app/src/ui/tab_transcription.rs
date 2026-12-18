@@ -1,15 +1,13 @@
 //! The Transcription tab (§6.1, §6.6): the ElevenLabs API key, language, model, audio
 //! event tags, recording quality and length, and "Test ElevenLabs".
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use eframe::egui;
-use scribehook_core::errors::{Stage, StageError};
+use scribehook_core::errors::Stage;
 use scribehook_core::secrets::SecretKey;
 use scribehook_core::settings::Quality;
-use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use scribehook_core::validate::Problem;
 
 use crate::i18n::{self, Lang, T};
@@ -32,7 +30,9 @@ const SECTION_GAP: f32 = 8.0;
 enum TestState {
     /// Waiting for the controller thread's events.
     Running {
+        /// Progress and outcome, from the controller thread.
         events: Receiver<TestEvent>,
+        /// The recording ended and the upload runs.
         transcribing: bool,
     },
     /// The transcript, or why there is none (already translated).
@@ -52,6 +52,7 @@ pub struct TranscriptionView<'a> {
 /// The tab's state: the last test.
 #[derive(Default)]
 pub struct TranscriptionTab {
+    /// The last test: running, or its outcome.
     test: Option<TestState>,
 }
 
@@ -84,6 +85,7 @@ impl TranscriptionTab {
                 ui.label(i18n::t(lang, T::ModelId));
                 ui.text_edit_singleline(&mut s.model_id);
                 ui.end_row();
+                // An empty label cell puts the checkbox under the fields.
                 ui.label("");
                 ui.checkbox(&mut s.tag_audio_events, i18n::t(lang, T::TagAudioEvents));
                 ui.end_row();
@@ -189,10 +191,8 @@ impl TranscriptionTab {
                 }
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
-                    let e = TestError::Transcription(StageError::config(
-                        Stage::Transcription,
-                        "test ended without an answer",
-                    ));
+                    let e =
+                        TestError::Transcription(crate::runtime::no_answer(Stage::Transcription));
                     self.test = Some(TestState::Done(Err(i18n::test_error(lang, &e))));
                     return;
                 }
@@ -208,17 +208,12 @@ fn start_test(
     to_control: &Sender<ControlMsg>,
     lang: Lang,
 ) -> TestState {
-    let key = stored
-        .store()
-        .get(&SecretKey::ElevenLabsApiKey)
-        .ok()
-        .flatten()
-        .filter(|k| !k.is_empty());
-    let Some(key) = key else {
+    let store = stored.store();
+    if crate::app::stored_api_key(&**store).is_none() {
         return TestState::Done(Err(i18n::problem(lang, &Problem::ApiKeyMissing)));
-    };
+    }
     let saved = draft.base();
-    let transcriber = Arc::new(ElevenLabs::new(ElevenLabsConfig::from_settings(saved, key)));
+    let transcriber = crate::app::transcriber(saved, &**store);
     let (reply, events) = crossbeam_channel::unbounded();
     let request = TestRequest {
         transcriber,

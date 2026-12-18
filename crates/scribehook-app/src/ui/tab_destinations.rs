@@ -331,10 +331,7 @@ impl DestinationsTab {
         let result = match rx.try_recv() {
             Ok(r) => r,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(StageError::config(
-                Stage::Delivery,
-                "test ended without an answer",
-            )),
+            Err(TryRecvError::Disconnected) => Err(crate::runtime::no_answer(Stage::Delivery)),
         };
         self.test = Some(TestState::Done(id.clone(), result));
     }
@@ -414,10 +411,7 @@ fn test_destination(
     source: &str,
 ) -> Result<(), StageError> {
     let sink = build_sink(d, store)?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| StageError::config(Stage::Delivery, "test runtime unavailable"))?;
+    let rt = crate::runtime::test_runtime(Stage::Delivery)?;
     rt.block_on(send_test(
         &*sink,
         source,
