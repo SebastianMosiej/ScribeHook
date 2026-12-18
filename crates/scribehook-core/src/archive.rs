@@ -271,10 +271,13 @@ pub fn cleanup(
 /// # Errors
 /// The archive root exists but cannot be listed.
 pub fn total_bytes(archive_root: &Path) -> io::Result<u64> {
-    Ok(list_entries(archive_root)?
-        .iter()
-        .map(|e| dir_bytes(&e.dir))
-        .sum())
+    Ok(entries_bytes(&list_entries(archive_root)?))
+}
+
+/// Total size in bytes of the files in `entries` (as [`total_bytes`], for a listing the
+/// caller already has).
+pub fn entries_bytes(entries: &[ArchiveEntry]) -> u64 {
+    entries.iter().map(|e| dir_bytes(&e.dir)).sum()
 }
 
 fn dir_bytes(dir: &Path) -> u64 {
