@@ -1,0 +1,166 @@
+//! Polish texts.
+
+use super::{Catalog, Lang, T, format_bytes};
+use scribehook_core::audio::AudioError;
+use scribehook_core::errors::{ErrorClass, Stage};
+use scribehook_core::jobs::{FailureClass, JobState};
+use scribehook_core::settings::MicGroup;
+use scribehook_core::validate::Problem;
+
+pub(super) struct Pl;
+
+impl Catalog for Pl {
+    fn text(&self, key: T) -> &'static str {
+        match key {
+            T::TrayRecord => "Nagrywaj",
+            T::TrayStop => "Zatrzymaj i wyślij",
+            T::TrayRetryAll => "Ponów wszystkie",
+            T::TrayOpenQueueFolder => "Otwórz folder kolejki",
+            T::TraySettings => "Ustawienia…",
+            T::TrayOpenLog => "Otwórz log",
+            T::TrayResetWidget => "Przywróć pozycję widżetu",
+            T::TrayQuit => "Zakończ",
+            T::WidgetStarting => "Uruchamianie…",
+            T::WidgetRec => "NAGR",
+            T::WidgetSaved => "Zapisano",
+            T::WidgetStopSend => "Zatrzymaj i wyślij",
+            T::WidgetDiscard => "Odrzuć",
+            T::TabStatus => "Stan",
+            T::TabMicrophones => "Mikrofony",
+            T::TabTranscription => "Transkrypcja",
+            T::TabDestinations => "Miejsca docelowe",
+            T::TabStorage => "Pliki",
+            T::TabGeneral => "Ogólne",
+            T::Save => "Zapisz",
+            T::Revert => "Cofnij zmiany",
+            T::Close => "Zamknij",
+            T::Cancel => "Anuluj",
+            T::Delete => "Usuń",
+            T::Retry => "Ponów",
+            T::RetryAll => "Ponów wszystkie",
+            T::Test => "Testuj",
+            T::Add => "Dodaj",
+            T::Yes => "Tak",
+            T::No => "Nie",
+            T::OpenFolder => "Otwórz folder",
+            T::ProblemsHeading => "Problemy",
+            T::NoProblems => "Wszystko jest skonfigurowane.",
+            T::SeverityError => "Błąd",
+            T::SeverityWarning => "Ostrzeżenie",
+            T::UnnamedDevice => "Urządzenie bez nazwy",
+            T::LanguageSystem => "Systemowy",
+            T::LanguageEnglish => "English",
+            T::LanguagePolish => "Polski",
+        }
+    }
+
+    fn problem(&self, p: &Problem) -> String {
+        match p {
+            Problem::SecretStoreUnavailable => {
+                "Nie można odczytać Menedżera poświadczeń Windows; sekrety są niedostępne.".into()
+            }
+            Problem::ApiKeyMissing => "Nie ustawiono klucza API ElevenLabs.".into(),
+            Problem::ActiveDestinationMissing => "Nie wybrano aktywnego miejsca docelowego.".into(),
+            Problem::DuplicateDestinationId => {
+                "Dwa miejsca docelowe mają ten sam identyfikator.".into()
+            }
+            Problem::WebhookUrlMissing => "Adres URL miejsca docelowego jest pusty.".into(),
+            Problem::WebhookUrlInvalid => "Adres URL miejsca docelowego jest nieprawidłowy.".into(),
+            Problem::WebhookUrlInsecureHttp => {
+                "Adres URL używa http: transkrypcje są wysyłane bez szyfrowania.".into()
+            }
+            Problem::DestinationUrlUnexpectedHost => {
+                "Host adresu URL nie pasuje do typu miejsca docelowego.".into()
+            }
+            Problem::DestinationSecretMissing => {
+                "Miejsce docelowe używa tokenu w nagłówku, ale token nie jest ustawiony.".into()
+            }
+            Problem::NoPreferredMicrophone => "Nie ustawiono preferowanego mikrofonu.".into(),
+            Problem::MaxRecordingZero => "Maksymalna długość nagrania wynosi 0.".into(),
+            Problem::WorkDirNotWritable => "Brak prawa zapisu do folderu roboczego.".into(),
+            Problem::WorkDirNetwork => "Folder roboczy jest na dysku sieciowym.".into(),
+            Problem::WorkDirCloudSynced => "Folder roboczy jest synchronizowany z chmurą.".into(),
+            Problem::ArchiveDirNotWritable => "Brak prawa zapisu do folderu archiwum.".into(),
+            Problem::ArchiveDirNetwork => "Folder archiwum jest na dysku sieciowym.".into(),
+            Problem::ArchiveDirCloudSynced => {
+                "Folder archiwum jest synchronizowany z chmurą.".into()
+            }
+            Problem::ArchiveUnbounded => {
+                "Archiwum nie ma limitu wieku ani liczby wpisów i będzie rosło.".into()
+            }
+            Problem::WarnNotAboveBlock { warn, block } => format!(
+                "Próg ostrzeżenia o miejscu ({}) musi być wyższy niż próg blokady nagrywania ({}).",
+                format_bytes(Lang::Pl, *warn),
+                format_bytes(Lang::Pl, *block)
+            ),
+        }
+    }
+
+    fn stage(&self, s: Stage) -> &'static str {
+        match s {
+            Stage::Transcription => "Transkrypcja",
+            Stage::Delivery => "Wysyłanie",
+        }
+    }
+
+    fn error_class(&self, c: ErrorClass) -> &'static str {
+        match c {
+            ErrorClass::Retryable => "błąd przejściowy, nastąpi ponowienie",
+            ErrorClass::Config => "sprawdź ustawienia",
+            ErrorClass::Content => "odrzucono",
+        }
+    }
+
+    fn failure(&self, f: FailureClass) -> &'static str {
+        match f {
+            FailureClass::Config => "Problem z ustawieniami",
+            FailureClass::Content => "Odrzucone przez usługę",
+            FailureClass::Exhausted => "Wyczerpano ponowienia",
+        }
+    }
+
+    fn audio_error(&self, e: &AudioError) -> String {
+        match e {
+            AudioError::DeviceNotFound => "Mikrofon nie jest podłączony.".into(),
+            AudioError::Backend { op, code } => {
+                format!("Błąd dźwięku Windows ({op}, {code:#010x}).")
+            }
+            AudioError::MicNotResponding => "Mikrofon nie przesyła dźwięku.".into(),
+            AudioError::NotPrepared => "Mikrofon nie był gotowy.".into(),
+            AudioError::Io {
+                kind: std::io::ErrorKind::StorageFull,
+                ..
+            } => "Dysk jest pełny.".into(),
+            AudioError::Io { op, kind } => format!("Błąd pliku ({op}, {kind:?})."),
+            // `AudioError` is non-exhaustive; a new variant shows its short code.
+            other => format!("Błąd dźwięku ({other})."),
+        }
+    }
+
+    fn mic_group(&self, g: MicGroup) -> &'static str {
+        match g {
+            MicGroup::Preferred => "Preferowane",
+            MicGroup::Neutral => "Neutralne",
+            MicGroup::Blocked => "Zablokowane",
+        }
+    }
+
+    fn job_state(&self, s: JobState) -> &'static str {
+        match s {
+            JobState::Recording => "Nagrywanie",
+            JobState::Recorded => "Czeka na transkrypcję",
+            JobState::Transcribed => "Czeka na wysłanie",
+            JobState::Delivered => "Wysłano",
+            JobState::Failed => "Błąd",
+            JobState::Discarded => "Odrzucono",
+        }
+    }
+
+    fn queue_summary(&self, pending: usize, failed: usize) -> String {
+        format!("Kolejka (oczekujące: {pending}, błędy: {failed})")
+    }
+
+    fn decimal_separator(&self) -> char {
+        ','
+    }
+}

@@ -2,6 +2,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// Used from Task 9 (first usable app) on.
+#[allow(dead_code)]
+mod i18n;
 mod probe;
 
 fn main() {

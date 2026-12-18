@@ -1,0 +1,164 @@
+//! English texts.
+
+use super::{Catalog, Lang, T, format_bytes};
+use scribehook_core::audio::AudioError;
+use scribehook_core::errors::{ErrorClass, Stage};
+use scribehook_core::jobs::{FailureClass, JobState};
+use scribehook_core::settings::MicGroup;
+use scribehook_core::validate::Problem;
+
+pub(super) struct En;
+
+impl Catalog for En {
+    fn text(&self, key: T) -> &'static str {
+        match key {
+            T::TrayRecord => "Record",
+            T::TrayStop => "Stop and send",
+            T::TrayRetryAll => "Retry all",
+            T::TrayOpenQueueFolder => "Open queue folder",
+            T::TraySettings => "Settings…",
+            T::TrayOpenLog => "Open log",
+            T::TrayResetWidget => "Reset widget position",
+            T::TrayQuit => "Quit",
+            T::WidgetStarting => "Starting…",
+            T::WidgetRec => "REC",
+            T::WidgetSaved => "Saved",
+            T::WidgetStopSend => "Stop and send",
+            T::WidgetDiscard => "Discard",
+            T::TabStatus => "Status",
+            T::TabMicrophones => "Microphones",
+            T::TabTranscription => "Transcription",
+            T::TabDestinations => "Destinations",
+            T::TabStorage => "Storage",
+            T::TabGeneral => "General",
+            T::Save => "Save",
+            T::Revert => "Revert",
+            T::Close => "Close",
+            T::Cancel => "Cancel",
+            T::Delete => "Delete",
+            T::Retry => "Retry",
+            T::RetryAll => "Retry all",
+            T::Test => "Test",
+            T::Add => "Add",
+            T::Yes => "Yes",
+            T::No => "No",
+            T::OpenFolder => "Open folder",
+            T::ProblemsHeading => "Problems",
+            T::NoProblems => "Everything is set up.",
+            T::SeverityError => "Error",
+            T::SeverityWarning => "Warning",
+            T::UnnamedDevice => "Unnamed device",
+            T::LanguageSystem => "System",
+            T::LanguageEnglish => "English",
+            T::LanguagePolish => "Polski",
+        }
+    }
+
+    fn problem(&self, p: &Problem) -> String {
+        match p {
+            Problem::SecretStoreUnavailable => {
+                "Windows Credential Manager cannot be read; secrets are unavailable.".into()
+            }
+            Problem::ApiKeyMissing => "The ElevenLabs API key is not set.".into(),
+            Problem::ActiveDestinationMissing => "No active destination is selected.".into(),
+            Problem::DuplicateDestinationId => "Two destinations have the same id.".into(),
+            Problem::WebhookUrlMissing => "The destination URL is empty.".into(),
+            Problem::WebhookUrlInvalid => "The destination URL is not a valid URL.".into(),
+            Problem::WebhookUrlInsecureHttp => {
+                "The destination URL uses http: transcripts are sent unencrypted.".into()
+            }
+            Problem::DestinationUrlUnexpectedHost => {
+                "The destination URL host does not match the destination type.".into()
+            }
+            Problem::DestinationSecretMissing => {
+                "The destination uses a header token, but no token is set.".into()
+            }
+            Problem::NoPreferredMicrophone => "No preferred microphone is set.".into(),
+            Problem::MaxRecordingZero => "The maximum recording length is 0.".into(),
+            Problem::WorkDirNotWritable => "The work folder is not writable.".into(),
+            Problem::WorkDirNetwork => "The work folder is on a network drive.".into(),
+            Problem::WorkDirCloudSynced => "The work folder is in a cloud-synced folder.".into(),
+            Problem::ArchiveDirNotWritable => "The archive folder is not writable.".into(),
+            Problem::ArchiveDirNetwork => "The archive folder is on a network drive.".into(),
+            Problem::ArchiveDirCloudSynced => {
+                "The archive folder is in a cloud-synced folder.".into()
+            }
+            Problem::ArchiveUnbounded => {
+                "The archive has no age or entry limit and will keep growing.".into()
+            }
+            Problem::WarnNotAboveBlock { warn, block } => format!(
+                "The low-space warning ({}) must be above the recording block ({}).",
+                format_bytes(Lang::En, *warn),
+                format_bytes(Lang::En, *block)
+            ),
+        }
+    }
+
+    fn stage(&self, s: Stage) -> &'static str {
+        match s {
+            Stage::Transcription => "Transcription",
+            Stage::Delivery => "Delivery",
+        }
+    }
+
+    fn error_class(&self, c: ErrorClass) -> &'static str {
+        match c {
+            ErrorClass::Retryable => "temporary error, will retry",
+            ErrorClass::Config => "check the settings",
+            ErrorClass::Content => "rejected",
+        }
+    }
+
+    fn failure(&self, f: FailureClass) -> &'static str {
+        match f {
+            FailureClass::Config => "Settings problem",
+            FailureClass::Content => "Rejected by the service",
+            FailureClass::Exhausted => "Retries ran out",
+        }
+    }
+
+    fn audio_error(&self, e: &AudioError) -> String {
+        match e {
+            AudioError::DeviceNotFound => "The microphone is not connected.".into(),
+            AudioError::Backend { op, code } => {
+                format!("Windows audio error ({op}, {code:#010x}).")
+            }
+            AudioError::MicNotResponding => "The microphone is not delivering audio.".into(),
+            AudioError::NotPrepared => "The microphone was not ready.".into(),
+            AudioError::Io {
+                kind: std::io::ErrorKind::StorageFull,
+                ..
+            } => "The disk is full.".into(),
+            AudioError::Io { op, kind } => format!("File error ({op}, {kind:?})."),
+            // `AudioError` is non-exhaustive; a new variant shows its short code.
+            other => format!("Audio error ({other})."),
+        }
+    }
+
+    fn mic_group(&self, g: MicGroup) -> &'static str {
+        match g {
+            MicGroup::Preferred => "Preferred",
+            MicGroup::Neutral => "Neutral",
+            MicGroup::Blocked => "Blocked",
+        }
+    }
+
+    fn job_state(&self, s: JobState) -> &'static str {
+        match s {
+            JobState::Recording => "Recording",
+            JobState::Recorded => "Waiting for transcription",
+            JobState::Transcribed => "Waiting for delivery",
+            JobState::Delivered => "Delivered",
+            JobState::Failed => "Failed",
+            JobState::Discarded => "Discarded",
+        }
+    }
+
+    fn queue_summary(&self, pending: usize, failed: usize) -> String {
+        format!("Queue ({pending} pending, {failed} errors)")
+    }
+
+    fn decimal_separator(&self) -> char {
+        '.'
+    }
+}
