@@ -1,7 +1,7 @@
 mod common;
 
 use scribehook_core::jobs::UploadMode;
-use scribehook_core::logging::{init_logging, mask_url};
+use scribehook_core::logging::{default_filter, init_logging, init_logging_with, mask_url};
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use scribehook_core::transcribe::{AudioUpload, Transcriber};
 use wiremock::matchers::{method, path};
@@ -40,7 +40,7 @@ async fn log_never_contains_secret() {
     const KEY: &str = "sk-test-0123456789-secret-key";
     let dir = tempfile::tempdir().unwrap();
     let logs = dir.path().join("logs");
-    let guard = init_logging(&logs).unwrap();
+    let guard = init_logging_with(&logs, default_filter()).unwrap();
 
     // A real 401 through the real transcriber, as the worker would see it.
     let server = MockServer::start().await;

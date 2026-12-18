@@ -35,6 +35,17 @@ const LOG_FILE_SUFFIX: &str = "log";
 /// The directory cannot be created or used. Nothing is printed here: the caller decides
 /// how to report it (and may continue without file logs).
 pub fn init_logging(dir: &Path) -> io::Result<WorkerGuard> {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| default_filter());
+    init_logging_with(dir, filter)
+}
+
+/// The filter built from [`DEFAULT_FILTER`] only; `RUST_LOG` has no effect on it.
+pub fn default_filter() -> EnvFilter {
+    EnvFilter::new(DEFAULT_FILTER)
+}
+
+/// Like [`init_logging`] with an explicit `filter` (tests use it to ignore `RUST_LOG`).
+pub fn init_logging_with(dir: &Path, filter: EnvFilter) -> io::Result<WorkerGuard> {
     std::fs::create_dir_all(dir)?;
     let keep = usize::try_from(LOG_RETENTION_DAYS).map_err(io::Error::other)?;
     let appender = RollingFileAppender::builder()
@@ -45,8 +56,6 @@ pub fn init_logging(dir: &Path) -> io::Result<WorkerGuard> {
         .build(dir)
         .map_err(io::Error::other)?;
     let (writer, guard) = tracing_appender::non_blocking(appender);
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
     // `try_init` fails only when a subscriber is already installed; keep that one.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)

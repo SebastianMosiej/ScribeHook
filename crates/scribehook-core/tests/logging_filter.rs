@@ -1,13 +1,13 @@
 //! Pins the semantics of `DEFAULT_FILTER` (its own file: it needs its own process-wide
-//! subscriber). Run without `RUST_LOG` set.
+//! subscriber).
 
-use scribehook_core::logging::init_logging;
+use scribehook_core::logging::{default_filter, init_logging_with};
 use tracing::Level;
 
 #[test]
 fn default_filter_keeps_our_targets_and_drops_dependencies() {
     let dir = tempfile::tempdir().unwrap();
-    let guard = init_logging(dir.path()).unwrap();
+    let guard = init_logging_with(dir.path(), default_filter()).unwrap();
     tracing::event!(target: "scribehook_core::x", Level::INFO, "marker core info");
     tracing::event!(target: "scribehook_app", Level::INFO, "marker app info");
     tracing::event!(target: "scribehook_core::x", Level::DEBUG, "marker core debug");

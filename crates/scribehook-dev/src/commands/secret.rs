@@ -11,7 +11,7 @@ use crate::ctx::{Ctx, secret_err};
 fn read_value(mut input: impl BufRead) -> Result<String> {
     let mut line = String::new();
     let n = input.read_line(&mut line)?;
-    let value = line.trim_end_matches(['\r', '\n']);
+    let value = line.trim();
     if n == 0 || value.is_empty() {
         bail!("no value provided; use `secret delete` to remove a secret");
     }
@@ -29,13 +29,11 @@ pub fn run(ctx: &Ctx, action: SecretAction) -> Result<ExitCode> {
 fn set(ctx: &Ctx, args: &SecretArgs) -> Result<ExitCode> {
     let key = args.key()?;
     let value = if std::io::stdin().is_terminal() {
-        rpassword::prompt_password("Value (input is hidden): ")?
+        let typed = rpassword::prompt_password("Value (input is hidden): ")?;
+        read_value(typed.as_bytes())?
     } else {
         read_value(std::io::stdin().lock())?
     };
-    if value.is_empty() {
-        bail!("no value provided; use `secret delete` to remove a secret");
-    }
     ctx.secrets.put(&key, &value).map_err(secret_err)?;
     println!("{} stored", key.account());
     Ok(ExitCode::SUCCESS)
@@ -63,5 +61,11 @@ mod tests {
         assert!(read_value(&b""[..]).is_err());
         assert!(read_value(&b"\n"[..]).is_err());
         assert!(read_value(&b"\r\n"[..]).is_err());
+        assert!(read_value(&b"  \t \r\n"[..]).is_err());
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_trimmed() {
+        assert_eq!(read_value(&b"  abc \r\n"[..]).unwrap(), "abc");
     }
 }

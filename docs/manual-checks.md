@@ -27,7 +27,7 @@ audio capture, the pipeline or delivery, and again for the desktop app.
   secrets. The real `ScribeHook` service (the app's) is only used if you pass
   `--secret-service ScribeHook` explicitly; do not, while testing.
 - A secret value is read from stdin: a hidden prompt on a terminal, or one line from a pipe:
-  `"value" | devin secret set elevenlabs-api-key`. Empty input is an error; remove a secret
+  `"value" | devin secret set elevenlabs-api-key`. Empty or whitespace-only input is an error, and surrounding whitespace is trimmed (in PowerShell 5.1, piped secrets must be ASCII; API keys and URLs are); remove a secret
   with `dev secret delete <name> [<id>]`. Names: `elevenlabs-api-key`, `destination-url
   <id>`, `destination-secret <id>`.
 - The CLI never prints transcript text, secrets or full webhook URLs. Logs are in
@@ -79,14 +79,14 @@ h.HTTPServer(('127.0.0.1', $port), H).handle_request()"
    `duration_sec` and `id` are present. The job folder under `$root\jobs` is gone and an
    entry exists under `$root\archive\<YYYY-MM>\`.
 8. **Second destination.** In order:
-   1. `dev destinations add make second "Second"`, then store a URL for it with a second
+   1. `dev destinations add generic second "Second"`, then store a URL for it with a second
       local port (`"http://127.0.0.1:8788/hook" | devin secret set destination-url second`).
    2. With `default` still active, `dev record 5`.
    3. `dev destinations use second`.
    4. Start the webhook listener for `default` (port `$port`) and run `dev run`.
    5. Expected: the first server receives the note, because a queued job keeps the
       destination it was recorded for. Record another note now: it goes to `second`
-      (start a listener on port 8788). `dev destinations list` marks the active one with `*`.
+      (start a listener in a terminal where you first set `$port = 8788`). `dev destinations list` marks the active one with `*`.
 9. **Failures and retry.** Two separate cases:
    - Transcription failure: record a note, turn the network off, `dev run`. Expected:
      `retrying <id> at <time>` and `run` waits. Turn the network on: the next attempt
