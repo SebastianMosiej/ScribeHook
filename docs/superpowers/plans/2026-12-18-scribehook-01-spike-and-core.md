@@ -399,7 +399,7 @@ pub fn pcm_data_range(path:&Path) -> io::Result<(u64,u64)> // (offset, len) of t
 
 ---
 
-### Task 13: Microphone selection + device enumeration
+### Task 13: Microphone selection + device enumeration — 🔄 in progress on `feat/core`
 
 **Files:** Create `src/audio/select.rs`, `src/audio/devices.rs`; Test `tests/select.rs`
 
