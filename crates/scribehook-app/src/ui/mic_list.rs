@@ -1,8 +1,10 @@
 //! The microphone list's rules, without UI: row order and the edits the tab offers.
 //! Identity is the endpoint id only; names are for display.
 
+use std::collections::HashSet;
+
 use scribehook_core::audio::DeviceInfo;
-use scribehook_core::audio::select::merge_known;
+use scribehook_core::audio::merge_known;
 use scribehook_core::settings::{MicEntry, MicGroup};
 
 /// One row of the Microphones tab.
@@ -27,13 +29,9 @@ pub struct MicRow {
 pub fn rows(mics: &[MicEntry], connected: &[DeviceInfo]) -> Vec<MicRow> {
     let mut merged = mics.to_vec();
     merge_known(&mut merged, connected);
-    // A repeated id counts once, by its first entry (as selection does).
-    let mut unique: Vec<&MicEntry> = Vec::new();
-    for m in &merged {
-        if !unique.iter().any(|u| u.id == m.id) {
-            unique.push(m);
-        }
-    }
+    // A repeated id counts once, by its first entry, as in selection (`select_device`).
+    let mut seen = HashSet::new();
+    let unique: Vec<&MicEntry> = merged.iter().filter(|m| seen.insert(&m.id)).collect();
     [MicGroup::Preferred, MicGroup::Neutral, MicGroup::Blocked]
         .into_iter()
         .flat_map(|g| unique.iter().filter(move |m| m.group == g))
@@ -54,6 +52,14 @@ pub fn rows(mics: &[MicEntry], connected: &[DeviceInfo]) -> Vec<MicRow> {
         .collect()
 }
 
+/// Drops repeated ids, keeping each first entry: the one that already decides the group
+/// (as in `select_device`), so nothing changes except that a later copy can no longer
+/// take its place when entries move.
+fn drop_repeats(mics: &mut Vec<MicEntry>) {
+    let mut seen = HashSet::new();
+    mics.retain(|m| seen.insert(m.id.clone()));
+}
+
 /// Indices of the Preferred entries, in priority order.
 fn preferred_positions(mics: &[MicEntry]) -> Vec<usize> {
     (0..mics.len())
@@ -62,7 +68,8 @@ fn preferred_positions(mics: &[MicEntry]) -> Vec<usize> {
 }
 
 /// Swaps `id` with its Preferred neighbour, `step` places away in the priority order.
-fn shift(mics: &mut [MicEntry], id: &str, step: isize) {
+fn shift(mics: &mut Vec<MicEntry>, id: &str, step: isize) {
+    drop_repeats(mics);
     let pos = preferred_positions(mics);
     let Some(k) = pos.iter().position(|&i| mics[i].id == id) else {
         return;
@@ -74,17 +81,18 @@ fn shift(mics: &mut [MicEntry], id: &str, step: isize) {
 
 /// Moves a Preferred entry one place up in the priority order (past the previous
 /// Preferred entry); other entries do not move.
-pub fn move_up(mics: &mut [MicEntry], id: &str) {
+pub fn move_up(mics: &mut Vec<MicEntry>, id: &str) {
     shift(mics, id, -1);
 }
 
 /// Moves a Preferred entry one place down in the priority order.
-pub fn move_down(mics: &mut [MicEntry], id: &str) {
+pub fn move_down(mics: &mut Vec<MicEntry>, id: &str) {
     shift(mics, id, 1);
 }
 
 /// Puts `id` into group `g`. Becoming Preferred puts it last in the priority order.
 pub fn set_group(mics: &mut Vec<MicEntry>, id: &str, g: MicGroup) {
+    drop_repeats(mics);
     let Some(i) = mics.iter().position(|m| m.id == id) else {
         return;
     };
@@ -124,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_order_and_disconnected() {
+    fn rows_list_preferred_then_neutral_then_blocked_and_keep_unplugged() {
         let mics = [
             entry("blocked", MicGroup::Blocked),
             entry("neutral", MicGroup::Neutral),
@@ -181,6 +189,25 @@ mod tests {
     }
 
     #[test]
+    fn repeated_ids_count_once_in_rows_and_moves() {
+        let mut mics = vec![
+            entry("a", MicGroup::Preferred),
+            entry("a", MicGroup::Blocked),
+            entry("b", MicGroup::Preferred),
+        ];
+        let r = rows(&mics, &[]);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].group, MicGroup::Preferred, "the first entry decides");
+        move_down(&mut mics, "a");
+        assert_eq!(
+            ids(&mics),
+            ["b", "a"],
+            "moved past b; the later copy is gone"
+        );
+        assert_eq!(mics[1].group, MicGroup::Preferred, "still preferred");
+    }
+
+    #[test]
     fn set_group_preferred_appends_last() {
         let mut mics = vec![
             entry("n", MicGroup::Neutral),
@@ -208,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn unblocking_makes_neutral() {
+    fn unblocking_makes_neutral_and_unknown_ids_change_nothing() {
         let mut mics = vec![entry("x", MicGroup::Blocked)];
         set_group(&mut mics, "x", MicGroup::Neutral);
         assert_eq!(mics[0].group, MicGroup::Neutral);
