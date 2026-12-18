@@ -116,9 +116,28 @@ Traity `Transcriber` i `Sink` to punkty rozszerzeń pod przyszłe funkcje (lokal
 - Ponawiane: błędy sieci, timeouty, HTTP 408/429/5xx. Backoff: 10 s, 30 s, 2 min, 10 min, 30 min, potem co 1 h; maks. 24 h, potem `Failed`. 4xx (poza 408/429) → od razu `Failed` (zły klucz/URL – ponawianie nic nie da).
 - Po starcie aplikacji: wznowienie wszystkich niedokończonych zadań; `Recording` bez działającego nagrania → `Recorded` (to, co zapisane).
 - Zadania przetwarzane po kolei (FIFO), jedno naraz.
-- Sukces → usunięcie katalogu zadania. `Discarded` → usunięcie od razu.
+- Sukces → przeniesienie do archiwum (jeśli włączone, §6.8a) albo usunięcie katalogu zadania. `Discarded` → usunięcie od razu. Pełne reguły usuwania: §6.2a.
 - **`Failed` nigdy nie jest usuwane automatycznie** (anty-cel: utracone nagranie) – tylko ręcznie „Usuń” z menu. Gdy zadania `Failed` są starsze niż N dni (domyślnie 7), ikona traya i powiadomienie o tym przypominają.
 - Każde `Failed` ma przyczynę: `Config` (401/403/404, brak klucza/URL), `Content` (pusta transkrypcja, 4xx dotyczące pliku), `Exhausted` (wyczerpane ponawianie). **Zapis zmienionych ustawień (klucz, URL, model) automatycznie wznawia zadania `Failed/Config`**; pozostałe – ręcznie „Ponów” (pojedynczo lub wszystkie). Tabela kod HTTP → klasa błędu w jednym miejscu.
+
+### 6.2a Reguły usuwania (zebrane w jednym miejscu)
+
+Zasada: **automatycznie znika tylko to, co dotarło do celu, co użytkownik sam odrzucił, albo co wypadło z archiwum według jego limitów.**
+
+| Sytuacja | Co | Kiedy |
+|---|---|---|
+| Dostarczone (2xx) | katalog zadania | od razu; przy włączonym archiwum – przeniesienie do archiwum zamiast usunięcia |
+| „Odrzuć” | nagranie | od razu, nic nie jest wysyłane |
+| `Failed` | nic automatycznie | tylko ręcznie; przypomnienie po 7 dniach |
+| Awaria / restart w trakcie nagrania | nic | zapisany fragment trafia do kolejki |
+| Brak miejsca (blokada) | nic | aplikacja nigdy nie zwalnia miejsca kosztem kolejki |
+| **Nagrania testowe** (np. „Test ElevenLabs” w ustawieniach) | nagranie i odpowiedź | **od razu po teście**; nigdy nie trafiają do kolejki, archiwum ani na webhook |
+| Archiwum | najstarsze wpisy | według limitu dni LUB liczby wpisów (§6.8a) |
+| Logi | pliki logów | po 14 dniach |
+
+- **Ręczne „Usuń”** (menu traya / zakładka statusu): potwierdzenie przy każdej pojedynczej notatce `Failed`; dodatkowo **„Usuń wszystkie błędne (N)”** z liczbą w potwierdzeniu. To samo dla wpisów archiwum („Usuń”, „Wyczyść archiwum (N)”).
+- **Sposób usuwania:** zwykłe usunięcie z pominięciem Kosza. Bez bezpiecznego nadpisywania (na SSD nie daje gwarancji); ochrona treści na dysku = przyszłe szyfrowanie plików (poza zakresem).
+- Wszystkie reguły w kodzie w jednym module (`retention`) – jedna tabela polityk, a nie rozproszone `if`-y.
 
 ### 6.3 Transkrypcja (ElevenLabs)
 - `reqwest` (rustls), multipart; `model_id` (domyślnie `scribe_v1`), `language_code` (puste = autodetekcja), `tag_audio_events=false`, `timestamps_granularity=none`.
@@ -180,7 +199,13 @@ Payload (zgodny wstecznie z prototypem – pierwsze cztery pola bez zmian):
 
 **Lokalizacje**
 - **Folder roboczy** (kolejka: trwające nagranie, zadania oczekujące i `Failed`) – domyślnie `%LOCALAPPDATA%\ScribeHook\jobs`, zmienialny w ustawieniach.
-- **Archiwum** (kopia audio + transkrypcji po udanym dostarczeniu) – **OTWARTE: czy w ogóle potrzebne** (pytanie do użytkownika). Jeśli tak: domyślnie wyłączone, osobny folder, opcjonalny limit rozmiaru z usuwaniem najstarszych wpisów (dotyczy tylko dostarczonych).
+- **Archiwum (wymóg użytkownika)** – po udanym dostarczeniu zadanie trafia do archiwum zamiast być usunięte.
+  - Wpis = katalog `<folder archiwum>\YYYY-MM\<YYYY-MM-DD_HH-mm-ss>_<id>\` z `audio.wav`, `transcript.txt` (UTF-8) i `meta.json` (wysłany payload + data dostarczenia + jakość).
+  - Domyślnie: **włączone**, folder `%LOCALAPPDATA%\ScribeHook\archive`, zmienialny (te same reguły walidacji co folder roboczy, poza zakazem dysku sieciowego – dla archiwum tylko ostrzeżenie).
+  - **Limit: X dni LUB X wpisów – usuwanie odpala ten, który zostanie spełniony pierwszy (decyzja użytkownika).** Wpis jest usuwany, gdy jest starszy niż X dni **albo** gdy wpisów jest więcej niż X (wtedy najstarsze ponad limit). Domyślnie 30 dni / 500 wpisów (moja propozycja). Każdy z limitów można wyłączyć (0 = bez limitu); oba wyłączone → ostrzeżenie w ustawieniach o nieograniczonym wzroście.
+  - Sprzątanie: przy starcie, po każdym dodaniu wpisu i raz na dobę.
+  - Przeniesienie do archiwum na tym samym wolumenie = rename; na innym = kopia + weryfikacja + usunięcie zadania. Błąd archiwizacji nie cofa dostarczenia: zadanie zostaje w folderze roboczym jako `Delivered` + ostrzeżenie, ponowna próba przy następnym sprzątaniu.
+  - Przy ostrzeżeniu o niskim miejscu powiadomienie podaje rozmiar archiwum i oferuje „Otwórz archiwum” – bez automatycznego czyszczenia.
 - Walidacja folderu przy wyborze: zapisywalny; **dysk sieciowy odrzucany dla folderu roboczego**; ostrzeżenie dla folderów synchronizowanych z chmurą (OneDrive/Dropbox/Google Drive – wykrycie po znanych ścieżkach/zmiennych środowiskowych, np. `%OneDrive%`).
 - Zmiana folderu roboczego: przeniesienie kolejki tylko w stanie bezczynności; ten sam wolumen → rename, inny → kopia + weryfikacja (rozmiar/sumy) + usunięcie źródła.
 
