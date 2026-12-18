@@ -2,6 +2,7 @@ pub mod destination;
 pub mod disk;
 pub mod errors;
 mod fs_atomic;
+mod fs_move;
 pub mod jobs;
 pub mod paths;
 pub mod retry;

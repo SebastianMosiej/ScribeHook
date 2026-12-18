@@ -4,12 +4,19 @@ pub mod store;
 
 use crate::destination::DestinationId;
 use crate::errors::{ErrorClass, StageError};
+use crate::settings::Quality;
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
 
 /// UUID v7: sorting by id is creation order.
 pub type JobId = uuid::Uuid;
 
+/// Per-job metadata file name.
+pub const JOB_FILE: &str = "job.json";
+/// Per-job audio file name.
+pub const AUDIO_FILE: &str = "audio.wav";
+
+/// Lifecycle position of a job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobState {
@@ -42,11 +49,23 @@ impl FailureClass {
     }
 }
 
+/// How the audio is sent to the transcription service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UploadMode {
     RawPcm16k,
     WavFile,
+}
+
+impl UploadMode {
+    /// THE quality-to-upload-mode table.
+    pub fn for_quality(q: Quality) -> UploadMode {
+        match q {
+            Quality::Khz16 => UploadMode::RawPcm16k,
+            Quality::Khz24 => UploadMode::WavFile,
+            Quality::Khz48 => UploadMode::WavFile,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

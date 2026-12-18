@@ -2,7 +2,9 @@ use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use scribehook_core::destination::DestinationId;
 use scribehook_core::errors::ErrorClass;
 use scribehook_core::jobs::store::JobStore;
-use scribehook_core::jobs::{FailureClass, Job, JobState, Transcript, UploadMode};
+use scribehook_core::jobs::{
+    AUDIO_FILE, FailureClass, JOB_FILE, Job, JobState, Transcript, UploadMode,
+};
 use scribehook_core::settings::Quality;
 
 fn t(secs: i64) -> DateTime<Utc> {
@@ -47,10 +49,7 @@ fn create_save_load_roundtrip() {
     j.first_failure_at = Some(t(5));
     store.save(&j).unwrap();
     assert_eq!(store.load_all().unwrap(), vec![j.clone()]);
-    assert_eq!(
-        store.audio_path(j.id),
-        store.job_dir(j.id).join("audio.wav")
-    );
+    assert_eq!(store.audio_path(j.id), store.job_dir(j.id).join(AUDIO_FILE));
 }
 
 #[test]
@@ -93,7 +92,7 @@ fn save_is_atomic() {
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, vec!["job.json".to_string()]);
+    assert_eq!(names, vec![JOB_FILE.to_string()]);
     assert_eq!(store.load_all().unwrap()[0].attempts, 3);
 }
 
@@ -103,7 +102,7 @@ fn corrupt_job_json_is_skipped_not_deleted() {
     let store = JobStore::open(dir.path()).unwrap();
     let good = make(&store, 0);
     let bad = make(&store, 1);
-    let path = store.job_dir(bad.id).join("job.json");
+    let path = store.job_dir(bad.id).join(JOB_FILE);
     std::fs::write(&path, "{ not json").unwrap();
     assert_eq!(store.load_all().unwrap(), vec![good]);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
@@ -129,9 +128,9 @@ fn dir_without_job_json_is_skipped_not_deleted() {
     let j = make(&store, 0);
     let orphan = store.job_dir(uuid::Uuid::now_v7());
     std::fs::create_dir(&orphan).unwrap();
-    std::fs::write(orphan.join("audio.wav"), "pcm").unwrap();
+    std::fs::write(orphan.join(AUDIO_FILE), "pcm").unwrap();
     assert_eq!(store.load_all().unwrap(), vec![j]);
-    assert!(orphan.join("audio.wav").is_file());
+    assert!(orphan.join(AUDIO_FILE).is_file());
 }
 
 #[test]
@@ -197,4 +196,47 @@ fn failure_class_from_terminal() {
         Some(FailureClass::Content)
     );
     assert_eq!(FailureClass::from_terminal(ErrorClass::Retryable), None);
+}
+
+#[test]
+fn simple_form_uuid_dir_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = JobStore::open(dir.path()).unwrap();
+    let j = make(&store, 0);
+    let simple = dir.path().join(uuid::Uuid::now_v7().simple().to_string());
+    std::fs::create_dir(&simple).unwrap();
+    assert_eq!(store.load_all().unwrap(), vec![j]);
+    assert!(simple.is_dir());
+}
+
+#[test]
+fn upload_mode_for_quality() {
+    assert_eq!(
+        UploadMode::for_quality(Quality::Khz16),
+        UploadMode::RawPcm16k
+    );
+    assert_eq!(UploadMode::for_quality(Quality::Khz24), UploadMode::WavFile);
+    assert_eq!(UploadMode::for_quality(Quality::Khz48), UploadMode::WavFile);
+}
+
+#[cfg(windows)]
+#[test]
+fn relocate_mid_move_failure_rolls_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let new_root = b.path().join("new");
+    let mut store = JobStore::open(a.path()).unwrap();
+    let j1 = make(&store, 0);
+    let j2 = make(&store, 1);
+    let locked = store.audio_path(j2.id);
+    std::fs::write(&locked, "pcm").unwrap();
+    let _hold = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&locked)
+        .unwrap();
+    assert!(store.relocate(&new_root).is_err());
+    assert_eq!(store.load_all().unwrap(), vec![j1, j2]);
+    assert_eq!(std::fs::read_dir(&new_root).unwrap().count(), 0);
 }

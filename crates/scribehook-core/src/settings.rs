@@ -241,7 +241,7 @@ fn utc_stamp() -> String {
     )
 }
 
-/// Saves atomically and durably (see [`crate::fs_atomic::write_atomic`]).
+/// Saves atomically and durably (see `fs_atomic::write_atomic`).
 pub fn save(path: &Path, s: &Settings) -> Result<(), SettingsError> {
     let json = serde_json::to_string_pretty(s)?;
     Ok(crate::fs_atomic::write_atomic(path, json.as_bytes())?)

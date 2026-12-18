@@ -1,8 +1,9 @@
 //! On-disk job store: `<root>\<id>\{job.json, audio.wav}`.
 
-use super::{Job, JobId, JobState, UploadMode};
+use super::{AUDIO_FILE, JOB_FILE, Job, JobId, JobState, UploadMode};
 use crate::destination::DestinationId;
 use crate::fs_atomic::write_atomic;
+use crate::fs_move::move_dir;
 use crate::settings::Quality;
 use chrono::{DateTime, FixedOffset, Utc};
 use std::io;
@@ -23,9 +24,8 @@ fn new_job_id(now: DateTime<Utc>) -> JobId {
     ))
 }
 
-/// ERROR_NOT_SAME_DEVICE: rename across volumes.
-const CROSS_VOLUME: i32 = 17;
-
+/// Root convention: `root` is the directory that directly holds the `<id>\` dirs, so
+/// callers pass `paths::default_work_dir()` and do not append "jobs".
 #[derive(Debug)]
 pub struct JobStore {
     root: PathBuf,
@@ -40,6 +40,7 @@ impl JobStore {
         })
     }
 
+    /// Creates `<root>\<id>\` (state `Recording`) and saves `job.json` before returning.
     pub fn create(
         &self,
         now: DateTime<Utc>,
@@ -57,10 +58,7 @@ impl JobStore {
             recorded_at_local: local,
             duration_ms: 0,
             sample_rate: q.sample_rate(),
-            upload_mode: match q {
-                Quality::Khz16 => UploadMode::RawPcm16k,
-                _ => UploadMode::WavFile,
-            },
+            upload_mode: UploadMode::for_quality(q),
             device_name: device_name.to_owned(),
             attempts: 0,
             first_failure_at: None,
@@ -71,22 +69,31 @@ impl JobStore {
             delivered_at: None,
             destination_id: destination.clone(),
         };
-        self.save(&job)?;
+        if let Err(e) = self.save(&job) {
+            let _ = std::fs::remove_dir(self.job_dir(id));
+            return Err(e);
+        }
         Ok(job)
     }
 
+    fn job_file(&self, id: JobId) -> PathBuf {
+        self.job_dir(id).join(JOB_FILE)
+    }
+
+    /// `<root>\<id>`.
     pub fn job_dir(&self, id: JobId) -> PathBuf {
         self.root.join(id.to_string())
     }
 
+    /// `<root>\<id>\audio.wav`.
     pub fn audio_path(&self, id: JobId) -> PathBuf {
-        self.job_dir(id).join("audio.wav")
+        self.job_dir(id).join(AUDIO_FILE)
     }
 
     /// Writes `job.json` atomically and durably.
     pub fn save(&self, j: &Job) -> io::Result<()> {
         let json = serde_json::to_vec_pretty(j).map_err(io::Error::other)?;
-        write_atomic(&self.job_dir(j.id).join("job.json"), &json)
+        write_atomic(&self.job_file(j.id), &json)
     }
 
     /// All readable jobs sorted by id. Anything else is skipped, logged and left on disk.
@@ -94,7 +101,7 @@ impl JobStore {
         let mut jobs = Vec::new();
         for (id, dir) in job_dirs(&self.root)? {
             let name = dir_name(&dir);
-            let bytes = match std::fs::read(dir.join("job.json")) {
+            let bytes = match std::fs::read(self.job_file(id)) {
                 Ok(b) => b,
                 Err(e) => {
                     tracing::warn!(dir = %name, kind = ?e.kind(), "skipping job dir without readable job.json");
@@ -128,25 +135,39 @@ impl JobStore {
             return Ok(());
         }
         std::fs::create_dir_all(to)?;
-        let jobs = job_dirs(&self.root)?;
+        let mut jobs = job_dirs(&self.root)?;
+        jobs.sort_by_key(|(id, _)| *id);
         for (id, _) in &jobs {
-            if to.join(id.to_string()).exists() {
+            if to.join(id.to_string()).try_exists()? {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     "target already contains a job with the same id",
                 ));
             }
         }
-        let mut moved: Vec<(&Path, PathBuf)> = Vec::new();
+        let mut moved: Vec<(JobId, &Path, PathBuf)> = Vec::new();
         for (id, src) in &jobs {
             let dst = to.join(id.to_string());
             if let Err(e) = move_dir(src, &dst) {
-                for (orig, moved_to) in moved.iter().rev() {
-                    let _ = move_dir(moved_to, orig);
+                let mut stuck = Vec::new();
+                for (mid, orig, moved_to) in moved.iter().rev() {
+                    if let Err(re) = move_dir(moved_to, orig) {
+                        tracing::error!(job = %mid, kind = ?re.kind(), "rollback of moved job failed");
+                        stuck.push(mid.to_string());
+                    }
                 }
-                return Err(e);
+                if stuck.is_empty() {
+                    return Err(e);
+                }
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!(
+                        "relocate failed ({e}) and rollback was partial; jobs left under the new root: {}",
+                        stuck.join(", ")
+                    ),
+                ));
             }
-            moved.push((src, dst));
+            moved.push((*id, src, dst));
         }
         self.root = to.to_owned();
         Ok(())
@@ -159,112 +180,35 @@ fn dir_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Uuid-named directories directly under `root`, with a warning for anything else.
+/// Canonically named (hyphenated uuid) directories directly under `root`;
+/// anything else is warned about and skipped.
 fn job_dirs(root: &Path) -> io::Result<Vec<(JobId, PathBuf)>> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(root)? {
-        let entry = entry?;
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::warn!(kind = ?e.kind(), "skipping unreadable jobs dir entry");
+                continue;
+            }
+        };
         let path = entry.path();
         let name = dir_name(&path);
         let Ok(id) = name.parse::<JobId>() else {
             tracing::warn!(entry = %name, "ignoring non-job entry in jobs dir");
             continue;
         };
-        if !entry.file_type()?.is_dir() {
-            tracing::warn!(entry = %name, "ignoring non-directory job entry");
+        if !id.to_string().eq_ignore_ascii_case(&name) {
+            tracing::warn!(entry = %name, "ignoring non-canonical job dir name");
             continue;
         }
-        out.push((id, path));
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => out.push((id, path)),
+            Ok(_) => tracing::warn!(entry = %name, "ignoring non-directory job entry"),
+            Err(e) => {
+                tracing::warn!(entry = %name, kind = ?e.kind(), "skipping unreadable job entry")
+            }
+        }
     }
     Ok(out)
-}
-
-/// Renames `src` to `dst`; across volumes copies, verifies sizes, then removes `src`.
-fn move_dir(src: &Path, dst: &Path) -> io::Result<()> {
-    match std::fs::rename(src, dst) {
-        Err(e) if e.raw_os_error() == Some(CROSS_VOLUME) => copy_then_remove(src, dst),
-        other => other,
-    }
-}
-
-fn copy_then_remove(src: &Path, dst: &Path) -> io::Result<()> {
-    let result = copy_tree(src, dst).and_then(|()| verify_tree(src, dst));
-    if let Err(e) = result {
-        let _ = std::fs::remove_dir_all(dst);
-        return Err(e);
-    }
-    std::fs::remove_dir_all(src)
-}
-
-fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let to = dst.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &to)?;
-        } else {
-            std::fs::copy(entry.path(), &to)?;
-        }
-    }
-    Ok(())
-}
-
-fn verify_tree(src: &Path, dst: &Path) -> io::Result<()> {
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let to = dst.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            verify_tree(&entry.path(), &to)?;
-        } else if std::fs::metadata(&to)?.len() != entry.metadata()?.len() {
-            return Err(io::Error::other("copied file size mismatch"));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn copy_fallback_moves_tree_and_removes_source() {
-        let t = tempfile::tempdir().unwrap();
-        let src = t.path().join("src");
-        std::fs::create_dir_all(src.join("sub")).unwrap();
-        std::fs::write(src.join("a.bin"), [1u8; 100]).unwrap();
-        std::fs::write(src.join("sub").join("b.bin"), [2u8; 7]).unwrap();
-        let dst = t.path().join("dst");
-        copy_then_remove(&src, &dst).unwrap();
-        assert!(!src.exists());
-        assert_eq!(std::fs::read(dst.join("a.bin")).unwrap(), vec![1u8; 100]);
-        assert_eq!(
-            std::fs::read(dst.join("sub").join("b.bin")).unwrap(),
-            vec![2u8; 7]
-        );
-    }
-
-    #[test]
-    fn verify_detects_size_mismatch() {
-        let t = tempfile::tempdir().unwrap();
-        let (a, b) = (t.path().join("a"), t.path().join("b"));
-        std::fs::create_dir_all(&a).unwrap();
-        std::fs::create_dir_all(&b).unwrap();
-        std::fs::write(a.join("f"), "12345").unwrap();
-        std::fs::write(b.join("f"), "123").unwrap();
-        assert!(verify_tree(&a, &b).is_err());
-    }
-
-    #[test]
-    fn failed_copy_keeps_source_and_cleans_destination() {
-        let t = tempfile::tempdir().unwrap();
-        let src = t.path().join("src");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("a"), "x").unwrap();
-        // dst is an existing file, so create_dir_all fails.
-        let dst = t.path().join("dst");
-        std::fs::write(&dst, "x").unwrap();
-        assert!(copy_then_remove(&src, &dst).is_err());
-        assert!(src.join("a").is_file());
-    }
 }
