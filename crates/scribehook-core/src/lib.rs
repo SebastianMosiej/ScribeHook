@@ -5,6 +5,7 @@ mod fs_atomic;
 mod fs_move;
 pub mod jobs;
 pub mod paths;
+pub mod payload;
 pub mod retry;
 pub mod secrets;
 pub mod settings;

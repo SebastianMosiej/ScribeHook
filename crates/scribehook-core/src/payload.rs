@@ -1,0 +1,87 @@
+//! The webhook body and its HMAC signature (spec §6.4).
+
+use crate::destination::PayloadFormat;
+use crate::jobs::Job;
+use chrono::SecondsFormat;
+use hmac::{Hmac, KeyInit, Mac};
+use serde::Serialize;
+use sha2::Sha256;
+use std::fmt::Write;
+
+/// Value of `schema_version` in every payload produced by this build.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Webhook body. Field order is the wire order; the first four keys match the prototype.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Payload {
+    pub text: String,
+    /// Local time, `YYYY-MM-DD HH:MM:SS`.
+    pub timestamp: String,
+    pub duration_sec: u64,
+    pub source: String,
+    /// Hyphenated lowercase UUID v7 of the job.
+    pub id: String,
+    pub schema_version: u32,
+    /// RFC 3339 with the local offset (`+01:00`, never `Z`).
+    pub recorded_at: String,
+    /// Always serialized; `null` when unknown.
+    pub language: Option<String>,
+    pub app_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test: Option<bool>,
+}
+
+/// Builds the payload for a job in the `Transcribed` state.
+///
+/// Precondition: `job.transcript` is `Some`. If it is `None`, `text` is empty and
+/// `language` is `None` rather than panicking.
+pub fn build_payload(job: &Job, source: &str) -> Payload {
+    let (text, language) = match &job.transcript {
+        Some(t) => (t.text.clone(), t.language.clone()),
+        None => (String::new(), None),
+    };
+    Payload {
+        text,
+        timestamp: job
+            .recorded_at_local
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string(),
+        duration_sec: job.duration_ms / 1000,
+        source: source.to_owned(),
+        id: job.id.to_string(),
+        schema_version: SCHEMA_VERSION,
+        recorded_at: job
+            .recorded_at_local
+            .to_rfc3339_opts(SecondsFormat::Secs, false),
+        language,
+        app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        test: None,
+    }
+}
+
+/// `sha256=<lowercase hex>` of `HMAC_SHA256(secret, "{unix_ts}." + body)`.
+pub fn sign(secret: &[u8], unix_ts: i64, body: &[u8]) -> String {
+    // HMAC accepts keys of any length, so this cannot fail.
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC accepts any key length");
+    mac.update(unix_ts.to_string().as_bytes());
+    mac.update(b".");
+    mac.update(body);
+    let digest = mac.finalize().into_bytes();
+    let mut out = String::with_capacity("sha256=".len() + digest.len() * 2);
+    out.push_str("sha256=");
+    for b in digest {
+        write!(out, "{b:02x}").expect("writing to a String cannot fail");
+    }
+    out
+}
+
+/// The request body bytes for a destination's payload format. The one place that
+/// matches on [`PayloadFormat`].
+pub fn encode(format: PayloadFormat, p: &Payload) -> Vec<u8> {
+    match format {
+        // Serializing this struct (plain strings and numbers) cannot fail.
+        PayloadFormat::ScribeHookV1 => {
+            serde_json::to_vec(p).expect("Payload serialization cannot fail")
+        }
+    }
+}
