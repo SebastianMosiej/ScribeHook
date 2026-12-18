@@ -14,7 +14,7 @@ thiserror = "2"
 chrono = { workspace = true, features = ["clock", "std", "serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "multipart", "stream", "json"] }
 url = "2"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "std"] }
