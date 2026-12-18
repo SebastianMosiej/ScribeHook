@@ -205,6 +205,9 @@ pub fn run() -> i32 {
     // A file that exists but cannot be read must never be overwritten by a save (a JSON
     // error is safe: `load_or_recover` moved that file aside).
     let mut save_allowed = true;
+    // False when defaults stand in for settings that could not be read: they must not
+    // change anything outside the app (the start-with-Windows entry).
+    let mut settings_read = true;
     // Told once the notifier runs.
     let mut notices = Vec::new();
     let settings = match load_or_recover(&path) {
@@ -228,6 +231,7 @@ pub fn run() -> i32 {
                     "settings are not valid JSON; using defaults"
                 ),
             }
+            settings_read = false;
             Settings::default()
         }
     };
@@ -300,6 +304,7 @@ pub fn run() -> i32 {
                     log_guard,
                     notices,
                     instance,
+                    settings_read,
                 },
             )))
         }),
@@ -333,6 +338,8 @@ struct Startup {
     notices: Vec<Notice>,
     /// This is the only instance while it is held.
     instance: InstanceGuard,
+    /// The settings came from the file (not defaults standing in for an unreadable one).
+    settings_read: bool,
 }
 
 /// The UI thread's state. `lang` and `hotkey_error` live here, not in the snapshot: the
@@ -424,8 +431,11 @@ impl App {
             .inspect_err(|e| tracing::warn!(error = ?e, "device changes not watched"))
             .ok();
 
-        // Also fixes the entry after the exe was moved.
-        sync_autostart(s.settings.autostart);
+        // Also fixes the entry after the exe was moved; never from stand-in defaults,
+        // which would remove the user's entry.
+        if s.settings_read {
+            sync_autostart(s.settings.autostart);
+        }
         let (tray, tray_tx, tray_actions) = start_tray(ctx, &theme, lang, &to_control);
         // A second start opens the main window, like a double-click on the tray icon.
         let activate_ctx = ctx.clone();
@@ -572,9 +582,15 @@ impl App {
     fn track_root_visibility(&mut self) {
         let shown = self.root().is_some_and(win::is_shown);
         if self.root_shown && !shown {
-            self.main.on_hide();
+            self.note_root_hidden();
         }
         self.root_shown = shown;
+    }
+
+    /// The main window went out of sight: stop what only runs while it is seen.
+    fn note_root_hidden(&mut self) {
+        self.main.on_hide();
+        self.root_shown = false;
     }
 
     /// ✕ on the main window: to the tray when the user chose so and there is a tray to
@@ -584,10 +600,11 @@ impl App {
             if let Some(h) = self.root() {
                 win::hide(h);
             }
+            // A question left open would come back stale with the window.
+            self.quit_ask = None;
             // Not left to the visibility poll: it needs a pass, which a hidden window
             // may not get.
-            self.main.on_hide();
-            self.root_shown = false;
+            self.note_root_hidden();
         } else {
             self.request_quit();
         }
@@ -598,16 +615,15 @@ impl App {
     /// transcription test is not work: quitting discards it.
     fn request_quit(&mut self) {
         if matches!(self.relocation, Some(Relocation::Moving { .. })) {
+            // The window shows the move running; the quit follows its answer.
             self.quit_after_move = true;
+            self.open_main_window(None);
             return;
         }
         let (pending, recording) = self
             .snapshot
             .read()
-            .map(|s| {
-                let idle = matches!(s.phase, RecPhaseView::Idle | RecPhaseView::Saved);
-                (s.queue.pending, !idle)
-            })
+            .map(|s| (s.queue.pending, !s.phase.is_idle_or_saved()))
             .unwrap_or_default();
         let unsaved = self.main.draft.is_dirty() || self.unsaved_move;
         match quit::ask(pending, recording, unsaved) {
@@ -631,6 +647,8 @@ impl App {
         if let Some(tab) = tab {
             self.main.tab = tab;
         }
+        // Still settling at startup: the window stays shown instead of being hidden.
+        self.show_root = true;
         if let Some(h) = self.root() {
             win::bring_to_front(h);
         }
@@ -718,11 +736,11 @@ impl App {
                 Err(TryRecvError::Disconnected) => {}
             },
             Some(Relocation::AfterRecording { to, next_try }) => {
-                // "Saved" is only the widget's last look: the controller accepts a move.
+                // The controller accepts a move once nothing is recorded.
                 let idle = self
                     .snapshot
                     .read()
-                    .is_ok_and(|s| matches!(s.phase, RecPhaseView::Idle | RecPhaseView::Saved));
+                    .is_ok_and(|s| s.phase.is_idle_or_saved());
                 if idle && Instant::now() >= next_try {
                     self.start_move(to);
                 } else {
@@ -782,8 +800,9 @@ impl App {
             panic::set_lang(self.lang);
             ctx.request_repaint_of(widget_id());
         }
-        // The settings are saved either way; the window says the Run key did not follow.
-        if applied.autostart && !sync_autostart(saved.autostart) {
+        // The settings are saved either way; the window says the Run key did not follow
+        // (unless it already reports a cleanup failure). The next start tries again.
+        if applied.autostart && !sync_autostart(saved.autostart) && self.main.save_error.is_none() {
             self.main.save_error = Some(T::AutostartFailed);
         }
         tracing::info!(?applied, "settings saved");
@@ -826,8 +845,8 @@ impl App {
                     place_widget_default(h);
                 }
             }
-            // Sent to the controller by the menu handler.
             MenuId::Quit => self.request_quit(),
+            // Sent to the controller by the menu handler.
             MenuId::RecordStop => {}
         }
     }
@@ -1022,8 +1041,12 @@ impl App {
 /// Makes the Run key start this exe with Windows (or not); false when that failed (logged
 /// by kind, never the path).
 fn sync_autostart(enabled: bool) -> bool {
-    let result = std::env::current_exe()
-        .and_then(|exe| autostart::sync(enabled, &exe, &autostart::RegistryRunKey));
+    let result = match std::env::current_exe() {
+        Ok(exe) => autostart::sync(enabled, &exe, &autostart::RegistryRunKey),
+        // Removing the entry needs no path.
+        Err(_) if !enabled => autostart::sync(false, Path::new(""), &autostart::RegistryRunKey),
+        Err(e) => Err(e),
+    };
     if let Err(e) = &result {
         tracing::warn!(kind = ?e.kind(), enabled, "start with Windows not updated");
     }
@@ -1039,8 +1062,8 @@ fn place_widget_default(h: Hwnd) {
     }
 }
 
-/// Creates the tray icon and routes its events: Record/Stop and Quit go to the controller,
-/// the other commands and a double-click (open the main window) to the returned channel,
+/// Creates the tray icon and routes its events: Record/Stop goes to the controller, the
+/// other commands (Quit included: it may ask first) and a double-click (open the main window) to the returned channel,
 /// whose sender is returned too (for other UI-thread commands).
 fn start_tray(
     ctx: &egui::Context,
@@ -1056,7 +1079,6 @@ fn start_tray(
             Some(MenuId::RecordStop) => {
                 let _ = control.send(ControlMsg::Input(Input::Hotkey));
             }
-
             Some(id) => {
                 let _ = menu_tx.send(id);
                 menu_ctx.request_repaint();
@@ -1201,7 +1223,12 @@ impl eframe::App for App {
             match quit::draw(ui, ask, self.lang) {
                 Some(true) => {
                     self.quit_ask = None;
-                    self.quit_now();
+                    // A save started a queue move meanwhile: quit once it has answered.
+                    if matches!(self.relocation, Some(Relocation::Moving { .. })) {
+                        self.quit_after_move = true;
+                    } else {
+                        self.quit_now();
+                    }
                 }
                 Some(false) => self.quit_ask = None,
                 None => {}

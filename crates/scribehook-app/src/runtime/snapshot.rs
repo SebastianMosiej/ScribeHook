@@ -76,6 +76,12 @@ impl RecPhaseView {
     pub fn is_live(&self) -> bool {
         matches!(self, Self::Recording { .. })
     }
+
+    /// Nothing is being recorded: "Saved" is only the widget's last look, the recording
+    /// has ended. (The main window counts "Saved" as recording until it disappears.)
+    pub fn is_idle_or_saved(&self) -> bool {
+        matches!(self, Self::Idle | Self::Saved)
+    }
 }
 
 impl From<&RecPhase> for RecPhaseView {

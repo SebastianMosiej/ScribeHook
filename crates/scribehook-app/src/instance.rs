@@ -6,7 +6,8 @@
 //! A named auto-reset event carries the activation.
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HLOCAL,
+    LocalFree, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
@@ -32,8 +33,8 @@ pub enum Instance {
 
 /// Holds the instance mutex and the activation event; dropping it releases the name.
 pub struct InstanceGuard {
-    mutex: HANDLE,
-    event: HANDLE,
+    _mutex: Option<Handle>,
+    _event: Option<Handle>,
     /// The event's name, for the waiting thread's own handle.
     event_name: String,
 }
@@ -72,16 +73,6 @@ impl InstanceGuard {
     }
 }
 
-impl Drop for InstanceGuard {
-    fn drop(&mut self) {
-        // SAFETY: both handles were opened by `acquire_named` and are closed once.
-        unsafe {
-            let _ = CloseHandle(self.event);
-            let _ = CloseHandle(self.mutex);
-        }
-    }
-}
-
 /// A handle that is closed when dropped, movable to another thread.
 struct Handle(HANDLE);
 
@@ -113,49 +104,58 @@ fn base_name() -> String {
     }
 }
 
+/// The mutex's name in the session namespace.
 fn mutex_name(base: &str) -> String {
     format!("Local\\{base}")
 }
 
+/// The activation event's name.
 fn event_name(base: &str) -> String {
     format!("Local\\{base}-activate")
 }
 
 fn acquire_named(base: &str) -> Instance {
-    // SAFETY: a valid name; the handle is owned by the guard or closed below.
-    let mutex = match unsafe { CreateMutexW(None, false, &HSTRING::from(mutex_name(base))) } {
-        Ok(h) => h,
+    let (mutex_name, event_name) = (HSTRING::from(mutex_name(base)), event_name(base));
+    // Before the mutex, so a second instance that sees the mutex always finds the event
+    // to signal (an auto-reset event stays set until the waiter comes). A second
+    // instance's call only opens the first one's event.
+    // SAFETY: a valid name; the handle is owned by the guard or dropped below.
+    let event = unsafe { CreateEventW(None, false, false, &HSTRING::from(&event_name)) }
+        .inspect_err(|e| tracing::warn!(code = e.code().0, "activation event not created"))
+        .ok()
+        .map(Handle);
+    // SAFETY: a valid name; the result is read with the error code it set.
+    let created = unsafe { CreateMutexW(None, false, &mutex_name) };
+    // SAFETY: read right after the call that set it.
+    let last = unsafe { GetLastError() };
+    match created {
+        Ok(h) => {
+            let mutex = Handle(h);
+            if last == ERROR_ALREADY_EXISTS {
+                return Instance::Second;
+            }
+            Instance::First(InstanceGuard {
+                _mutex: Some(mutex),
+                _event: event,
+                event_name,
+            })
+        }
+        // A mutex made by an elevated first instance may refuse this one: it runs.
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Instance::Second,
         Err(e) => {
             // Without the mutex nothing can be told apart: run as the only instance.
             tracing::warn!(code = e.code().0, "instance mutex not created");
-            return Instance::First(InstanceGuard {
-                mutex: HANDLE::default(),
-                event: HANDLE::default(),
-                event_name: event_name(base),
-            });
+            Instance::First(InstanceGuard {
+                _mutex: None,
+                _event: event,
+                event_name,
+            })
         }
-    };
-    // SAFETY: read right after the call that set it.
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        // SAFETY: opened above, not used again.
-        let _ = unsafe { CloseHandle(mutex) };
-        return Instance::Second;
     }
-    // Created now, so a second instance can signal before anyone waits (an auto-reset
-    // event stays set until the waiter comes).
-    // SAFETY: a valid name; the handle is owned by the guard.
-    let event = unsafe { CreateEventW(None, false, false, &HSTRING::from(event_name(base))) }
-        .inspect_err(|e| tracing::warn!(code = e.code().0, "activation event not created"))
-        .unwrap_or_default();
-    Instance::First(InstanceGuard {
-        mutex,
-        event,
-        event_name: event_name(base),
-    })
 }
 
 fn signal_named(base: &str) {
-    // SAFETY: plain call; the first instance comes to the front with its window.
+    // SAFETY: plain call. ASFW_ANY lets the first instance take the foreground when it shows its window.
     let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     // SAFETY: a valid name; the handle is closed when `event` drops.
     match unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(event_name(base))) } {
@@ -173,7 +173,7 @@ fn signal_named(base: &str) {
 /// The current user's SID as text (`S-1-5-21-…`).
 fn user_sid() -> Option<String> {
     let mut token = HANDLE::default();
-    // SAFETY: the pseudo handle needs no closing; `token` is closed below.
+    // SAFETY: the pseudo handle needs no closing; the token is wrapped in `Handle` right after.
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.ok()?;
     let token = Handle(token);
     let mut len = 0u32;

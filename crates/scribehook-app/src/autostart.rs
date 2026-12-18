@@ -4,7 +4,9 @@
 use std::io;
 use std::path::Path;
 
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, ERROR_UNSUPPORTED_TYPE, WIN32_ERROR,
+};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
@@ -49,7 +51,7 @@ pub struct RegistryRunKey;
 impl RunKey for RegistryRunKey {
     fn get(&self) -> io::Result<Option<String>> {
         let mut size = 0u32;
-        // SAFETY: a size query with valid names.
+        // SAFETY: a size query; the names are static NUL-terminated strings.
         let e = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -64,9 +66,14 @@ impl RunKey for RegistryRunKey {
         if e == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
+        // A value of another type is not ours: reported as a value that differs, so it
+        // is replaced or removed.
+        if e == ERROR_UNSUPPORTED_TYPE {
+            return Ok(Some(String::new()));
+        }
         check(e)?;
         let mut buf = vec![0u16; (size as usize).div_ceil(2)];
-        // SAFETY: `buf` holds `size` bytes.
+        // SAFETY: `buf` is at least `size` bytes long.
         check(unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -113,7 +120,9 @@ fn check(e: WIN32_ERROR) -> io::Result<()> {
     if e == ERROR_SUCCESS {
         Ok(())
     } else {
-        Err(io::Error::from_raw_os_error(e.0 as i32))
+        Err(io::Error::from_raw_os_error(
+            i32::try_from(e.0).unwrap_or(i32::MAX),
+        ))
     }
 }
 

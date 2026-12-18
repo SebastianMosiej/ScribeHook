@@ -1,6 +1,6 @@
 //! The question before quitting (§6.6): asked only when quitting would interrupt
-//! something the user may care about. Nothing is lost either way (a recording is kept
-//! and queued, the queue resumes at the next start), so it is a question, not a warning.
+//! something the user may care about. A recording is kept and queued and the queue
+//! resumes at the next start; only unsaved settings changes are lost.
 
 use eframe::egui;
 

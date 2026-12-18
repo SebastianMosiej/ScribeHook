@@ -66,7 +66,7 @@ impl Catalog for En {
                 "The settings file could not be written; the settings were not saved"
             }
             T::AutostartFailed => {
-                "Settings saved, but Windows did not accept the start-with-Windows change."
+                "The settings were saved, but the start-with-Windows option could not be updated"
             }
             T::SaveCleanupFailed => {
                 "The settings were saved, but a removed secret is still in Windows Credential Manager"
@@ -370,7 +370,7 @@ impl Catalog for En {
                     ));
                 }
                 if unsaved {
-                    text.push_str("Unsaved settings changes will be lost. ");
+                    text.push_str("Unsaved changes to the settings will be lost. ");
                 }
                 text.push_str("Quit anyway?");
                 text
