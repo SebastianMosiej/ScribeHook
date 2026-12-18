@@ -1,0 +1,472 @@
+# ScribeHook – Plan 2: desktop app
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Turn the headless core from Plan 1 into the Windows desktop app of spec §6.6–6.9 and §6.8b: global hotkey, tray, focus-free widget, settings/main window, missing-microphone and low-disk windows, notifications, autostart, single instance, PL/EN UI. Finish with CI and release workflows and the first public release, `1.0.0` (§8a).
+
+**Architecture:** A new binary crate, `crates/scribehook-app` (exe `scribehook.exe`, `windows_subsystem = "windows"`). Following the spike (`docs/spikes/2026-12-18-ui-spike.md`), **egui draws and Win32 decides visibility**. eframe (glow) owns the UI thread: the root viewport is the main/settings window, and the widget and dialogs are deferred viewports. All app logic sits in a **controller thread** that owns a pure state machine (`Controller::handle(Input) -> Vec<Effect>`), the `RecorderHandle` and the `JobStore` for new recordings. The **pipeline host** is a tokio thread that owns the `Worker`. The UI thread reads one shared `UiSnapshot` and sends `UiCommand`s. It never blocks on audio, disk or network. A main-thread Win32 timer applies tray updates, because `TrayIcon` is `!Send`. Nothing in the app depends on eframe running frames while its windows are hidden (spike quirk 2).
+
+**Tech Stack:** everything from Plan 1, plus eframe/egui ≥ 0.38 (glow), tray-icon ≥ 0.28 (muda), global-hotkey, windows 0.62 (Win32 + WinRT toasts), raw-window-handle, rfd (native folder picker), winresource (icon + manifest at build time).
+
+**Spec:** `docs/superpowers/specs/2026-12-18-scribehook-rust-design.md` (§x.y below). **Spike:** `docs/spikes/2026-12-18-ui-spike.md` (quirks 1–10, workaround sketches 1–4).
+
+## Global Constraints
+
+- Every Plan 1 global constraint still holds: pinned toolchain 1.100.1; secrets only in Credential Manager (service `ScribeHook` in the app, never `ScribeHook-dev`); no secrets and no transcript text in logs; English logs and docs; core returns codes, never sentences; one table per mapping; one active destination; a recording is never lost.
+- App data root: `settings::data_root()` (`%LOCALAPPDATA%\ScribeHook`). The app never reads or writes `ScribeHook-dev`. The dev CLI keeps its own root.
+- **Visibility rule (spike):** show and hide windows only through Win32 `ShowWindow` (`SW_SHOWNOACTIVATE` for the widget and for dialogs opened by the hotkey; `SW_SHOW` + foreground for windows the user asked for). Never use `ViewportCommand::Visible`. Avoid egui viewport commands that change window flags on the widget.
+- **The widget never takes focus** (§2 anti-goal): `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED`, no `WS_EX_APPWINDOW`, `WM_MOUSEACTIVATE → MA_NOACTIVATE`, and a style guard on `WM_STYLECHANGING`. The widget is dragged by a manual move loop (`SetWindowPos … SWP_NOACTIVATE`), never `StartDrag` (spike manual check 3 failed).
+- **No modal error windows** (§2 anti-goal): errors go to notifications, the tray state and the Status tab. Confirmations happen only for user-initiated deletes and for quitting with work pending, and they are in-window egui dialogs, not system message boxes.
+- **No hardcoded colors** in UI code: every color comes from `theme::Theme` (§10.1 groundwork).
+- **No hardcoded user-facing strings** in UI code: every text comes from `i18n` (a missing translation is a compile error, §6.8b).
+- The UI thread never blocks: no Credential Manager, disk walk, WASAPI or HTTP call runs inside an egui frame. These go to the controller, the pipeline host, or a short-lived worker thread whose result is put into the snapshot.
+- Repo rules (user): atomic commits; **no Claude attribution of any kind** in commits/PRs; base and merge on `main`; mark each task "🔄 in progress on `<branch>`" when started and "✅ done: `<hash>` on `<branch>`" when finished; after each task run the five parallel Sonnet reviewers (correctness, dedup, integration, style, goal-drift) and fix real findings; no personal, OS or machine data in code, tests or docs.
+
+## Review Focus
+
+1. Hotkey pressed twice quickly (during `Preparing`/`Starting`) → exactly one recording and one job, the second press is queued as "stop after live" → test `double_hotkey_during_start_creates_one_job` (Task 7).
+2. Discard → the recorder deletes the WAV and emits **no event**, so the controller removes the job dir itself and enqueues nothing → test `discard_removes_job_and_enqueues_nothing` (Task 7).
+3. Quit (tray or ✕ with close-to-tray off) while `● REC` → the recording is finished and enqueued (or left `Recording` for `resume`) before exit, never discarded → test `quit_while_live_stops_and_keeps_audio` (Task 7) + manual check.
+4. "Test ElevenLabs" recording → never a job, never archived, never sent to a webhook, file gone after the test (success, error or cancel) → test `test_recording_is_deleted_and_never_enqueued` (Task 14).
+5. Language switch → every visible text (tray menu, tooltip, widget, windows) changes without restart; a missing translation does not compile → `i18n` exhaustive matches + test `language_switch_relabels_tray_menu` (Task 10).
+6. Widget focus → typing in Notepad continues while the hotkey shows the widget, while its buttons are clicked and **while it is dragged** → manual checks D1–D3 (Task 21).
+
+---
+
+### Task 1: App crate skeleton + re-check the spike quirks on current crates
+
+**Files:**
+- Create: `crates/scribehook-app/Cargo.toml` (bin `scribehook`), `build.rs` (winresource: icon + manifest), `res/app.manifest` (PerMonitorV2 DPI awareness, `asInvoker`, Common Controls v6), `res/scribehook.ico` (generated, simple glyph, no third-party art), `src/main.rs`
+- Modify: root `Cargo.toml` (member), `.gitignore` if needed
+- Create: `docs/spikes/2026-12-18-ui-spike.md` → append section "Re-check on eframe 0.38+"
+
+- [ ] **Step 1:** Add the crate with `#![windows_subsystem = "windows"]` (release only: `cfg_attr(not(debug_assertions), …)`, so debug builds keep a console for logs). Depend on `scribehook-core`, eframe (glow, default_fonts, **no** wgpu), tray-icon, global-hotkey, windows 0.62 (features added per task), raw-window-handle. Use the newest versions that build on 1.100.1 and pin them in `Cargo.lock`.
+- [ ] **Step 2:** Port the spike's minimal loop into the new crate, behind a dev-only flag `--probe` (removed in Task 19): tray (Open/Quit), hotkey Ctrl+Alt+R, root window hidden at start, deferred widget viewport. Re-check quirks 2–7 **on the new versions** and write down which still apply: (2) frames while all windows are hidden, and whether `App::logic` runs then; (3) the `GWL_EXSTYLE` rewrite; (4) `WS_EX_APPWINDOW`; (5) `with_active(false)`; (6) per-pixel transparency; (7) the root shown after the first frame, and whether `with_visible(false)` is honoured. Also record how to get each viewport's HWND (root: `raw-window-handle` from `eframe::Frame`; deferred: whether a handle is available, otherwise `EnumWindows` by PID + a fixed internal title).
+- [ ] **Step 3:** Append the results to the spike note as a table (quirk → still needed yes/no → workaround kept). The tasks below keep every workaround unless this step proved it unnecessary.
+- [ ] **Step 4:** `cargo build -p scribehook-app --release` → one `scribehook.exe` with the icon. Check that the manifest is embedded (`mt.exe -inputresource` or Explorer → Properties). `cargo clippy --workspace --all-targets -- -D warnings` clean.
+- [ ] **Step 5:** Commit `Add desktop app crate with manifest and icon` (and a separate one for the spike note: `Spike note: re-check of UI quirks on current eframe`).
+
+---
+
+### Task 2: Core additions the app needs (queue management, archive cleanup, settings fields)
+
+**Files:** Modify `crates/scribehook-core/src/pipeline.rs`, `archive.rs`, `settings.rs`, `crates/scribehook-dev/src/commands/archive.rs` (reuse); Test `tests/pipeline.rs`, `tests/archive.rs`, `tests/settings.rs`
+
+**Interfaces — Produces:**
+```rust
+// pipeline.rs
+pub struct QueueSummary { pub pending: usize, pub failed: usize, pub retrying: usize, pub oldest_failed_at: Option<DateTime<Utc>> }
+impl Worker {
+  pub fn summary(&self) -> QueueSummary;                              // derived from jobs(); the ONE place that counts states
+  pub fn delete_failed(&mut self, id: Option<JobId>) -> io::Result<usize>; // §6.2a manual "Delete": only Failed jobs; None = all Failed; emits QueueChanged
+  pub fn is_idle(&self) -> bool;                                      // no job in progress and next_due_at None or > now
+  pub fn relocate(&mut self, to: &Path) -> io::Result<()>;            // §6.8a: Err(WouldBlock) unless no job is Recorded/Transcribed/Recording; wraps JobStore::relocate
+}
+// archive.rs
+pub fn cleanup(root: &Path, now: DateTime<Utc>, max_days: u32, max_entries: u32) -> io::Result<usize> // list_entries → expired_archive_entries → delete_entries; THE cleanup the CLI and the app call
+pub fn total_bytes(root: &Path) -> io::Result<u64>                    // for the low-space notification (§6.8a "gives the archive size")
+// settings.rs (additive fields, serde default, schema_version stays 1)
+pub const WIN_WIDGET: &str = "widget"; pub const WIN_MAIN: &str = "main"; pub const WIN_MISSING_MIC: &str = "missing_mic"; // keys of Settings::windows
+pub enum MainTab { Status, Microphones, Transcription, Destinations, Storage, General } // default Status
+// Settings gains: `main_tab: MainTab`
+```
+- [ ] **Step 1: Failing tests:** `summary_counts_states` (one job in each state); `delete_failed_one_and_all` (deletes only Failed, keeps Recorded; dirs gone; count returned); `delete_failed_refuses_non_failed_id` (`Ok(0)`, job untouched); `relocate_refused_while_jobs_pending` (`WouldBlock`); `relocate_when_only_failed_moves_them` (Failed jobs move too: they are queue content); `archive_cleanup_applies_both_limits` (reuses the `whichever_first` fixture); `archive_total_bytes_sums_entries`; `old_settings_without_main_tab_default_to_status`.
+- [ ] **Step 2–4:** FAIL → implement → PASS. Switch `scribehook-dev archive-cleanup` to `archive::cleanup` (no logic left in the CLI).
+- [ ] **Step 5:** Commit `Add queue summary, failed-job deletion, relocation and archive cleanup to core` (and `Add main window tab to settings` separately if the diff is not small).
+
+---
+
+### Task 3: Live input level + device change watcher (core)
+
+**Files:** Create `crates/scribehook-core/src/audio/level.rs`, `src/audio/watch.rs`; Modify `audio/mod.rs`; Test `tests/level.rs`
+
+**Interfaces — Produces:**
+```rust
+// level.rs — settings "live level" (§6.1); runs ONLY while the Microphones tab is visible
+pub fn peak_dbfs(samples: &[f32]) -> f32                    // 20·log10(max |s|); silence → -96.0 (floor), never NaN/-inf
+pub struct LevelMonitor;                                     // own MTA thread, one shared-mode capture client per device
+impl LevelMonitor {
+  pub fn start(device_ids: Vec<String>) -> Self;            // devices that fail to open report None, others keep running
+  pub fn levels(&self) -> HashMap<String, Option<f32>>;     // latest peak dBFS per id, decayed (peak hold ~300 ms)
+}                                                            // Drop stops all streams and joins: the mic is idle again
+// watch.rs — §6.1 "audio client opened at start and on device change"
+pub enum DeviceChange { Added(String), Removed(String), DefaultChanged, StateChanged(String) } // ids only
+pub struct DeviceWatcher;                                    // IMMNotificationClient registered on its own MTA thread
+impl DeviceWatcher { pub fn start(tx: crossbeam_channel::Sender<DeviceChange>) -> Result<Self, AudioError>; } // Drop unregisters
+```
+The monitor never shares the recorder's prepared client: it opens its own shared-mode clients (shared mode allows this). Starting a recording does not stop the monitor, but the Microphones tab is hidden during recording anyway (settings are not shown while the hotkey flow runs).
+- [ ] **Step 1:** Tests: `peak_dbfs_full_scale_is_zero` (±1.0 → 0.0); `peak_dbfs_half_is_minus_6` (±0.5 → −6.02 ± 0.01); `peak_dbfs_silence_is_floor` (zeros and empty → −96.0); `peak_dbfs_ignores_nan` (NaN samples skipped). `level_monitor_smoke` and `device_watcher_smoke` `#[ignore]` (real hardware: levels move when speaking; unplug → `Removed(id)`).
+- [ ] **Step 2–4:** FAIL → implement (reuse `devices::{hresult, backend}`; COM on the owning thread, balanced uninit) → PASS; run the ignored smokes once by hand.
+- [ ] **Step 5:** Commit `Add live input level monitor and device change watcher`.
+
+---
+
+### Task 4: i18n module (PL/EN, compile-time complete)
+
+**Files:** Create `crates/scribehook-app/src/i18n/mod.rs`, `i18n/en.rs`, `i18n/pl.rs`; Test unit tests in `i18n/mod.rs`
+
+**Interfaces — Produces:**
+```rust
+#[derive(Clone, Copy, PartialEq, Eq, Debug)] pub enum Lang { En, Pl }
+pub fn resolve(choice: UiLanguage, system_ui_lang_id: u16) -> Lang   // System → Pl when PRIMARYLANGID == LANG_POLISH (0x15), else En
+pub fn system_ui_lang_id() -> u16                                      // GetUserDefaultUILanguage
+#[derive(Clone, Copy, PartialEq, Eq, Debug, strum-like ALL)] pub enum T { /* every fixed UI text: tray items, tabs, buttons, labels, widget states … */ }
+impl T { pub const ALL: &'static [T]; }
+pub fn t(lang: Lang, key: T) -> &'static str                           // en::text / pl::text: each an exhaustive `match` with no `_` arm
+// parameterised messages: one fn per core code family, exhaustive over the core enum (no `_` arm)
+pub fn problem(lang: Lang, p: &Problem) -> String                     // e.g. WarnNotAboveBlock{warn,block} → sizes formatted
+pub fn stage_error(lang: Lang, e: &StageError) -> String              // class + stage + http status; never `detail` verbatim beyond a short code
+pub fn failure(lang: Lang, f: FailureClass) -> String
+pub fn audio_error(lang: Lang, e: &AudioError) -> String
+pub fn format_bytes(lang: Lang, bytes: u64) -> String                 // decimal units (1 GB = 10^9), "1,9 GB" for Pl, "1.9 GB" for En
+pub fn format_duration(secs: u64) -> String                           // "mm:ss", "h:mm:ss" ≥ 1 h
+```
+Language is passed explicitly (no global). A change in settings swaps the `Lang` in the snapshot. Every frame and the tray relabel read it.
+- [ ] **Step 1:** Tests: `resolve_table` (System + 0x0415 → Pl; System + 0x0409 → En; Pl/En explicit ignore system); `every_key_non_empty_in_both` (iterates `T::ALL`); `all_has_every_variant` (a `match` in the test that fails to compile on a new variant not in `ALL`: write it as a const fn counting variants, or keep `ALL` generated by a small `macro_rules!` that also defines the enum); `problem_messages_cover_every_variant_and_fill_params` (the `WarnNotAboveBlock` text contains both formatted sizes); `format_bytes_decimal` (1_900_000_000 → "1.9 GB" / "1,9 GB"; 500_000_000 → "500 MB"); `format_duration_cases` (5 → "00:05", 3725 → "1:02:05").
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `Add PL/EN i18n with compile-time complete tables`.
+
+---
+
+### Task 5: Theme tokens
+
+**Files:** Create `crates/scribehook-app/src/theme.rs`; Test unit tests
+
+**Interfaces — Produces:**
+```rust
+pub struct Theme { pub background, surface, text, muted_text, accent, recording, busy, success, error, border: egui::Color32, pub widget_alpha: u8 } // §10.1 tokens
+impl Theme { pub fn default_dark() -> Self; pub fn apply(&self, ctx: &egui::Context); } // maps tokens onto egui::Visuals
+pub fn contrast_ratio(a: Color32, b: Color32) -> f32 // WCAG relative luminance
+```
+- [ ] **Step 1:** Tests: `text_contrast_on_background_at_least_4_5`; `status_colors_pairwise_distinct` (recording/busy/success/error: pairwise sRGB distance above a threshold, and each with contrast ≥ 3 against `surface`); `widget_alpha_is_215` (spike quirk 6 value).
+- [ ] **Step 2–4:** FAIL → implement → PASS. Add a clippy `disallowed-methods`/grep check to the CI task later: `Color32::from_rgb` appears only in `theme.rs`.
+- [ ] **Step 5:** Commit `Add semantic theme tokens with a default dark theme`.
+
+---
+
+### Task 6: Win32 window layer
+
+**Files:** Create `crates/scribehook-app/src/win/mod.rs`, `win/widget.rs`, `win/placement.rs`; Test unit tests for `placement`
+
+**Interfaces — Produces:**
+```rust
+// win/mod.rs — the ONLY module that calls ShowWindow/SetWindowPos/SetWindowLongPtr
+pub struct Hwnd(pub isize);                        // Send + Copy wrapper; ShowWindow is safe to call cross-thread
+pub fn show_no_activate(h: Hwnd); pub fn hide(h: Hwnd); pub fn is_visible(h: Hwnd) -> bool;
+pub fn bring_to_front(h: Hwnd);                     // restore if minimised + SetForegroundWindow (AllowSetForegroundWindow / ALT-key trick when locked)
+pub fn find_own_window(title: &str) -> Option<Hwnd>; // EnumWindows by PID + title (only if Task 1 found no handle API)
+// win/widget.rs — spike sketches 1–2, plus the drag fix from the spike's manual check 3
+pub fn prepare_widget(h: Hwnd, alpha: u8);         // ex-styles, strip APPWINDOW, layered alpha, subclass, topmost
+// subclass: WM_MOUSEACTIVATE → MA_NOACTIVATE; WM_STYLECHANGING guard; manual drag:
+//   WM_LBUTTONDOWN on a point the UI marked draggable (shared AtomicBool "pointer over background", set by egui each frame)
+//   → SetCapture; WM_MOUSEMOVE → SetWindowPos(delta, SWP_NOACTIVATE|SWP_NOSIZE|SWP_NOZORDER); WM_LBUTTONUP/WM_CAPTURECHANGED → ReleaseCapture + report end of move
+// win/placement.rs — §6.7 positions (pure parts tested)
+pub struct MonitorInfo { pub id: String, pub work: Rect }       // id = device name from GetMonitorInfoW (MONITORINFOEXW.szDevice)
+pub fn monitors() -> Vec<MonitorInfo>; pub fn primary_work_area() -> Rect;
+pub fn restore(saved: Option<&WindowPlacement>, size: (u32, u32), monitors: &[MonitorInfo], default: Rect) -> Rect
+   // saved monitor present AND the rect intersects its work area by ≥ 50 % of the window → saved; else `default`
+pub fn widget_default(work: Rect, size: (u32, u32), margin: i32) -> Rect  // bottom-right of the work area
+pub struct Debouncer { /* 500 ms */ } impl Debouncer { pub fn touch(&mut self, now: Instant); pub fn due(&mut self, now: Instant) -> bool; } // fires once 500 ms after the last touch
+```
+- [ ] **Step 1:** Tests (pure): `restore_uses_saved_on_same_monitor`; `restore_falls_back_when_monitor_gone`; `restore_falls_back_when_mostly_off_screen` (49 % visible → default); `widget_default_bottom_right_inside_work_area`; `debouncer_fires_once_after_quiet_period`.
+- [ ] **Step 2–4:** FAIL → implement → PASS. A `#[ignore]` smoke `widget_styles_survive_show_hide` creates a plain Win32 test window, calls `prepare_widget`, toggles visibility and asserts the ex-styles (as in the spike self-test).
+- [ ] **Step 5:** Commit `Add Win32 window layer: focus-free widget, manual drag, placement`.
+
+---
+
+### Task 7: Controller state machine (pure, the heart of the app)
+
+**Files:** Create `crates/scribehook-app/src/controller/mod.rs`, `controller/state.rs`; Test `crates/scribehook-app/tests/controller.rs` (+ `src/lib.rs` exposing testable modules; the binary stays thin)
+
+**Interfaces — Consumes:** core `select_device`, `disk::{evaluate, block_threshold}`, `RecorderEvent`, `validate::has_errors`. **Produces:**
+```rust
+pub enum RecPhase { Idle, Preparing, Starting { stop_requested: bool }, Live { since: Instant, device_name: String }, Finishing, Saved { until: Instant } }
+pub enum Input {
+  Hotkey, WidgetStop, WidgetDiscard, Quit,
+  Recorder(RecorderEvent),
+  DeviceChanged, DevicesListed(Vec<DeviceInfo>),
+  FreeBytes(u64), SettingsApplied(Box<Settings>, Vec<Problem>),
+  Tick(Instant),
+}
+pub enum Effect {
+  ShowWidget, HideWidget, RepaintWidget,
+  Recorder(RecorderCommand),
+  CreateJob { device_name: String },            // executed by the controller runtime: JobStore::create, then Recorder(Start{…})
+  CompleteJob(RecorderEvent),                   // complete_recording → Some(job) → PipelineCommand::Enqueue
+  RemoveJob,                                    // Discard and failed Start: the job dir goes (recorder emits no event on Discard)
+  ShowMissingMic { connected: Vec<(DeviceInfo, MicGroup)> }, FocusMissingMic,
+  ShowDiskBlocked, OpenSettings { tab: MainTab },
+  Notify(Notice),                               // Notice = code enum, translated by the UI (i18n)
+  ListDevices, CheckFreeSpace,
+  Exit,
+}
+pub struct Controller { /* phase, settings, problems, pending quit, … */ }
+impl Controller { pub fn new(settings: Settings, problems: Vec<Problem>) -> Self; pub fn handle(&mut self, now: Instant, input: Input) -> Vec<Effect>; pub fn phase(&self) -> &RecPhase; }
+```
+Rules (spec §6.1, §6.7, §6.8a):
+- `Hotkey` in `Idle`: config errors (`has_errors`) → `OpenSettings{Status}` + `Notify(ConfigIncomplete)`, no recording. Otherwise `CheckFreeSpace` → `FreeBytes`: Block → `ShowDiskBlocked`; Warn → `Notify(DiskLow)` and go on → `ListDevices` → `DevicesListed`: `NoPreferred` → `ShowMissingMic`, `Use(d)` → `Preparing` and `Recorder(Prepare)` if the prepared device differs (else straight to `CreateJob`) → `ShowWidget` ("Starting…").
+- `Hotkey` while the missing-mic window is open → `FocusMissingMic` (never a second window).
+- `Hotkey` or `WidgetStop` in `Preparing`/`Starting` → remember `stop_requested`; after `Live` the controller stops immediately (a record of ≥ 1 packet is kept). In `Live` → `Recorder(Stop)`, `Finishing`.
+- `WidgetDiscard` in `Starting`/`Live` → `Recorder(Discard)` + `RemoveJob` + `HideWidget` (no `CompleteJob`: Discard emits no event).
+- Recorder endings → `CompleteJob(ev)`; `DeviceLost`/`LimitReached`/`DiskBlocked`/`Interrupted` also `Notify(…)`; then `Saved{until: now+1.5 s}` → `Tick` past `until` → `HideWidget`, `Idle`. `Error(e)` → `RemoveJob` + `Notify(RecordingFailed(e))` + `HideWidget`.
+- After `DeviceLost` or an `Interrupted` read failure → the next hotkey re-`Prepare`s (recorder contract).
+- `DeviceChanged` while `Idle` → `ListDevices` and re-`Prepare` the preferred device (§6.1 "on device change"); while recording → handled after the ending.
+- `Quit` in `Live`/`Starting` → `Recorder(Stop)`, then `Exit` after the ending's `CompleteJob`; a 5 s guard `Tick` exits anyway (the `Recording` job is then recovered by `resume`).
+- The controller never emits a focus-taking effect for the widget (no `bring_to_front` on the widget, by construction: `ShowWidget` maps to `show_no_activate` only).
+- [ ] **Step 1: Failing tests:** `hotkey_idle_with_preferred_mic_starts_recording` (effect sequence up to `Recorder(Start)` via `CreateJob`); `hotkey_live_stops`; `double_hotkey_during_start_creates_one_job`; `discard_removes_job_and_enqueues_nothing`; `no_preferred_shows_missing_mic_and_second_hotkey_focuses_it`; `disk_block_refuses_and_warn_records_with_notice`; `config_errors_open_settings_instead_of_recording`; `device_lost_keeps_audio_and_notifies`; `error_event_removes_job`; `saved_state_hides_after_1500ms`; `quit_while_live_stops_and_keeps_audio`; `quit_guard_exits_after_timeout`; `device_change_while_idle_reprepares`; `reprepare_after_device_lost`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `Add the app controller state machine`.
+
+---
+
+### Task 8: Controller runtime + pipeline host (threads and channels)
+
+**Files:** Create `crates/scribehook-app/src/runtime/mod.rs`, `runtime/pipeline_host.rs`, `runtime/snapshot.rs`; Test `crates/scribehook-app/tests/pipeline_host.rs` (wiremock as in core `tests/pipeline.rs`)
+
+**Interfaces — Produces:**
+```rust
+// snapshot.rs — the ONE structure the UI reads (Arc<RwLock<UiSnapshot>>); no transcript text in it
+pub struct JobRow { pub id: JobId, pub state: JobState, pub created_at: DateTime<Utc>, pub duration_ms: u64, pub failure: Option<FailureClass>, pub last_error: Option<StageError>, pub next_attempt_at: Option<DateTime<Utc>>, pub destination_id: DestinationId }
+pub struct UiSnapshot { pub lang: Lang, pub phase: RecPhaseView, pub queue: QueueSummary, pub jobs: Vec<JobRow>, pub disk: DiskStatus, pub problems: Vec<Problem>,
+                        pub devices: Vec<(DeviceInfo, MicGroup)>, pub missing_mic: Option<Vec<(DeviceInfo, MicGroup)>>, pub overdue_failed: usize, pub hotkey_error: Option<HotkeyIssue>, … }
+// pipeline_host.rs — a tokio current-thread runtime on its own OS thread; owns the Worker
+pub enum PipelineCommand { Enqueue(Job), RetryFailed(Option<JobId>), DeleteFailed(Option<JobId>), Reconfigure { settings: Box<Settings>, api_key: String }, Relocate(PathBuf), ArchiveCleanup, Shutdown }
+pub struct PipelineHost; impl PipelineHost { pub fn spawn(deps: WorkerDeps, on_change: impl Fn(PipelineStatus) + Send + 'static) -> (Self, Sender<PipelineCommand>); }
+// loop: resume() once → requeue_config_failures() → run_once until None → sleep until min(next_due_at, next archive cleanup (24 h), next disk check (5 min if queue non-empty)) or a command
+// Reconfigure = worker.reconfigure(...) + requeue_config_failures() (§6.2 "saving settings resumes Failed/Config")
+// archive cleanup at startup, after each Delivered with archive on, and daily (§6.8a)
+// runtime/mod.rs — the controller thread: Controller + RecorderHandle + JobStore + DeviceWatcher; executes Effects; writes the snapshot; requests repaints
+```
+- [ ] **Step 1: Failing tests:** `host_delivers_enqueued_job_and_reports_summary`; `host_reconfigure_requeues_config_failures` (401 first → Failed/Config; Reconfigure with a fixed key → Delivered); `host_delete_failed_updates_summary`; `host_relocate_refused_while_pending`; `host_shutdown_leaves_jobs_on_disk` (a pending job stays `Recorded` on disk, a new host resumes it); `host_wakes_for_retry_without_commands` (fake clock or short real backoff via an injectable schedule).
+- [ ] **Step 2–4:** FAIL → implement → PASS. The controller runtime is wired, but it is only tested end to end in Task 9 (thin glue: every decision is in the Task 7 state machine).
+- [ ] **Step 5:** Commit `Add controller runtime and pipeline host`.
+
+---
+
+### Task 9: First usable app — hotkey, widget, end to end
+
+**Files:** Create `crates/scribehook-app/src/app.rs` (eframe `App`), `ui/widget.rs`, `hotkey.rs`; Modify `main.rs`; Test unit tests in `hotkey.rs`
+
+**Interfaces — Produces:**
+```rust
+// hotkey.rs
+pub fn parse(s: &str) -> Result<global_hotkey::hotkey::HotKey, HotkeyIssue>   // "Ctrl+Alt+R"; modifiers required except F13–F24
+pub fn format(h: &HotKey) -> String                                         // canonical, roundtrips with parse
+pub enum HotkeyIssue { Unparsable, InUse }                                  // shown with the problems list (translated in i18n)
+pub struct HotkeyBinding; impl HotkeyBinding { pub fn rebind(&mut self, s: &str) -> Result<(), HotkeyIssue>; } // unregister old, register new; on failure keep old
+```
+Startup order (`main.rs`): single-instance check (Task 17 adds it, a no-op stub here) → `init_logging(default_log_dir())` → panic hook (Task 16) → `load_or_recover(settings_path())` (a recovered backup → `Notice::SettingsRecovered`) → `validate` → spawn pipeline host, recorder (`WasapiSource`), device watcher, controller → eframe with root hidden (Task 1 result: `with_visible(false)` or off-screen + hide on frame 1) → open settings if problems have errors (§6.6) or `!start_minimized`.
+Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting…" (busy), `● REC mm:ss` + mic name (recording; the time counts from `Live`), "Saved – processing" (success); buttons "Stop & send" / "Discard"; colors only from `Theme`; texts only from `i18n`; repaint every 250 ms while `Live` (timer), otherwise on change.
+- [ ] **Step 1:** Tests: `parse_format_roundtrip` (`Ctrl+Alt+R`, `Ctrl+Shift+F9`, `F13`); `parse_rejects_bare_letter_and_garbage`; `parse_is_case_and_space_insensitive` (`ctrl + alt + r`).
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Manual: with settings made by `scribehook-dev` **against the app root** (not recommended in general; for this check set the key, destination and preferred mic in the app's own root with `--data-root %LOCALAPPDATA%\ScribeHook --secret-service ScribeHook`), press the hotkey in Notepad → widget, speak, hotkey → delivered to the local webhook (python one-shot server from `docs/manual-checks.md`). Notepad keeps focus.
+- [ ] **Step 6:** Commit `Wire hotkey, widget and controller into a working app` (hotkey module as its own commit first: `Add hotkey parsing and rebinding`).
+
+---
+
+### Task 10: Tray icon and menu
+
+**Files:** Create `crates/scribehook-app/src/tray.rs`, `ui/main_pump.rs` (main-thread `SetTimer` callback); Test unit tests
+
+**Interfaces — Produces:**
+```rust
+pub enum TrayState { Normal, Recording, Processing, Warning, Error }  // icons drawn in code (RGBA 32×32, theme tokens), no image files
+pub fn tray_state(phase: &RecPhaseView, q: &QueueSummary, disk: DiskStatus, overdue_failed: usize) -> TrayState
+   // Recording > Error (failed > 0 or disk Block) > Warning (disk Warn or overdue) > Processing (pending > 0) > Normal
+pub enum MenuId { RecordStop, RetryAll, OpenQueueFolder, Settings, OpenLog, ResetWidget, Quit }
+pub fn menu_model(lang: Lang, phase: &RecPhaseView, q: &QueueSummary) -> Vec<MenuItemModel> // labels + enabled; "Queue (N pending, M errors)" submenu
+pub fn tooltip(lang: Lang, q: &QueueSummary) -> String              // "ScribeHook 1.0.0 – …", version from CARGO_PKG_VERSION, ≤ 127 chars
+```
+The main pump (a 100 ms Win32 thread timer on the UI thread) compares the snapshot with what the tray shows and applies icon, tooltip and menu labels (rebuilding the menu only when the language or the structure changed). Menu and icon events go to the controller channel. Double-click on the tray icon → open the main window (§6.6).
+- [ ] **Step 1:** Tests: `tray_state_priority_table` (each priority pair); `menu_labels_follow_language`; `language_switch_relabels_tray_menu` (model for En vs Pl differs on every item); `tooltip_contains_version_and_counts_and_fits_127`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `Add tray icon states and translated menu`.
+
+---
+
+### Task 11: Main window shell — tabs, problem list, apply flow
+
+**Files:** Create `crates/scribehook-app/src/ui/main_window.rs`, `ui/draft.rs`; Test unit tests in `draft.rs`
+
+**Interfaces — Produces:**
+```rust
+pub struct Draft { pub settings: Settings, pub secrets: SecretEdits, base: Settings }        // edits stay in the draft until Save
+pub struct SecretEdits { pub api_key: SecretField, pub urls: BTreeMap<DestinationId, SecretField>, pub auth: BTreeMap<DestinationId, SecretField> }
+pub enum SecretField { Unchanged, Set(Zeroizing<String>), Clear }                          // values never shown back: masked "••••• (set)" / "(not set)"
+impl Draft { pub fn is_dirty(&self) -> bool; pub fn revert(&mut self); }
+pub fn apply(draft: &Draft, store: &dyn SecretStore, path: &Path) -> Result<Applied, ApplyError>
+   // secrets first (set/delete), then settings::save; Applied tells the runtime what changed: hotkey, language, mic order, transcription config, dirs, autostart
+```
+Layout: a left tab list (`MainTab`), a top banner with **all problems at once** (§6.6), errors first, each with a "Go to" link to its tab, a Save / Revert bar. Problems are re-validated live against the draft (validation runs on a worker thread, debounced 300 ms, because it touches Credential Manager and the filesystem). Save → `apply` → the runtime gets `SettingsApplied` → pipeline `Reconfigure`, hotkey rebind, language swap, recorder re-`Prepare` if the preferred mic changed. No restart (§6.6). ✕ → hide (close-to-tray) or quit (Task 17). The last tab and the placement are persisted (Task 18).
+- [ ] **Step 1:** Tests: `draft_dirty_and_revert`; `apply_writes_secrets_then_settings` (MemoryStore + tempdir; a cleared field deletes the secret); `apply_failure_on_secret_leaves_settings_file_unchanged`; `applied_reports_changed_parts`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `Add main window with problem banner and save flow`.
+
+---
+
+### Task 12: Microphones tab
+
+**Files:** Create `crates/scribehook-app/src/ui/tab_mics.rs`, `ui/mic_list.rs`; Test unit tests in `mic_list.rs`
+
+**Interfaces — Produces:**
+```rust
+pub struct MicRow { pub id: String, pub name: String, pub group: MicGroup, pub connected: bool, pub level_dbfs: Option<f32> }
+pub fn rows(mics: &[MicEntry], connected: &[DeviceInfo]) -> Vec<MicRow>   // merge_known first; Preferred (in order) → Neutral → Blocked; disconnected shown greyed with last_name
+pub fn move_up(mics: &mut Vec<MicEntry>, id: &str); pub fn move_down(mics: &mut Vec<MicEntry>, id: &str); // only among Preferred
+pub fn set_group(mics: &mut Vec<MicEntry>, id: &str, g: MicGroup)           // → Preferred appends at the end of the preferred list
+```
+A `LevelMonitor` (Task 3) runs only while this tab is visible and the window is shown (start on enter, drop on leave/hide). The tab shows a level bar per connected device. An empty name falls back to a translated "Unnamed device" label (Task 13 contract).
+- [ ] **Step 1:** Tests: `rows_order_and_disconnected`; `move_up_down_only_within_preferred`; `set_group_preferred_appends_last`; `unblocking_makes_neutral`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `Add microphones tab with groups, order and live levels`.
+
+---
+
+### Task 13: Destinations tab
+
+**Files:** Create `crates/scribehook-app/src/ui/tab_destinations.rs`; Test unit tests
+
+- List of destinations (name, kind, ✔ active), "Add" → kind picker (`DestinationKind::ALL`, preset applied with `Destination::from_preset`) + name; the id is generated as a free slug (`<kind>-<n>`, validated by `DestinationId::new`). Then "Set active", "Delete" (with confirmation; refused for the active one), URL field and auth secret field (`SecretField`), auth mode selector (`None` / `Hmac` / `HeaderToken{header}`), `http://` and unexpected-host warnings live from `validate` problems.
+- **Test** button: `build_sink` + `payload::test_payload(source, now)` on a worker thread → shows "OK (HTTP 2xx)" or the translated `StageError`. Uses the **saved** secrets, so the button asks to save first when the draft is dirty.
+- Pure helper: `pub fn next_free_id(kind: DestinationKind, existing: &[Destination]) -> DestinationId`.
+- [ ] **Step 1:** Tests: `next_free_id_skips_taken` (`make-1` taken → `make-2`); `delete_active_refused`; `add_from_preset_uses_preset_auth`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `Add destinations tab with presets and a test button`.
+
+---
+
+### Task 14: Transcription tab + "Test ElevenLabs"
+
+**Files:** Create `crates/scribehook-app/src/ui/tab_transcription.rs`, `runtime/test_transcription.rs`; Test `crates/scribehook-app/tests/test_transcription.rs` (wiremock + FakeSource)
+
+- Fields: API key (`SecretField`), transcription language (empty = autodetect), model id, tag audio events, quality (16/24/48 kHz) with the trade-off text of §6.1 (from i18n), max recording length.
+- **Test ElevenLabs** (§6.6, §6.2a): records ~5 s with the preferred microphone into a **temp file outside the work dir** (`tempfile` in `%TEMP%`), transcribes with `ElevenLabs::new(ElevenLabsConfig::from_settings(&saved, key))`, shows the text in the tab, then deletes the file. It never creates a job, never archives, never sends to a webhook. Cancel or error → the file is deleted as well. It is refused while a real recording runs (and the hotkey is refused while a test runs: the controller sees `Input::TestBusy(bool)`).
+```rust
+pub async fn run_test(recorder: &RecorderHandle, transcriber: &dyn Transcriber, quality: Quality, secs: u64, cancel: CancellationToken) -> Result<Transcript, TestError>
+```
+- [ ] **Step 1:** Tests: `test_recording_is_deleted_and_never_enqueued` (FakeSource + wiremock: after the call the temp file is gone, the work dir is empty, the webhook mock got 0 requests); `test_recording_deleted_on_transcription_error` (401); `test_recording_deleted_on_cancel`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `Add transcription tab and a throwaway ElevenLabs test`.
+
+---
+
+### Task 15: Storage, General and Status tabs
+
+**Files:** Create `crates/scribehook-app/src/ui/tab_storage.rs`, `ui/tab_general.rs`, `ui/tab_status.rs`; Test unit tests for pure helpers
+
+- **Storage** (§6.8a): work folder and archive folder (rfd folder picker, `FsProbe` warnings shown live), archive on/off, max days / max entries (0 = no limit, warning when both are 0), warning threshold, block mode (fixed / from limit) with the **computed block value shown live** (`block_threshold`), "Open folder" buttons. Changing the work folder: saved immediately into settings only after the pipeline host reports `Relocate` OK. While not idle → "will move when the queue is idle" and a retry on idle.
+- **General** (§6.6): UI language (English / Polski / System), hotkey field ("press the combination" capture: the next key chord with a modifier is captured via egui input events, Esc cancels; text edit as fallback), start with Windows, start minimized, close = minimize to tray, notify on success, failed reminder days, `source`, About (version).
+- **Status** (§6.2a): queue rows (state, time, duration, translated error, next retry), per-row **Retry** / **Delete** (Failed only; confirmation each), **Retry all**, **Delete all failed (N)** with the count in the confirmation; archive list (paged, newest first) with **Delete** and **Clear archive (N)**, archive size; "Open log", "Open working folder".
+```rust
+pub fn confirm_text(lang: Lang, action: ConfirmAction) -> String   // ConfirmAction::{DeleteFailed{n}, ClearArchive{n}, DeleteOne, QuitWithWork{pending, recording}}
+```
+- [ ] **Step 1:** Tests: `confirm_texts_include_counts` (both languages); `block_value_shown_matches_core` (the label helper uses `block_threshold`, not its own math).
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commits: one per tab (`Add storage tab …`, `Add general tab …`, `Add status tab …`).
+
+---
+
+### Task 16: Dialog windows, notifications, panic hook
+
+**Files:** Create `crates/scribehook-app/src/ui/missing_mic.rs`, `ui/disk_blocked.rs`, `notify.rs`, `panic.rs`; Test unit tests in `notify.rs`
+
+- **Missing microphone** (§6.1): its own deferred viewport, shown with `show_no_activate` when opened by the hotkey (the user is typing elsewhere). Text, connected devices with their group, buttons **"Microphone settings"** (`OpenSettings{Microphones}` + bring the main window to the front) and **"Close"**. One instance; the hotkey focuses it (Task 7). The position is remembered (`WIN_MISSING_MIC`).
+- **Disk blocked** (§6.8a): the same pattern; text with the free space and the block value, **"Open working folder"**, **"Close"**.
+- **Notifications** (§6.7): Windows toast through WinRT (`windows` crate: `ToastNotificationManager::CreateToastNotifierWithId`), with an AppUserModelID registered per user under `HKCU\Software\Classes\AppUserModelId\ScribeHook` (DisplayName + icon path). If toasts fail (old build, policy), use a tray balloon (`Shell_NotifyIconW` `NIF_INFO`) and log once. Success notices only when `notify_on_success`. The low-space notice includes the archive size and an "Open archive" action (§6.8a). The failed reminder appears once per day while `overdue_failed > 0` (§6.2).
+```rust
+pub enum Notice { Delivered, Failed(FailureClass), Retrying, DeviceLost, LimitReached, DiskBlockedStopped, DiskLow { archive_bytes: u64 }, FailedOverdue { n: usize }, RecordingFailed(AudioError), ConfigIncomplete, SettingsRecovered, Panic }
+pub fn render(lang: Lang, n: &Notice) -> (String, String) // title, body — no transcript text, ever
+pub fn should_show(n: &Notice, notify_on_success: bool) -> bool
+```
+- **Panic hook** (§6.8): log the panic (message + location, no payload values that might hold transcript text: the payload goes through the logging privacy filter), show `Notice::Panic`, then default behaviour. Jobs on disk survive by design.
+- [ ] **Step 1:** Tests: `success_notice_respects_flag`; `notices_never_contain_transcript` (render every `Notice` with a job whose transcript is a sentinel string → not present); `render_covers_every_notice_in_both_languages`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commits: `Add missing-microphone and disk-blocked windows`, `Add toast notifications with tray balloon fallback`, `Add panic hook that logs and notifies`.
+
+---
+
+### Task 17: Single instance, autostart, close and quit semantics
+
+**Files:** Create `crates/scribehook-app/src/instance.rs`, `autostart.rs`; Modify `app.rs`; Test unit tests
+
+```rust
+// instance.rs — §6.7
+pub enum Instance { First(InstanceGuard), Second }      // named mutex "Local\ScribeHook-<user SID hash>" (per user session)
+pub fn acquire() -> Instance
+pub fn signal_first()                                    // Second → named auto-reset event "…-activate" → the first opens its main window; then Second exits 0
+// autostart.rs — §6.6, HKCU\Software\Microsoft\Windows\CurrentVersion\Run, value "ScribeHook"
+pub trait RunKey { fn get(&self) -> io::Result<Option<String>>; fn set(&self, v: &str) -> io::Result<()>; fn delete(&self) -> io::Result<()>; }
+pub fn sync(enabled: bool, exe: &Path, key: &dyn RunKey) -> io::Result<()> // enabled: write `"<exe>"` if missing or different (fixes a moved exe at startup); disabled: delete if present
+```
+Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray`, otherwise quit. Quitting with a recording in progress or pending jobs asks for confirmation (in-window dialog, `ConfirmAction::QuitWithWork`). Quit path (spike): stop the recording through the controller (Task 7 rule) → pipeline `Shutdown` → unregister the hotkey → drop the `TrayIcon` → flush logs → `std::process::exit(0)`.
+- [ ] **Step 1:** Tests (fake `RunKey`): `sync_writes_quoted_path_when_enabled`; `sync_fixes_moved_exe`; `sync_removes_when_disabled`; `sync_noop_when_already_correct`; `second_instance_signals_first` (`#[ignore]`-free: two `acquire` calls in one test process with a unique test name → the second sees `Second`).
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commits: `Add single-instance guard with activation of the first instance`, `Add start-with-Windows registry sync`, `Add close-to-tray and safe quit`.
+
+---
+
+### Task 18: Window position persistence
+
+**Files:** Modify `ui/widget.rs`, `ui/main_window.rs`, `ui/missing_mic.rs`, `runtime/mod.rs`; Test unit tests (reuse Task 6 helpers)
+
+- Widget, main window (position + size + last tab) and missing-mic window: on show → `placement::restore` (physical pixels + monitor id, §6.7). On move/resize end (the manual drag reports its end; for the other windows, `WM_EXITSIZEMOVE` or a change in the egui viewport outer rect) → `Debouncer` → write into `Settings::windows` and save (through the same save path as the settings window, so a dirty draft is never overwritten: placement saves touch only `windows` and `main_tab` of the **saved** settings, and the draft rebases).
+- Also save on exit. Tray "Reset widget position" → remove `WIN_WIDGET` and move the widget to `widget_default`.
+- [ ] **Step 1:** Tests: `placement_save_does_not_clobber_draft` (draft has an unsaved hotkey change; a placement save keeps both); `reset_widget_removes_saved_position`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `Remember window positions across runs`.
+
+---
+
+### Task 19: Background checks and housekeeping
+
+**Files:** Modify `runtime/mod.rs`, `runtime/pipeline_host.rs`; Test `tests/controller.rs`, `tests/pipeline_host.rs`
+
+- Disk checks (§6.8a): at startup, before each recording (Task 7), every 30 s while recording (the recorder already guards every 5 s; the 30 s check updates the tray/warn state), every 5 min while the queue is not empty, for each volume that holds the work folder or the archive.
+- Failed reminder (§6.2): `retention::overdue_failed(jobs, now, failed_reminder_days)` → tray Warning + one notice per day.
+- Remove the `--probe` code from Task 1.
+- [ ] **Step 1:** Tests: `disk_checks_follow_schedule` (fake clock: the effects at 0, 30 s while live; 5 min with a pending queue; none while idle with an empty queue); `failed_reminder_once_per_day`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `Add periodic disk checks and the failed-job reminder`.
+
+---
+
+### Task 20: README and app manual checks
+
+**Files:** Modify `README.md`, `docs/manual-checks.md` (new section "Desktop app")
+
+- README: install (unzip → run), first run, the SmartScreen warning for an unsigned exe (§8a), the hotkey, the tray, where data lives, how to verify the HMAC signature in n8n (§6.4), uninstall (turn off autostart, delete `%LOCALAPPDATA%\ScribeHook` and the Credential Manager entries `ScribeHook:*`).
+- Manual checks, desktop app (each with the expected result):
+  - **D1** Hotkey while typing in Notepad → widget, no lost keys. **D2** Click Stop & send / Discard while typing → Notepad keeps focus. **D3** Drag the widget while typing → it moves, Notepad keeps focus. **D4** Widget not in the taskbar or Alt+Tab.
+  - **D5** Privacy indicator: the microphone icon (including the tray overflow) is lit only during `● REC` and while the Microphones tab is open, off otherwise (spike check 7).
+  - **D6** 125 % / 150 % scaling and a second monitor: sizes, positions and restore after unplugging the monitor (spike check 8).
+  - **D7** No preferred mic → the window lists devices; hotkey again → same window in front; "Microphone settings" opens the Microphones tab.
+  - **D8** Low disk (set the warning/block thresholds above the current free space) → warning notice / refusal window; during recording → auto-stop and queue.
+  - **D9** Language switch PL ↔ EN ↔ System, without restart: tray, widget, windows, notifications.
+  - **D10** Start with Windows → sign out/in → app in the tray only; move the exe → start it once → the Run entry is fixed.
+  - **D11** Second launch → the first instance's window comes up, no second tray icon.
+  - **D12** Quit during recording → after restart the note is delivered.
+  - **D13** Test ElevenLabs → text shown; no job, no archive entry, no webhook call, no file left in `%TEMP%`.
+  - **D14** Test webhook per destination kind; switch destination with a job queued → it goes to the old one.
+  - **D15** Computer restart with a job in the queue (no network before) → delivered after start and network.
+- [ ] **Step 1:** Write both. **Step 2:** The user runs D1–D15. Record the results in the checklist (✅/❌ + notes); fix the failures in follow-up commits before Task 21's release step.
+- [ ] **Step 3:** Commit `Document the desktop app and its manual checks`.
+
+---
+
+### Task 21: CI, release workflow, CHANGELOG, version 1.0.0 (spec §8a)
+
+**Files:** Create `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `CHANGELOG.md`, `LICENSE` (license is the user's choice: **ask before this task**), `.cargo/config.toml` (`[target.x86_64-pc-windows-msvc] rustflags = ["-C", "target-feature=+crt-static"]`); Modify root `Cargo.toml` (version)
+
+- `ci.yml` (push + pull_request, `windows-latest`): toolchain from `rust-toolchain.toml`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (hardware/Credential-Manager tests stay `#[ignore]`d); the "colors only in theme.rs" grep check from Task 5. Cache `~/.cargo` and `target` (`Swatinem/rust-cache`), and pin actions by version.
+- `release.yml` (tag `v*`): fail unless the tag equals `v` + the workspace version (read with `cargo metadata`); `cargo build --release -p scribehook-app --target x86_64-pc-windows-msvc`; package `ScribeHook-X.Y.Z-windows-x64.zip` (`scribehook.exe`, `README.md`, `LICENSE`, the CHANGELOG section of that version) + `.sha256`; create the GitHub Release with the CHANGELOG section as notes (`gh release create`). No secrets or personal settings in the package (§8a).
+- `CHANGELOG.md` (Keep a Changelog): `## [1.0.0]` summarising Plans 1–2.
+- [ ] **Step 1:** Add the workflows and `.cargo/config.toml`; push the branch; CI green.
+- [ ] **Step 2:** Check the static CRT: `dumpbin /dependents scribehook.exe` shows no `VCRUNTIME*.dll`.
+- [ ] **Step 3:** **Only after the user's D1–D15 pass:** bump `[workspace.package] version` to `1.0.0`, fill CHANGELOG, merge to `main`, and tag `v1.0.0` — tagging and publishing the release are outward-facing: **ask the user first**.
+- [ ] **Step 4:** Commits: `Add CI workflow`, `Add release workflow with version check and checksums`, `Add CHANGELOG`, `Release 1.0.0`.
+
+---
+
+## Out of scope (later plans)
+
+Color themes beyond the default (§10.1, groundwork only), profiles with several hotkeys, more transcription providers, post-transcription actions, MSI, auto-update, code signing (§2 non-goals).
