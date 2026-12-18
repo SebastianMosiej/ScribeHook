@@ -180,7 +180,7 @@ pub fn restore(saved: Option<&WindowPlacement>, size: (u32, u32), monitors: &[Mo
 pub fn widget_default(work: Rect, size: (u32, u32), margin: i32) -> Rect  // bottom-right of the work area
 pub struct Rect { x, y, w, h: i32 } // area/intersection_area in i64 (corrupt settings cannot overflow); to_placement(monitor)
 pub fn primary_monitor() -> Option<MonitorInfo>;
-pub fn window_rect(h: Hwnd) -> Option<Rect>;           // GetWindowPlacement.rcNormalPosition: never the minimised -32000 position
+pub fn window_rect(h: Hwnd) -> Option<Rect>;           // GetWindowRect in screen pixels; None while minimised or maximised (as built in Task 18)
 pub fn monitor_id_of(h: Hwnd) -> Option<String>;       // MonitorFromWindow(NEAREST)
 pub fn current_placement(h: Hwnd) -> Option<WindowPlacement>; pub fn set_rect(h: Hwnd, r: Rect, resize: bool); // SWP_NOACTIVATE|NOZORDER
 // win/widget.rs extras: set_alpha (re-applied after a theme change), show (no-activate + topmost), hide (also clears the drag flag),
@@ -520,7 +520,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 ### Task 18: Window position persistence — 🔄 in progress on `feat/desktop`
 
-**Files:** Modify `ui/widget.rs`, `ui/main_window.rs`, `ui/missing_mic.rs`, `runtime/control.rs`; Test unit tests (reuse Task 6 helpers)
+**Files:** Modify `ui/widget.rs`, `ui/main_window.rs`, `ui/missing_mic.rs`, `runtime/control.rs`; Test unit tests (reuse Task 6 helpers). *As built:* only `app.rs`, `ui/draft.rs` and `win/placement.rs` changed; the planned files needed nothing.
 
 **From Task 9:** `App::find_widget` is the restore point (`placement::restore` instead of `widget_default`, before the first show); poll `take_move_ended` from `App::logic`. **From Task 10:** the tray's Reset widget position (`on_tray_action`, `place_widget_default`) must also remove `WIN_WIDGET` from the saved settings. `window_rect` reads `rcNormalPosition`, which is in workspace coordinates for windows without `WS_EX_TOOLWINDOW` (the main window): convert before `SetWindowPos`. **From Task 11:** persist the last tab and placements with `Draft::rebase(|s| ..)` plus one `App::persist_saved(|s| ..)` that writes the saved copy (honouring `save_allowed`); `is_dirty` already ignores `main_tab` and `windows`.
 
@@ -535,6 +535,35 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 - [ ] **Step 1:** Tests: `placement_save_does_not_clobber_draft` (draft has an unsaved hotkey change; a placement save keeps both); `reset_widget_removes_saved_position`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `Remember window positions across runs`.
+
+**As built (Task 18):**
+- `win::placement`:
+  - `window_rect` now reads `GetWindowRect` (screen pixels) and returns `None` while the window is minimised or maximised. This replaces the Task 10 note about converting workspace coordinates, which no longer applies. A maximised window is not remembered as maximised: it comes back at its last normal place and size (§6.7 does not ask for more).
+  - `size_of(Rect)`.
+  - `restore_window(h, saved, resize, fallback)`: read, restore against the monitors, `set_rect` when the place differs. With `resize`, a saved side below 120 px keeps the window's own size. Returns `false` while the rect cannot be read.
+  - `Tracker`, the move/resize state:
+    - `observe(key, placement, now)`: a key's first sight is not a change.
+    - `mark_changed` (the tab).
+    - `forget`.
+    - `take(now, flush)`: after `SAVE_DELAY` of quiet, or at once with `flush`; it resets the timer.
+    - `retry()`: after a failed write, try again at the next change or flush, not on a timer.
+- `ui::draft::persist_saved(draft, path, edit)` writes `edit` over a clone of `draft.base`, then applies it to both copies. `Draft::rebase` stays for in-memory merges (newly seen microphones), which the next save of either kind writes.
+- `App`:
+  - `persist_saved` honours `save_allowed`, logs the error kind only, and returns `false` on a failed write.
+  - `place_widget` (from `find_widget` and the tray's Reset widget position, which also removes `WIN_WIDGET`) tracks the widget from where it was put. The widget is only read when a drag ends, so without this its first drag would not count as a move.
+  - `place_root` restores the main window's place and size once its rect can be read. It is called from `settle_root` and `observe_windows`. If the saved place no longer fits any monitor, the window stays where eframe opened it, on the primary monitor.
+  - `Dialog::place` restores only the place for the missing-microphone window (dialogs have a fixed size); the disk-blocked window passes `None`.
+  - `observe_windows` runs every `logic` tick, then `save_placements(false)`. It reads:
+    - the widget when `take_move_ended()` is set (the flag is taken even without a widget);
+    - the main window once placed;
+    - the missing-microphone window while open;
+    - a change of tab.
+  - `flush_placements` saves at once. It runs in `on_close` before `win::hide`, in `drop_missing_mic` (every close path, which then forgets the window so its next opening starts from what was saved), and in `quit` after `control.join()`.
+- The last tab has two writers that agree: a normal Save copies it into the draft, and `finish_save` then updates `last_tab` so no placement save repeats it.
+- Placement saves write the settings file on a first run before any Save, e.g. after a tab change or a move. They do this from `draft.base`, so defaults plus merged microphones.
+- Tests: the plan's two tests exercise `persist_saved` directly. Five `Tracker` tests cover the first sight, the quiet period, flush, forget and retry.
+- Not covered by tests, checked live: the main window's place and size came back after a restart.
+- Left for the manual checks (Task 20): the widget's first drag, and mixed-DPI moves. After a move across monitors with different scaling, Windows rescales the window, and the new size is what gets saved next.
 
 ---
 
@@ -562,6 +591,8 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 **Files:** Create `crates/scribehook-app/src/theme/palettes.rs`, `win/system_theme.rs` (turn `theme.rs` into `theme/mod.rs`); Modify core `settings.rs` (+ migration test), `ui/tab_general.rs`, `app.rs`, `tray.rs`, `i18n/{mod,en,pl}.rs`; Test unit tests in `theme`, core settings tests
 
 **From Task 11:** add `theme: bool` to `Applied`/`changes` and act on it in `save_settings` (`Theme::apply`, widget alpha).
+
+**From Task 18:** windows are placed once: the widget in `find_widget`/Reset, the main window in `place_root`. A theme change must not move or resize them. If a theme could change the widget's size, its saved rect would be stale, so keep the widget size theme-independent. The new `theme` field may already be in a settings file written by a placement save (as its default). The "missing field means default" and migration tests must hold for such a file.
 
 **From Task 16:** the two dialogs take their colors from the global style (`disk_blocked::draw` has no `theme` argument; `missing_mic::draw` uses `theme.muted_text`); check both in every palette.
 
@@ -596,6 +627,17 @@ pub fn system_prefers_dark() -> bool   // HKCU\Software\Microsoft\Windows\Curren
 **From Task 16:** the README's removal section names what stays after deleting the folder: the toast registration `HKCU\Software\Classes\AppUserModelId\ScribeHook` (`reg delete` it), besides `%LOCALAPPDATA%\ScribeHook` and the Credential Manager entries. Manual checks: the missing-microphone and disk-blocked windows open from the tray (main window hidden) without taking focus, in the UI language; a toast for a delivery (with the option on), a failure, a low-space warning with "Open archive"; a forced panic (debug build) logs location only and shows one notice.
 
 **From Task 17:** the README's removal section also gives `reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ScribeHook` (for a folder deleted before the option was turned off). Manual checks: ✕ hides to the tray (recording and widget keep working; a tray double-click or a second start brings the window back); with the option off ✕ quits; the quit question appears with a recording, with waiting recordings and with unsaved changes, and not otherwise; `reg query` shows the quoted exe path while start-with-Windows is on, and none when off; a second start while the window is hidden or while recording opens the first one's window and writes no second log; start minimized with a settings problem still opens the window.
+
+**From Task 18:** the settings file can appear on a first run before any Save (a tab change or a window move writes it). First-run checks must not assume it is absent. Manual checks:
+- the widget, the main window (place, size, last tab) and the missing-microphone window come back after a restart;
+- the widget's **first** drag of a run is remembered;
+- a window left on a second monitor that is then unplugged comes back on the primary monitor (D6);
+- a window dragged between monitors at 100 % and 150 % keeps a sensible size;
+- a window maximised at quit comes back at its normal size;
+- Reset widget position moves it to the corner, and it stays there after a restart;
+- a read-only or unreadable settings file means no position is written (the log says so for a failed write).
+
+A move within half a second of a killed process is lost by design (the save waits for the move to end).
 
 - README: install (unzip → run), first run, the SmartScreen warning for an unsigned exe (§8a), the hotkey, the tray, where data lives, how to verify the HMAC signature in n8n (§6.4), uninstall (turn off autostart, delete `%LOCALAPPDATA%\ScribeHook` and the Credential Manager entries `ScribeHook:*`).
 - Manual checks, desktop app (each with the expected result):
