@@ -518,7 +518,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 ---
 
-### Task 18: Window position persistence
+### Task 18: Window position persistence — 🔄 in progress on `feat/desktop`
 
 **Files:** Modify `ui/widget.rs`, `ui/main_window.rs`, `ui/missing_mic.rs`, `runtime/control.rs`; Test unit tests (reuse Task 6 helpers)
 
