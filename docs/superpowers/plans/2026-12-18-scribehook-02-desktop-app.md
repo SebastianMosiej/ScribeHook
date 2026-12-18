@@ -156,17 +156,17 @@ pub fn contrast_ratio(a: Color32, b: Color32) -> f32 // WCAG relative luminance
 
 ---
 
-### Task 6: Win32 window layer — 🔄 in progress on `feat/desktop`
+### Task 6: Win32 window layer — ✅ done: `9be6cc6`, `1f2aa33` on `feat/desktop`
 
-**Files:** Create `crates/scribehook-app/src/win/mod.rs`, `win/widget.rs`, `win/placement.rs`; Test unit tests for `placement`
+**Files:** Create `crates/scribehook-app/src/win/mod.rs`, `win/widget.rs`, `win/placement.rs`, `src/debounce.rs` (platform-free, so the pure controller can use it); Modify `probe.rs` (reuses `win::find_own_window`), `Cargo.toml` (`tracing`; `windows` feature `Win32_UI_Input_KeyboardAndMouse`); Test unit tests for `placement`, `debounce` and the widget grab math. Each new module carries `#[allow(dead_code)]` in `main.rs` until its first consumer.
 
 **Interfaces — Produces:**
 ```rust
 // win/mod.rs — the ONLY module that calls ShowWindow/SetWindowPos/SetWindowLongPtr
 pub struct Hwnd(pub isize);                        // Send + Copy wrapper; ShowWindow is safe to call cross-thread
 pub fn show_no_activate(h: Hwnd); pub fn hide(h: Hwnd); pub fn is_visible(h: Hwnd) -> bool;
-pub fn bring_to_front(h: Hwnd);                     // restore if minimised + SetForegroundWindow (AllowSetForegroundWindow / ALT-key trick when locked)
-pub fn find_own_window(title: &str) -> Option<Hwnd>; // EnumWindows by PID + title (only if Task 1 found no handle API)
+pub fn bring_to_front(h: Hwnd);                     // restore if minimised + SetForegroundWindow; when refused, AttachThreadInput to the foreground thread for the call
+pub fn find_own_window(title: &str) -> Option<Hwnd>; // EnumWindows by PID + title; titles are translated: find once, keep the handle
 // win/widget.rs — spike sketches 1–2, plus the drag fix from the spike's manual check 3
 pub fn prepare_widget(h: Hwnd, alpha: u8);         // ex-styles, strip APPWINDOW, layered alpha, subclass, topmost
 // subclass: WM_MOUSEACTIVATE → MA_NOACTIVATE; WM_STYLECHANGING guard; manual drag:
@@ -178,10 +178,20 @@ pub fn monitors() -> Vec<MonitorInfo>; pub fn primary_work_area() -> Rect;
 pub fn restore(saved: Option<&WindowPlacement>, size: (u32, u32), monitors: &[MonitorInfo], default: Rect) -> Rect
    // saved monitor present AND the rect intersects its work area by ≥ 50 % of the window → saved; else `default`
 pub fn widget_default(work: Rect, size: (u32, u32), margin: i32) -> Rect  // bottom-right of the work area
-pub struct Debouncer { /* 500 ms */ } impl Debouncer { pub fn touch(&mut self, now: Instant); pub fn due(&mut self, now: Instant) -> bool; } // fires once 500 ms after the last touch
+pub struct Rect { x, y, w, h: i32 } // area/intersection_area in i64 (corrupt settings cannot overflow); to_placement(monitor)
+pub fn primary_monitor() -> Option<MonitorInfo>;
+pub fn window_rect(h: Hwnd) -> Option<Rect>;           // GetWindowPlacement.rcNormalPosition: never the minimised -32000 position
+pub fn monitor_id_of(h: Hwnd) -> Option<String>;       // MonitorFromWindow(NEAREST)
+pub fn current_placement(h: Hwnd) -> Option<WindowPlacement>; pub fn set_rect(h: Hwnd, r: Rect, resize: bool); // SWP_NOACTIVATE|NOZORDER
+// win/widget.rs extras: set_alpha (re-applied after a theme change), show (no-activate + topmost), hide (also clears the drag flag),
+//   set_drag_allowed, take_move_ended; the subclass is detected by GWLP_WNDPROC (a reused handle value is still subclassed),
+//   the drag grab point is a fraction of the window size (crossing to another DPI resizes the window)
+// debounce.rs
+pub const SAVE_DELAY: Duration = 500 ms;
+pub struct Debouncer; impl Debouncer { pub fn new(delay: Duration) -> Self; pub fn touch(&mut self, now: Instant); pub fn deadline(&self) -> Option<Instant>; pub fn due(&mut self, now: Instant) -> bool; } // fires once after the quiet period
 ```
-- [x] **Step 1:** Tests (pure): `restore_uses_saved_on_same_monitor`; `restore_falls_back_when_monitor_gone`; `restore_falls_back_when_mostly_off_screen` (49 % visible → default); `widget_default_bottom_right_inside_work_area`; `debouncer_fires_once_after_quiet_period`.
-- [x] **Step 2–4:** FAIL → implement → PASS. A `#[ignore]` smoke `widget_styles_survive_show_hide` creates a plain Win32 test window, calls `prepare_widget`, toggles visibility and asserts the ex-styles (as in the spike self-test).
+- [x] **Step 1:** Tests (pure): `restore_uses_saved_on_same_monitor`; `restore_falls_back_when_monitor_gone_or_nothing_saved`; `restore_uses_requested_size_not_saved_size`; `restore_survives_corrupt_coordinates`; `rect_to_placement_and_back`; `grab_fraction_scales_with_the_window`; `primary_monitor_is_listed` (`#[ignore]`, real desktop); `restore_falls_back_when_mostly_off_screen` (49 % visible → default); `widget_default_bottom_right_inside_work_area`; `debouncer_fires_once_after_quiet_period`.
+- [x] **Step 2–4:** FAIL → implement → PASS. A `#[ignore]` smoke `widget_styles_survive_show_hide_and_rewrite` creates a plain Win32 test window, calls `prepare_widget`, toggles visibility and asserts the ex-styles (as in the spike self-test).
 - [x] **Step 5:** Commit `Add Win32 window layer: focus-free widget, manual drag, placement`.
 
 ---
@@ -222,7 +232,7 @@ Rules (spec §6.1, §6.7, §6.8a):
 - `WidgetDiscard` in `Starting`/`Live` → `Recorder(Discard)` + `RemoveJob` + `HideWidget` (no `CompleteJob`: Discard emits no event).
 - Recorder endings → `CompleteJob(ev)`; `DeviceLost`/`LimitReached`/`DiskBlocked`/`Interrupted` also `Notify(…)`; then `Saved{until: now+1.5 s}` → `Tick` past `until` → `HideWidget`, `Idle`. `Error(e)` → `RemoveJob` + `Notify(RecordingFailed(e))` + `HideWidget`.
 - After `DeviceLost` or an `Interrupted` read failure → the next hotkey re-`Prepare`s (recorder contract).
-- Every raw `DeviceChange` only `touch`es a `Debouncer` (Task 6); one `DeviceChanged` input is produced when it is `due`. `DeviceChanged` while `Idle` → `ListDevices` and re-`Prepare` the preferred device (§6.1 "on device change"); while recording → handled after the ending.
+- Every raw `DeviceChange` only `touch`es a `Debouncer` (`debounce.rs`, 500 ms) in the controller runtime, which waits with `recv_timeout` until its `deadline`; `Controller::handle` stays pure. one `DeviceChanged` input is produced when it is `due`. `DeviceChanged` while `Idle` → `ListDevices` and re-`Prepare` the preferred device (§6.1 "on device change"); while recording → handled after the ending.
 - `Quit` in `Live`/`Starting` → `Recorder(Stop)`, then `Exit` after the ending's `CompleteJob`; a 5 s guard `Tick` exits anyway (the `Recording` job is then recovered by `resume`).
 - The controller never emits a focus-taking effect for the widget (no `bring_to_front` on the widget, by construction: `ShowWidget` maps to `show_no_activate` only).
 - [ ] **Step 1: Failing tests:** `hotkey_idle_with_preferred_mic_starts_recording` (effect sequence up to `Recorder(Start)` via `CreateJob`); `hotkey_live_stops`; `double_hotkey_during_start_creates_one_job`; `discard_removes_job_and_enqueues_nothing`; `no_preferred_shows_missing_mic_and_second_hotkey_focuses_it`; `disk_block_refuses_and_warn_records_with_notice`; `config_errors_open_settings_instead_of_recording`; `device_lost_keeps_audio_and_notifies`; `error_event_removes_job`; `saved_state_hides_after_1500ms`; `quit_while_live_stops_and_keeps_audio`; `quit_guard_exits_after_timeout`; `device_change_while_idle_reprepares`; `reprepare_after_device_lost`.
@@ -268,7 +278,7 @@ pub enum HotkeyIssue { Unparsable, InUse }                                  // s
 pub struct HotkeyBinding; impl HotkeyBinding { pub fn rebind(&mut self, s: &str) -> Result<(), HotkeyIssue>; } // unregister old, register new; on failure keep old
 ```
 Startup order (`main.rs`): single-instance check (Task 17 adds it, a no-op stub here) → `init_logging(default_log_dir())` → panic hook (Task 16) → `load_or_recover(settings_path())` (a recovered backup → `Notice::SettingsRecovered`) → `validate` → spawn pipeline host, recorder (`WasapiSource`), device watcher, controller → eframe with root hidden (Task 1 result: `with_visible(false)` or off-screen + hide on frame 1) → open settings if problems have errors (§6.6) or `!start_minimized`.
-Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting…" (busy), `● REC mm:ss` + mic name (recording; the time counts from `Live`), "Saved – processing" (success); buttons "Stop & send" / "Discard"; colors only from `Theme`; texts only from `i18n`; repaint every 250 ms while `Live` (timer), otherwise on change. The "●" is painted as a filled circle in `recording` color (the default font may lack the glyph); `T::WidgetRec` holds only "REC". This task removes `#[allow(dead_code)]` from `mod i18n` and `mod theme`, calls `theme.apply(ctx)` once at startup and passes `theme.widget_alpha` to `prepare_widget` (a later theme switch re-applies both).
+Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting…" (busy), `● REC mm:ss` + mic name (recording; the time counts from `Live`), "Saved – processing" (success); buttons "Stop & send" / "Discard"; colors only from `Theme`; texts only from `i18n`; repaint every 250 ms while `Live` (timer), otherwise on change. The "●" is painted as a filled circle in `recording` color (the default font may lack the glyph); `T::WidgetRec` holds only "REC". The widget calls `widget::set_drag_allowed` every frame (true only over its background) and repaints on pointer movement; `HideWidget` uses `widget::hide`, which clears the flag. This task removes `#[allow(dead_code)]` from `mod i18n` and `mod theme`, calls `theme.apply(ctx)` once at startup and passes `theme.widget_alpha` to `prepare_widget` (a later theme switch re-applies both).
 - [ ] **Step 1:** Tests: `parse_format_roundtrip` (`Ctrl+Alt+R`, `Ctrl+Shift+F9`, `F13`); `parse_rejects_bare_letter_and_garbage`; `parse_is_case_and_space_insensitive` (`ctrl + alt + r`).
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Manual: with settings made by `scribehook-dev` **against the app root** (not recommended in general; for this check set the key, destination and preferred mic in the app's own root with `--data-root %LOCALAPPDATA%\ScribeHook --secret-service ScribeHook`), press the hotkey in Notepad → widget, speak, hotkey → delivered to the local webhook (python one-shot server from `docs/manual-checks.md`). Notepad keeps focus.
@@ -405,7 +415,7 @@ pub fn should_show(n: &Notice, notify_on_success: bool) -> bool
 // instance.rs — §6.7
 pub enum Instance { First(InstanceGuard), Second }      // named mutex "Local\ScribeHook-<user SID hash>" (per user session)
 pub fn acquire() -> Instance
-pub fn signal_first()                                    // Second → named auto-reset event "…-activate" → the first opens its main window; then Second exits 0
+pub fn signal_first()                                    // Second → AllowSetForegroundWindow(ASFW_ANY), then the named auto-reset event "…-activate" → the first opens its main window; then Second exits 0
 // autostart.rs — §6.6, HKCU\Software\Microsoft\Windows\CurrentVersion\Run, value "ScribeHook"
 pub trait RunKey { fn get(&self) -> io::Result<Option<String>>; fn set(&self, v: &str) -> io::Result<()>; fn delete(&self) -> io::Result<()>; }
 pub fn sync(enabled: bool, exe: &Path, key: &dyn RunKey) -> io::Result<()> // enabled: write `"<exe>"` if missing or different (fixes a moved exe at startup); disabled: delete if present
@@ -421,7 +431,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 **Files:** Modify `ui/widget.rs`, `ui/main_window.rs`, `ui/missing_mic.rs`, `runtime/mod.rs`; Test unit tests (reuse Task 6 helpers)
 
-- Widget, main window (position + size + last tab) and missing-mic window: on show → `placement::restore` (physical pixels + monitor id, §6.7). On move/resize end (the manual drag reports its end; for the other windows, `WM_EXITSIZEMOVE` or a change in the egui viewport outer rect) → `Debouncer` → write into `Settings::windows` and save (through the same save path as the settings window, so a dirty draft is never overwritten: placement saves touch only `windows` and `main_tab` of the **saved** settings, and the draft rebases).
+- Widget, main window (position + size + last tab) and missing-mic window: on show → `placement::restore` (physical pixels + monitor id, §6.7), applied with `placement::set_rect` before the first show (not eframe's logical `with_position`); the value saved is `placement::current_placement`. On move/resize end (the main pump polls `widget::take_move_ended()`; for the main and missing-mic windows it compares `placement::window_rect` with the last value each tick) → `Debouncer` → write into `Settings::windows` and save (through the same save path as the settings window, so a dirty draft is never overwritten: placement saves touch only `windows` and `main_tab` of the **saved** settings, and the draft rebases).
 - Also save on exit. Tray "Reset widget position" → remove `WIN_WIDGET` and move the widget to `widget_default`.
 - [ ] **Step 1:** Tests: `placement_save_does_not_clobber_draft` (draft has an unsaved hotkey change; a placement save keeps both); `reset_widget_removes_saved_position`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
