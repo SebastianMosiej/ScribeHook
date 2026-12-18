@@ -51,7 +51,7 @@
 
 ---
 
-### Task 1: Workspace + settings model
+### Task 1: Workspace + settings model — ✅ done: `9feda86`, `960edf6` on `feat/core`
 
 **Files:**
 - Create: `Cargo.toml` (workspace: `crates/scribehook-core`, `crates/scribehook-dev`; `resolver = "3"`; `[workspace.package] rust-version = "1.100"`, `edition = "2024"`; `exclude = ["spikes"]`), `rust-toolchain.toml` (`channel = "1.100.1"`, components clippy + rustfmt), `crates/scribehook-core/Cargo.toml`, `src/lib.rs`, `src/settings.rs`
@@ -83,14 +83,14 @@ pub fn save(path: &Path, s: &Settings) -> Result<(), SettingsError> // atomic: w
 pub fn data_root() -> PathBuf  // %LOCALAPPDATA%\ScribeHook
 ```
 
-- [ ] **Step 1: Failing tests** in `tests/settings.rs`:
+- [x] **Step 1: Failing tests** in `tests/settings.rs`:
   - `defaults_match_spec`: `schema_version==1`, `hotkey=="Ctrl+Alt+R"`, `transcription_language=="pl"`, `model_id=="scribe_v1"`, `source=="windows-scribehook"`, `!tag_audio_events`, `quality==Khz16`, `max_recording_min==30`, `archive.enabled && max_days==30 && max_entries==500`, `disk.warn_bytes==2_000_000_000`, `disk.block==Fixed{bytes:500_000_000}`, `failed_reminder_days==7`, `!autostart && start_minimized && close_to_tray && !notify_on_success`, `ui_language==En`.
   - `missing_file_loads_defaults`; `save_then_load_roundtrips` (tempdir, non-default values incl. a `MicEntry` with a non-ASCII name); `save_is_atomic_no_tmp_left`; `unknown_fields_are_ignored_and_missing_fields_defaulted` (load JSON `{"schema_version":1,"hotkey":"F13","future":1}` → hotkey F13, rest default).
   - `quality_rates`: sample_rate 16000/24000/48000, bytes_per_min as above.
-- [ ] **Step 2:** `cargo test -p scribehook-core --test settings` → FAIL (unresolved items).
-- [ ] **Step 3:** Implement with serde (`#[serde(default)]` on Settings). Migration hook: `fn migrate(value: serde_json::Value) -> serde_json::Value` (v1 = identity) called by `load`.
-- [ ] **Step 4:** Tests PASS; `cargo clippy --workspace -- -D warnings` clean.
-- [ ] **Step 5:** Commit `Add workspace and settings model with atomic persistence`.
+- [x] **Step 2:** `cargo test -p scribehook-core --test settings` → FAIL (unresolved items).
+- [x] **Step 3:** Implement with serde (`#[serde(default)]` on Settings). Migration hook: `fn migrate(value: serde_json::Value) -> serde_json::Value` (v1 = identity) called by `load`.
+- [x] **Step 4:** Tests PASS; `cargo clippy --workspace -- -D warnings` clean.
+- [x] **Step 5:** Commit `Add workspace and settings model with atomic persistence`.
 
 ---
 
