@@ -7,7 +7,9 @@ use async_trait::async_trait;
 
 use crate::destination::{AuthMode, Destination, DestinationId, DestinationKind};
 use crate::errors::StageError;
-use crate::payload::Payload;
+use chrono::{DateTime, FixedOffset};
+
+use crate::payload::{Payload, test_payload};
 use crate::secrets::{SecretKey, SecretStore};
 use crate::settings;
 
@@ -69,6 +71,15 @@ pub fn build_sink(d: &Destination, secrets: &dyn SecretStore) -> Result<Arc<dyn 
             secret,
         ))),
     }
+}
+
+/// Sends the test message (§6.6 "Test webhook") stamped `now` to `sink`.
+pub async fn send_test(
+    sink: &dyn Sink,
+    source: &str,
+    now: DateTime<FixedOffset>,
+) -> Result<(), StageError> {
+    sink.deliver(&test_payload(source, now)).await
 }
 
 /// Resolves sinks from the current settings file and the secret store.

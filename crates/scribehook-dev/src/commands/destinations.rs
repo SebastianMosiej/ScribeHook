@@ -3,10 +3,9 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use scribehook_core::destination::{Destination, DestinationId, DestinationKind};
 use scribehook_core::logging::mask_url;
-use scribehook_core::payload::test_payload;
 use scribehook_core::secrets::{SecretKey, SecretStore};
 use scribehook_core::settings::Settings;
-use scribehook_core::sink::{SettingsSinkResolver, SinkResolver};
+use scribehook_core::sink::{SettingsSinkResolver, SinkResolver, send_test};
 
 use crate::cli::DestinationsAction;
 use crate::ctx::{Ctx, secret_err};
@@ -64,9 +63,9 @@ async fn test(ctx: &Ctx, s: &Settings, id: &DestinationId) -> Result<ExitCode> {
         url.as_deref().map_or("<no url>".to_owned(), mask_url)
     );
     let resolver = SettingsSinkResolver::new(ctx.settings_path.clone(), ctx.secrets.clone());
-    let payload = test_payload(&s.source, chrono::Local::now().fixed_offset());
+    let now = chrono::Local::now().fixed_offset();
     let result = match resolver.sink_for(id).await {
-        Ok(sink) => sink.deliver(&payload).await,
+        Ok(sink) => send_test(&*sink, &s.source, now).await,
         Err(e) => Err(e),
     };
     match result {
