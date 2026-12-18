@@ -80,6 +80,11 @@ impl WavSink {
         Ok(())
     }
 
+    /// Number of samples written so far.
+    pub fn samples(&self) -> u64 {
+        self.samples
+    }
+
     /// Duration of the samples written so far, in ms (rounded down).
     pub fn duration_ms(&self) -> u64 {
         duration_ms(self.samples, self.sample_rate)

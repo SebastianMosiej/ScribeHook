@@ -263,3 +263,18 @@ fn pcm_data_range_size_zero_runs_to_eof() {
     std::fs::write(&p, &v).unwrap();
     assert_eq!(pcm_data_range(&p).unwrap(), (44, 3200));
 }
+
+#[test]
+fn samples_counts_written_samples() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("a.wav");
+    let mut s = WavSink::create(&p, 16_000).unwrap();
+    assert_eq!(s.samples(), 0);
+    s.write(&[0.1; 10]).unwrap();
+    assert_eq!(s.samples(), 10);
+    assert_eq!(
+        s.duration_ms(),
+        0,
+        "10 samples floor to 0 ms but are not empty"
+    );
+}
