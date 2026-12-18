@@ -408,7 +408,7 @@ A `LevelMonitor` (Task 3) runs only while this tab is visible and the window is 
 
 ---
 
-### Task 14: Transcription tab + "Test ElevenLabs" — 🔄 in progress on `feat/desktop`
+### Task 14: Transcription tab + "Test ElevenLabs" — ✅ done: `740a07b`, `95306a3`, `792dbd5`, `39de02b`, `dd0fc2e`, `5449894` on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/ui/tab_transcription.rs`, `runtime/test_transcription.rs`; Test `crates/scribehook-app/tests/test_transcription.rs` (wiremock + FakeSource)
 
@@ -422,9 +422,9 @@ A `LevelMonitor` (Task 3) runs only while this tab is visible and the window is 
 pub async fn run_test(recorder: &RecorderHandle, transcriber: &dyn Transcriber, quality: Quality, secs: u64, cancel: CancellationToken) -> Result<Transcript, TestError>
 ```
 **As built:** no `run_test` function: the control loop is a synchronous `select`, so awaiting the recorder there would block it. Instead the tab sends `ControlMsg::TestTranscription(TestRequest { transcriber, quality, secs, reply })` (and `ControlMsg::CancelTest`); the controller thread drives a `TestRecording` (`runtime/test_transcription.rs`): `begin` makes a `tempfile::TempDir` (`scribehook-test-*` in `%TEMP%`) and a `RecorderCommand::Start` with no disk guard, `on_recorder` routes the recorder's events to the test (`Prepared` still goes to the controller), and the upload runs on a `transcription-test` thread with its own runtime, raced against a `tokio::sync::Notify` cancel. Progress comes back as `TestEvent::{Recording, Transcribing, Done(Result<String, TestError>)}`; the folder is deleted before `Done` on every path. The controller sees `Input::TestStarted` and `Input::TestEnded { reprepare }` instead of `TestBusy(bool)`: a test that lost the microphone must make the controller prepare it again. `Controller::test_refusal()` refuses a test while a recording runs (`Busy`; the `Saved` look counts as free) or when no microphone is prepared (`NoMicrophone`); device changes and saved settings wait for the test's end, and the hotkey is ignored (logged, no notice) while it records. `UiSnapshot.testing` disables the tray's Record item meanwhile. At exit the test is discarded and its upload cancelled; the folder may outlive a quick exit (the WAV is still open), so Task 19 sweeps leftovers. The test uses the **saved** settings and the **stored** key (`app::transcriber`, `app::stored_api_key`), so the button is disabled while the draft has unsaved edits (`SaveBeforeTest`), like the destinations' Test; a missing key shows `Problem::ApiKeyMissing`. Tests live in `tests/runtime.rs` (a fake transcriber with the plan's three test names, a split cancel test, and `test_recording_deleted_when_elevenlabs_refuses_the_key`: the real client against a wiremock 401) and `tests/controller.rs`; each checks that the whole temporary folder is gone and that nothing reached the pipeline or `jobs/`. Both Test buttons share `runtime::test_runtime` and `runtime::no_answer`.
-- [ ] **Step 1:** Tests: `test_recording_is_deleted_and_never_enqueued` (FakeSource + wiremock: after the call the temp file is gone, the work dir is empty, the webhook mock got 0 requests); `test_recording_deleted_on_transcription_error` (401); `test_recording_deleted_on_cancel`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** Commit `Add transcription tab and a throwaway ElevenLabs test`.
+- [x] **Step 1:** Tests: `test_recording_is_deleted_and_never_enqueued` (FakeSource + wiremock: after the call the temp file is gone, the work dir is empty, the webhook mock got 0 requests); `test_recording_deleted_on_transcription_error` (401); `test_recording_deleted_on_cancel`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5:** Commit `Add transcription tab and a throwaway ElevenLabs test`.
 
 ---
 
