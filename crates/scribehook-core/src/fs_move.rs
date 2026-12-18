@@ -3,9 +3,12 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Moves `src` to `dst`. Same volume: rename. Across volumes: copy, fsync every copied
-/// file, verify sizes, rename `src` aside to `.<name>.moved` in its parent, then remove the
-/// aside dir best-effort. An error never follows a partial deletion of `src`.
+/// Moves `src` to `dst`, which must not exist. Same volume: rename. Across volumes: the
+/// copy is staged in `.<dst name>.partial` (fsync every file, verify sizes), renamed to `dst`
+/// atomically, then `src` is retired (renamed aside, deleted best-effort). An error never
+/// follows a partial deletion of `src`. If the error comes after `dst` was published (the
+/// aside rename failed), `dst` is complete and `src` intact: the data exists twice and
+/// nothing is lost; `archive_job` detects and resumes this state.
 pub(crate) fn move_dir(src: &Path, dst: &Path) -> io::Result<()> {
     // Checked up front: a same-volume rename onto an empty dir would succeed silently.
     ensure_absent(dst)?;
@@ -64,6 +67,15 @@ fn copy_then_remove(src: &Path, dst: &Path) -> io::Result<()> {
         let _ = std::fs::remove_dir_all(&partial);
         return Err(e);
     }
+    retire_source(src)
+}
+
+/// Retires a source dir whose content is safely at its destination: renames it aside to
+/// `.<name>.moved` (atomic, so `src` never half-exists), then deletes the aside best-effort.
+/// An error means `src` is still intact. Also used by `archive_job`'s resume path.
+pub(crate) fn retire_source(src: &Path) -> io::Result<()> {
+    let aside = aside_path(src);
+    clear_stale(&aside)?;
     std::fs::rename(src, &aside)?;
     if let Err(e) = std::fs::remove_dir_all(&aside) {
         tracing::warn!(dir = ?aside.file_name(), kind = ?e.kind(), "could not remove moved-aside job dir");
@@ -143,31 +155,16 @@ mod tests {
     }
 
     #[test]
-    fn failed_copy_keeps_source_and_cleans_destination() {
+    fn existing_file_at_dst_is_refused_and_untouched() {
         let t = tempfile::tempdir().unwrap();
         let src = t.path().join("src");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("a"), "x").unwrap();
-        // dst is an existing file, so create_dir_all fails.
         let dst = t.path().join("dst");
-        std::fs::write(&dst, "x").unwrap();
+        std::fs::write(&dst, "keep").unwrap();
         assert!(copy_then_remove(&src, &dst).is_err());
         assert!(src.join("a").is_file());
-    }
-
-    #[test]
-    fn failing_aside_rename_keeps_source_and_removes_destination() {
-        let t = tempfile::tempdir().unwrap();
-        let src = t.path().join("src");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("a"), "x").unwrap();
-        // An aside path that is a file cannot be cleared with remove_dir_all.
-        std::fs::write(aside_path(&src), "y").unwrap();
-        let dst = t.path().join("dst");
-        assert!(copy_then_remove(&src, &dst).is_err());
-        assert!(src.join("a").is_file());
-        assert!(!dst.exists());
-        assert!(!partial_path(&dst).exists());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"keep");
     }
 
     #[test]
@@ -191,12 +188,25 @@ mod tests {
         let src = t.path().join("src");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("a"), "x").unwrap();
-        // The destination's parent is missing, so building the partial copy fails.
-        let dst = t.path().join("missing").join("dst");
+        // A file at the aside path cannot be cleared with remove_dir_all, so the failure
+        // happens after the partial copy was fully built and verified.
+        std::fs::write(aside_path(&src), "y").unwrap();
+        let dst = t.path().join("dst");
         assert!(copy_then_remove(&src, &dst).is_err());
         assert!(src.join("a").is_file());
         assert!(!dst.exists());
         assert!(!partial_path(&dst).exists());
+    }
+
+    #[test]
+    fn retire_source_removes_src_and_leaves_no_aside() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a"), "x").unwrap();
+        retire_source(&src).unwrap();
+        assert!(!src.exists());
+        assert!(!aside_path(&src).exists());
     }
 
     #[test]

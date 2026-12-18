@@ -9,7 +9,7 @@
 //! | Logs             | deleted after [`LOG_RETENTION_DAYS`]                      | logging setup, using the const here |
 //! | App crash        | nothing is deleted; jobs resume on restart                | worker                 |
 //! | Out of disk      | nothing is deleted (a warning only)                       | `disk` + UI            |
-//! | Test recordings  | deleted immediately after the test, never queued          | UI / CLI               |
+//! | Test recordings  | deleted right after the test; never queued, archived or sent | UI / CLI               |
 //!
 //! Deletion is plain deletion, bypassing the Recycle Bin.
 

@@ -2,9 +2,9 @@
 //! `<root>\YYYY-MM\<YYYY-MM-DD_HH-mm-ss>_<id>\{audio.wav, transcript.txt, meta.json}`.
 
 use crate::fs_atomic::write_atomic;
-use crate::fs_move::move_dir;
+use crate::fs_move::{move_dir, retire_source};
 use crate::jobs::store::JobStore;
-use crate::jobs::{JOB_FILE, Job, JobState};
+use crate::jobs::{AUDIO_FILE, JOB_FILE, Job, JobState};
 use crate::payload::Payload;
 use crate::retention::ArchiveEntry;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
@@ -43,6 +43,12 @@ struct MetaHead {
 /// drop `job.json` from the entry. On any error before the move completes the job stays
 /// intact in the working folder (the caller retries at the next cleanup); the extra files
 /// written there are harmless because the job store reads only `job.json`.
+///
+/// `job.json` inside the archive entry is the completion marker: it is removed only after
+/// the source was retired, so "entry has `job.json` AND the job dir exists" means an earlier
+/// cross-volume move was interrupted after publishing the entry. That state is resumed (the
+/// files are written into the entry, the source retired, `job.json` dropped); any other
+/// existing destination is a conflict and is left untouched (`AlreadyExists`).
 pub fn archive_job(
     store: &JobStore,
     job: &Job,
@@ -65,26 +71,59 @@ pub fn archive_job(
         ));
     }
     let src = store.job_dir(job.id);
-    write_atomic(&src.join(TRANSCRIPT_FILE), payload.text.as_bytes())?;
+    let local = job.recorded_at_local;
+    let month_dir = archive_root.join(local.format("%Y-%m").to_string());
+    let dest = month_dir.join(format!("{}_{}", local.format(ENTRY_TIME_FORMAT), job.id));
     let meta = ArchiveMeta {
         payload,
         delivered_at,
         sample_rate: job.sample_rate,
     };
-    let json = serde_json::to_vec_pretty(&meta).map_err(io::Error::other)?;
-    write_atomic(&src.join(META_FILE), &json)?;
+    let meta_json = serde_json::to_vec_pretty(&meta).map_err(io::Error::other)?;
 
-    let local = job.recorded_at_local;
-    let month_dir = archive_root.join(local.format("%Y-%m").to_string());
+    if dest.try_exists()? {
+        if !is_resumable_leftover(&src, &dest, job) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "archive destination already exists",
+            ));
+        }
+        write_entry_files(&dest, payload, &meta_json)?;
+        retire_source(&src)?;
+        drop_job_file(&dest);
+        return Ok(dest);
+    }
+
+    write_entry_files(&src, payload, &meta_json)?;
     std::fs::create_dir_all(&month_dir)?;
-    let dest = month_dir.join(format!("{}_{}", local.format(ENTRY_TIME_FORMAT), job.id));
     move_dir(&src, &dest)?;
+    drop_job_file(&dest);
+    Ok(dest)
+}
 
-    // meta.json replaces job.json in the archive; failing to drop it is cosmetic.
+fn write_entry_files(dir: &Path, payload: &Payload, meta_json: &[u8]) -> io::Result<()> {
+    write_atomic(&dir.join(TRANSCRIPT_FILE), payload.text.as_bytes())?;
+    write_atomic(&dir.join(META_FILE), meta_json)
+}
+
+/// meta.json replaces job.json in the archive; failing to drop it is cosmetic.
+fn drop_job_file(dest: &Path) {
     if let Err(e) = std::fs::remove_file(dest.join(JOB_FILE)) {
         tracing::warn!(dir = ?dest.file_name(), kind = ?e.kind(), "could not remove job.json from archive entry");
     }
-    Ok(dest)
+}
+
+/// True when `dest` is the published-but-not-retired copy of this very job.
+fn is_resumable_leftover(src: &Path, dest: &Path, job: &Job) -> bool {
+    let same_job = std::fs::read(dest.join(JOB_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Job>(&b).ok())
+        .is_some_and(|j| j.id == job.id);
+    let size = |p: PathBuf| std::fs::metadata(p).ok().map(|m| m.len());
+    same_job
+        && src.is_dir()
+        && size(dest.join(AUDIO_FILE)).is_some()
+        && size(dest.join(AUDIO_FILE)) == size(src.join(AUDIO_FILE))
 }
 
 /// `YYYY-MM`.
@@ -124,13 +163,13 @@ pub fn list_entries(archive_root: &Path) -> io::Result<Vec<ArchiveEntry>> {
         Err(e) => return Err(e),
     };
     let mut out = Vec::new();
-    for child in children.filter_map(Result::ok) {
+    for child in children.filter_map(warn_on_err) {
         let month_dir = child.path();
         let is_month = month_dir
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(is_month_dir_name);
-        if !is_month || !child.file_type().is_ok_and(|t| t.is_dir()) {
+        if !is_month || !is_dir_entry(&child) {
             continue;
         }
         let entries = match std::fs::read_dir(&month_dir) {
@@ -140,9 +179,9 @@ pub fn list_entries(archive_root: &Path) -> io::Result<Vec<ArchiveEntry>> {
                 continue;
             }
         };
-        for entry in entries.filter_map(Result::ok) {
+        for entry in entries.filter_map(warn_on_err) {
             let dir = entry.path();
-            if !is_archive_entry_path(&dir) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if !is_archive_entry_path(&dir) || !is_dir_entry(&entry) {
                 continue;
             }
             match read_delivered_at(&dir) {
@@ -155,6 +194,22 @@ pub fn list_entries(archive_root: &Path) -> io::Result<Vec<ArchiveEntry>> {
     }
     out.sort();
     Ok(out)
+}
+
+/// Logs and drops a failed directory-iterator item.
+fn warn_on_err(r: io::Result<std::fs::DirEntry>) -> Option<std::fs::DirEntry> {
+    r.map_err(|e| tracing::warn!(kind = ?e.kind(), "skipping unreadable archive directory item"))
+        .ok()
+}
+
+fn is_dir_entry(e: &std::fs::DirEntry) -> bool {
+    match e.file_type() {
+        Ok(t) => t.is_dir(),
+        Err(err) => {
+            tracing::warn!(dir = ?e.file_name(), kind = ?err.kind(), "skipping archive item with unreadable type");
+            false
+        }
+    }
 }
 
 fn read_delivered_at(dir: &Path) -> Result<DateTime<Utc>, io::ErrorKind> {

@@ -203,3 +203,66 @@ fn list_entries_ignores_foreign_dirs() {
     assert_eq!(list[0].dir, dest);
     assert!(junk.join("f.txt").is_file());
 }
+
+fn dest_of(root: &std::path::Path, job: &Job) -> PathBuf {
+    let local = job.recorded_at_local;
+    root.join(local.format("%Y-%m").to_string()).join(format!(
+        "{}_{}",
+        local.format("%Y-%m-%d_%H-%M-%S"),
+        job.id
+    ))
+}
+
+#[test]
+fn archive_resumes_after_dst_published() {
+    let (_t, store, root) = setup();
+    let (job, payload) = delivered_job(&store, "hi");
+    let src = store.job_dir(job.id);
+    let dest = dest_of(&root, &job);
+    std::fs::create_dir_all(&dest).unwrap();
+    for f in [JOB_FILE, AUDIO_FILE] {
+        std::fs::copy(src.join(f), dest.join(f)).unwrap();
+    }
+    let got = archive_job(&store, &job, &payload, &root).unwrap();
+    assert_eq!(got, dest);
+    assert!(!src.exists());
+    assert!(dest.join(TRANSCRIPT_FILE).is_file());
+    assert!(dest.join(META_FILE).is_file());
+    assert!(dest.join(AUDIO_FILE).is_file());
+    assert!(!dest.join(JOB_FILE).exists());
+}
+
+#[test]
+fn archive_conflict_with_foreign_dest_is_untouched() {
+    let (_t, store, root) = setup();
+    let (job, payload) = delivered_job(&store, "hi");
+    let src = store.job_dir(job.id);
+    let dest = dest_of(&root, &job);
+
+    // No job.json in dest.
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("other.txt"), "o").unwrap();
+    let e = archive_job(&store, &job, &payload, &root).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(src.join(AUDIO_FILE).is_file());
+    assert!(dest.join("other.txt").is_file());
+    assert!(!dest.join(TRANSCRIPT_FILE).exists());
+
+    // job.json of another job.
+    let other = store
+        .create(
+            now(),
+            now().fixed_offset(),
+            Quality::Khz16,
+            "Mic",
+            &DestinationId::new("make-1").unwrap(),
+        )
+        .unwrap();
+    std::fs::copy(store.job_dir(other.id).join(JOB_FILE), dest.join(JOB_FILE)).unwrap();
+    std::fs::copy(src.join(AUDIO_FILE), dest.join(AUDIO_FILE)).unwrap();
+    let e = archive_job(&store, &job, &payload, &root).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(src.join(AUDIO_FILE).is_file());
+    assert!(!dest.join(TRANSCRIPT_FILE).exists());
+    assert!(!dest.join(META_FILE).exists());
+}
