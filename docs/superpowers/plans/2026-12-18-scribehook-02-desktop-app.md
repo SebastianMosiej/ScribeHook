@@ -72,13 +72,13 @@ pub const WIN_WIDGET: &str = "widget"; pub const WIN_MAIN: &str = "main"; pub co
 pub enum MainTab { Status, Microphones, Transcription, Destinations, Storage, General } // default Status
 // Settings gains: `main_tab: MainTab`
 ```
-- [ ] **Step 1: Failing tests:** `summary_counts_states` (one job in each state); `delete_failed_one_and_all` (deletes only Failed, keeps Recorded; dirs gone; count returned); a non-Failed id gives `Ok(0)` and leaves the job untouched (folded into the previous test); `delete_all_failed_keeps_other_jobs`; `relocate_moves_queue_and_keeps_processing` (Failed, retrying and queued jobs all move; processing continues in the new root); `archive_cleanup_applies_both_limits` (reuses the `whichever_first` fixture); `archive_cleanup_of_missing_root_is_zero`; `archive_total_bytes_sums_entries`; `old_settings_without_main_tab_default_to_status`; `main_tab_roundtrips_as_snake_case`; `window_keys_are_distinct`.
-- [ ] **Step 2–4:** FAIL → implement → PASS. Switch `scribehook-dev archive-cleanup` to `archive::cleanup` (no logic left in the CLI).
-- [ ] **Step 5:** Commit `Add queue summary, failed-job deletion, relocation and archive cleanup to core` (and `Add main window tab to settings` separately if the diff is not small).
+- [x] **Step 1: Failing tests:** `summary_counts_states` (one job in each state); `delete_failed_one_and_all` (deletes only Failed, keeps Recorded; dirs gone; count returned); a non-Failed id gives `Ok(0)` and leaves the job untouched (folded into the previous test); `delete_all_failed_keeps_other_jobs`; `relocate_moves_queue_and_keeps_processing` (Failed, retrying and queued jobs all move; processing continues in the new root); `archive_cleanup_applies_both_limits` (reuses the `whichever_first` fixture); `archive_cleanup_of_missing_root_is_zero`; `archive_total_bytes_sums_entries`; `old_settings_without_main_tab_default_to_status`; `main_tab_roundtrips_as_snake_case`; `window_keys_are_distinct`.
+- [x] **Step 2–4:** FAIL → implement → PASS. Switch `scribehook-dev archive-cleanup` to `archive::cleanup` (no logic left in the CLI).
+- [x] **Step 5:** Commit `Add queue summary, failed-job deletion, relocation and archive cleanup to core` (and `Add main window tab to settings` separately if the diff is not small).
 
 ---
 
-### Task 3: Live input level + device change watcher (core)
+### Task 3: Live input level + device change watcher (core) — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-core/src/audio/level.rs`, `src/audio/watch.rs`; Modify `audio/mod.rs`; Test `tests/level.rs`
 
