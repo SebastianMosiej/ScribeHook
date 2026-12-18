@@ -298,7 +298,7 @@ impl ControlThread { pub fn spawn(deps: ControlDeps, channel: (Sender<ControlMsg
 
 ---
 
-### Task 9: First usable app — hotkey, widget, end to end
+### Task 9: First usable app — hotkey, widget, end to end — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/app.rs` (eframe `App`), `ui/widget.rs`, `hotkey.rs`; Modify `main.rs`; Test unit tests in `hotkey.rs`
 
