@@ -1,11 +1,14 @@
 //! Audio pipeline pieces: mono downmix, anti-aliased resampling, the crash-safe WAV writer,
-//! microphone selection / device enumeration, capture sources and the recorder thread.
+//! microphone selection / device enumeration, capture sources, the recorder thread, live
+//! input levels and device change notifications.
 
 pub mod capture;
 pub mod devices;
 pub mod dsp;
+pub mod level;
 pub mod recorder;
 pub mod select;
+pub mod watch;
 pub mod wav;
 
 pub use devices::{DeviceInfo, list_input_devices};
