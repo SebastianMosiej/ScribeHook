@@ -293,7 +293,7 @@ Request: multipart fields `model_id`, `file_format` (`pcm_s16le_16` for RawPcm16
 
 ---
 
-### Task 9: Destination sink (HTTP adapter + factory)
+### Task 9: Destination sink (HTTP adapter + factory) — 🔄 in progress on `feat/core`
 
 **Files:** Create `src/sink/mod.rs`, `src/sink/http.rs`; Test `tests/sink.rs`
 
