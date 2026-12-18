@@ -316,7 +316,7 @@ Body = `encode(d.payload_format, p)`. Headers: `Content-Type: application/json; 
 
 ---
 
-### Task 10: Retention policy + archive — 🔄 in progress on `feat/core`
+### Task 10: Retention policy + archive — ✅ done: `67a2d63`, `558e92a`, `80d4751`, `4b2477b`, `6ba7985` on `feat/core`
 
 **Files:** Create `src/retention.rs`, `src/archive.rs`; Test `tests/retention.rs`, `tests/archive.rs`
 
@@ -333,9 +333,14 @@ pub fn archive_job(store:&JobStore, job:&Job, payload:&Payload, archive_root:&Pa
    // same volume: rename; else copy + size check + remove source
 pub fn list_entries(archive_root:&Path) -> io::Result<Vec<ArchiveEntry>>  // delivered_at read from meta.json
 pub fn delete_entries(paths:&[PathBuf]) -> io::Result<()>
+// added in review: retention consts FAILED_REMINDER_DAYS=7, LOG_RETENTION_DAYS=14 (Task 15 init_logging uses the const); ArchiveEntry: Ord by (delivered_at, dir);
+// archive consts TRANSCRIPT_FILE, META_FILE; archive_job requires Delivered + delivered_at + payload.id == job.id (else InvalidInput);
+// a failed archive leaves the job in jobs\ (retry next cleanup); an interrupted cross-volume move is resumed (dest job.json = completion marker);
+// a foreign existing dest → AlreadyExists, untouched; list_entries skips/warns on unreadable or foreign items; delete_entries refuses non-archive-shaped
+// paths (checks month dir + entry name only → pass only paths from list_entries); fs_move copy builds in `.<name>.partial`, pub(crate) retire_source.
 ```
-- [ ] **Step 1:** Tests: `days_limit_only` (max_entries 0); `entries_limit_only` (max_days 0, 5 entries limit 3 → 2 oldest); `whichever_first` (10 entries aged 40,35,31,20,15,10,5,4,3,2 days: max_days 30 + max_entries 8 → {40,35,31}; max_days 30 + max_entries 5 → {40,35,31,20,15}); `both_zero_keeps_all`; `overdue_failed_only_failed_state`; `archive_layout_and_contents` (tempdir; transcript.txt equals text bytes; meta.json parses; job dir gone); `list_entries_reads_delivered_at`.
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add retention policy and archive`.
+- [x] **Step 1:** Tests: `days_limit_only` (max_entries 0); `entries_limit_only` (max_days 0, 5 entries limit 3 → 2 oldest); `whichever_first` (10 entries aged 40,35,31,20,15,10,5,4,3,2 days: max_days 30 + max_entries 8 → {40,35,31}; max_days 30 + max_entries 5 → {40,35,31,20,15}); `both_zero_keeps_all`; `overdue_failed_only_failed_state`; `archive_layout_and_contents` (tempdir; transcript.txt equals text bytes; meta.json parses; job dir gone); `list_entries_reads_delivered_at`.
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add retention policy and archive`.
 
 ---
 
