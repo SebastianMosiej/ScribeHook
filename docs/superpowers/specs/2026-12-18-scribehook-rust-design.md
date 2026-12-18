@@ -1,151 +1,151 @@
-# ScribeHook (Rust) – projekt
+# ScribeHook (Rust) – Design
 
-Data: 2026-12-18 · Status: zaakceptowany (2026-12-18)
+Date: 2026-12-18 · Status: accepted (2026-12-18)
 
-## 1. Cel i powód
+## 1. Goal and rationale
 
-Notatka głosowa jednym skrótem klawiszowym: **szybki start → nagrywanie → stop → transkrypcja (ElevenLabs Scribe) → wysyłka samego tekstu na webhook (Make / n8n)**. To zachowanie bazowe jest nienaruszalne.
+A voice note with a single keyboard shortcut: **fast start → recording → stop → transcription (ElevenLabs Scribe) → send the text only to a webhook (Make / n8n)**. This baseline behavior is inviolable.
 
-Prototyp w AutoHotkey (`ScribeHook.ahk`) potwierdził przepływ, ale ujawnił słabości: trzy procesy sklejone plikami tymczasowymi (AHK + ffmpeg + curl), ~1,5 s opóźnienia startu mikrofonu przez dshow, mikrofon wskazywany kruchą nazwą, klucz API jawnym tekstem i w linii poleceń, brak kolejki/ponawiania, pliki w `%TEMP%` (czyszczonym przez system), konfiguracja w kodzie.
+The AutoHotkey prototype (`ScribeHook.ahk`) confirmed the flow but exposed weaknesses: three processes glued together with temporary files (AHK + ffmpeg + curl), ~1.5 s of microphone start latency due to dshow, the microphone identified by a fragile name, the API key in plain text and on the command line, no queue/retry, files in `%TEMP%` (cleaned by the system), configuration in code.
 
-Użytkownik wybrał: **jedna natywna aplikacja Windows w Rust** (zamiast wzmacniania AHK lub przeniesienia logiki do n8n). Priorytety: **stabilność, bezpieczeństwo, elastyczność**. Ustawienia robione głównie raz, na starcie; potem tylko używanie. Funkcje będą dokładane iteracyjnie.
+The user chose: **a single native Windows application in Rust** (instead of hardening the AHK script or moving the logic to n8n). Priorities: **stability, security, flexibility**. Settings are done mostly once, at the start; after that it is just use. Features will be added iteratively.
 
-## 2. Cele, nie-cele, anty-cele
+## 2. Goals, non-goals, anti-goals
 
-**Cele**
-- Start nagrywania odczuwalnie natychmiastowy (cel: < 300 ms od skrótu do realnego zapisu próbek).
-- Żadne nagranie nie ginie: przetrwa brak sieci, błąd API, restart aplikacji i komputera.
-- Sekrety (klucz API, URL webhooka, sekret HMAC) nigdy jawnym tekstem na dysku, w logach ani w linii poleceń.
-- Konfiguracja przez okno ustawień, bez edycji plików; wszystkie braki pokazane naraz (wymóg z prototypu).
-- Architektura gotowa na kolejne funkcje (inni dostawcy transkrypcji, inne cele, profile).
+**Goals**
+- Recording start that feels instantaneous (target: < 300 ms from the shortcut to actually capturing samples).
+- No recording is lost: it survives no network, an API error, an application restart and a computer restart.
+- Secrets (API key, webhook URL, HMAC secret) never in plain text on disk, in logs or on the command line.
+- Configuration through a settings window, without editing files; all missing items shown at once (a requirement from the prototype).
+- Architecture ready for further features (other transcription providers, other targets, profiles).
 
-**Nie-cele (na teraz)**
-- Inne systemy niż Windows 10/11 x64.
-- Lokalna transkrypcja (Whisper) – przewidziane miejsce w architekturze, bez implementacji.
-- Instalator MSI, auto-aktualizacja, podpis kodu.
-- Edycja transkrypcji przed wysłaniem.
+**Non-goals (for now)**
+- Systems other than Windows 10/11 x64.
+- Local transcription (Whisper) – a place is reserved in the architecture, no implementation.
+- MSI installer, auto-update, code signing.
+- Editing the transcription before sending.
 
-**Anty-cele (porażka, nawet jeśli „działa”)**
-- Utracone nagranie.
-- Widget kradnący fokus z aplikacji, w której użytkownik pisze.
-- Sekret lub treść notatki w logu.
-- Modalne okna błędów przerywające pracę.
+**Anti-goals (failure, even if it "works")**
+- A lost recording.
+- A widget stealing focus from the application the user is typing in.
+- A secret or note content in a log.
+- Modal error windows interrupting work.
 
-## 3. Ograniczenia
+## 3. Constraints
 
-- Rust stable (zainstalowany: cargo 1.91). Windows x64. Jeden plik `.exe`, bez runtime'ów i zewnętrznych programów.
-- Mikrofon docelowy: Ünicode USB Mic (USB); musi działać z dowolnym urządzeniem wejściowym.
-- API: `POST https://api.elevenlabs.io/v1/speech-to-text`, nagłówek `xi-api-key`, multipart (`model_id`, `file`, `file_format` = `pcm_s16le_16` | `other`, opcjonalnie `language_code`, `tag_audio_events`, `timestamps_granularity`).
-- Webhook: HTTP POST JSON UTF-8; sukces = 2xx.
-- Użytkownik ma inne skrypty AHK: zajęte `^!q`, `^+r`, `F13`, `F14`. Domyślny skrót `Ctrl+Alt+R` jest wolny.
+- Rust stable (installed: cargo 1.91). Windows x64. A single `.exe` file, no runtimes or external programs.
+- Reference microphone: any USB microphone; it must work with any input device.
+- API: `POST https://api.elevenlabs.io/v1/speech-to-text`, header `xi-api-key`, multipart (`model_id`, `file`, `file_format` = `pcm_s16le_16` | `other`, optionally `language_code`, `tag_audio_events`, `timestamps_granularity`).
+- Webhook: HTTP POST JSON UTF-8; success = 2xx.
+- The user has other AHK scripts: `^!q`, `^+r`, `F13`, `F14` are taken. The default shortcut `Ctrl+Alt+R` is free.
 
-## 4. Rozważone podejścia (decyzja użytkownika)
+## 4. Approaches considered (user decision)
 
-| Podejście | Za | Przeciw |
+| Approach | Pros | Cons |
 |---|---|---|
-| A. Wzmocniony AHK | najszybciej | dalej ffmpeg/curl, hack z Ctrl+C, słaba testowalność |
-| **B. Natywna aplikacja (wybrane)** | stabilność, WASAPI, bezpieczne sekrety, kolejka, testy | najwięcej pracy na start |
-| C. Chudy klient + logika w n8n | klucz poza laptopem, funkcje w n8n | audio przez dodatkowy serwer, limity plików w Make, i tak potrzebna kolejka |
+| A. Hardened AHK | fastest | still ffmpeg/curl, Ctrl+C hack, poor testability |
+| **B. Native application (chosen)** | stability, WASAPI, secure secrets, queue, tests | the most work up front |
+| C. Thin client + logic in n8n | key off the laptop, features in n8n | audio through an extra server, file limits in Make, a queue is still needed |
 
-Język w B: C# vs Rust – **wybrany Rust** (mały samodzielny exe, niskie zasoby, surowy kompilator; koszt: trudniejsze GUI).
+Language for B: C# vs Rust – **Rust chosen** (small standalone exe, low resource use, strict compiler; cost: harder GUI).
 
-## 5. Architektura
+## 5. Architecture
 
-Jeden proces, trzy wątki logiczne:
+A single process, three logical threads:
 
 ```
- ┌──────────── wątek UI (event loop) ────────────┐
- │ globalny skrót · ikona w trayu · widget ·     │
- │ okno ustawień · powiadomienia                 │
+ ┌──────────── UI thread (event loop) ───────────┐
+ │ global shortcut · tray icon · widget ·        │
+ │ settings window · notifications               │
  └──────────▲───────────────────┬────────────────┘
-            │ zdarzenia (kanał)  │ komendy (kanał)
+            │ events (channel)   │ commands (channel)
  ┌──────────┴─────────┐  ┌──────▼─────────────────────────┐
- │ Recorder (wątek)   │  │ Pipeline worker (wątek/tokio)  │
- │ WASAPI → WAV na    │  │ kolejka zadań na dysku:        │
- │ dysk na bieżąco    │  │ Transcriber → Sink             │
- └────────────────────┘  │ ponawianie z backoffem         │
+ │ Recorder (thread)  │  │ Pipeline worker (thread/tokio) │
+ │ WASAPI → WAV to    │  │ on-disk job queue:             │
+ │ disk as it goes    │  │ Transcriber → Sink             │
+ └────────────────────┘  │ retries with backoff           │
                          └────────────────────────────────┘
 ```
 
-Moduły (crate binarny z wewnętrznymi modułami; podział na workspace – decyzja wykonawcy):
-- `config` – ustawienia (JSON) + walidacja zwracająca **listę wszystkich** problemów.
-- `secrets` – sekrety w Windows Credential Manager (DPAPI pod spodem).
-- `audio` – enumeracja urządzeń, nagrywanie, resampling, zapis WAV.
-- `pipeline` – kolejka zadań, maszyna stanów, ponawianie.
-- `transcribe` – trait `Transcriber` + implementacja `ElevenLabs`.
-- `sink` – trait `Sink` + implementacja `Webhook`.
-- `ui` – tray, widget, ustawienia, skrót, powiadomienia.
-- `logging` – logi plikowe z rotacją.
+Modules (a binary crate with internal modules; splitting into a workspace is the implementer's call):
+- `config` – settings (JSON) + validation returning a **list of all** problems.
+- `secrets` – secrets in Windows Credential Manager (DPAPI underneath).
+- `audio` – device enumeration, recording, resampling, WAV writing.
+- `pipeline` – job queue, state machine, retries.
+- `transcribe` – `Transcriber` trait + `ElevenLabs` implementation.
+- `sink` – `Sink` trait + `Webhook` implementation.
+- `ui` – tray, widget, settings, shortcut, notifications.
+- `logging` – file logs with rotation.
 
-Traity `Transcriber` i `Sink` to punkty rozszerzeń pod przyszłe funkcje (lokalny Whisper, kilka webhooków, profile z różnymi skrótami/celami).
+The `Transcriber` and `Sink` traits are extension points for future features (local Whisper, multiple webhooks, profiles with different shortcuts/targets).
 
-## 6. Szczegóły
+## 6. Details
 
-### 6.1 Nagrywanie
-- WASAPI shared-mode capture przez crate `wasapi` (bezpośredni dostęp do **stabilnego ID urządzenia**).
-- **Wybór mikrofonu – trzy grupy (wymóg użytkownika):**
-  - **Preferowane** – uporządkowana lista; używany jest pierwszy podłączony z listy.
-  - **Zablokowane** – nigdy nieużywane, także awaryjnie.
-  - **Neutralne** – wszystkie pozostałe, w tym urządzenia nowe/nieznane.
-  - Urządzenia zapamiętywane po ID (z ostatnią znaną nazwą, żeby niepodłączone były widoczne na liście w ustawieniach).
-  - Widget przy starcie nagrania pokazuje krótko nazwę użytego mikrofonu (np. „REC · USB Mic”).
-  - **Brak podłączonego preferowanego mikrofonu → nagrywanie NIE startuje (decyzja użytkownika).** Pokazuje się okienko: „Żaden z preferowanych mikrofonów nie jest podłączony” + lista aktualnie podłączonych (z grupą: neutralny/zablokowany) i przyciski **„Ustawienia mikrofonów”** (otwiera okno główne od razu na sekcji mikrofonów, gdzie można zmienić grupy, w tym odblokować urządzenie) oraz **„Zamknij”**. Neutralne mikrofony nigdy nie są używane automatycznie – tylko po dodaniu ich do preferowanych. Ponowne wciśnięcie skrótu przy otwartym okienku nie otwiera drugiego, tylko je przywołuje.
-  - Ustawienia: lista wszystkich znanych mikrofonów z poziomem na żywo, przyciskami ↑/↓ (kolejność preferowanych) i wyborem grupy.
-- **Klient audio otwierany przy starcie aplikacji i przy zmianie urządzenia, ale strumień startowany dopiero skrótem** (cel < 300 ms). Mikrofon nie jest aktywny między nagraniami (ikona prywatności Windows nie świeci stale). Jeśli pomiar w spike'u pokaże, że samo `Start()` jest wolne, decyzję wraca do użytkownika (patrz §9).
-- **Jakość nagrania – wybór w ustawieniach (wymóg użytkownika):**
+### 6.1 Recording
+- WASAPI shared-mode capture via the `wasapi` crate (direct access to the **stable device ID**).
+- **Microphone selection – three groups (user requirement):**
+  - **Preferred** – an ordered list; the first connected one from the list is used.
+  - **Blocked** – never used, not even as a fallback.
+  - **Neutral** – all the rest, including new/unknown devices.
+  - Devices are remembered by ID (with the last known name, so that disconnected ones are visible in the settings list).
+  - At recording start the widget briefly shows the name of the microphone in use (e.g. "REC · USB Mic").
+  - **No preferred microphone connected → recording does NOT start (user decision).** A small window appears: "None of the preferred microphones is connected" + a list of currently connected ones (with their group: neutral/blocked) and the buttons **"Microphone settings"** (opens the main window directly on the microphones section, where the groups can be changed, including unblocking a device) and **"Close"**. Neutral microphones are never used automatically – only after being added to preferred. Pressing the shortcut again while the window is open does not open a second one, it brings the existing one forward.
+  - Settings: a list of all known microphones with a live level, ↑/↓ buttons (order of preferred) and a group selector.
+- **The audio client is opened at application start and on device change, but the stream is started only by the shortcut** (target < 300 ms). The microphone is not active between recordings (the Windows privacy indicator does not stay lit). If the spike measurement shows that `Start()` alone is slow, the decision goes back to the user (see §9).
+- **Recording quality – selectable in settings (user requirement):**
 
-  | Jakość | Plik na dysku | Wysyłka do ElevenLabs | Rozmiar |
+  | Quality | File on disk | Upload to ElevenLabs | Size |
   |---|---|---|---|
-  | **16 kHz (domyślna, zalecana)** | WAV 16-bit mono | surowe PCM, `file_format=pcm_s16le_16` (format rekomendowany przez ElevenLabs, niższe opóźnienie) | ≈ 1,9 MB/min |
-  | 24 kHz | WAV 16-bit mono | cały plik WAV, `file_format=other` | ≈ 2,9 MB/min |
-  | 48 kHz | WAV 16-bit mono | cały plik WAV, `file_format=other` | ≈ 5,8 MB/min |
+  | **16 kHz (default, recommended)** | WAV 16-bit mono | raw PCM, `file_format=pcm_s16le_16` (the format recommended by ElevenLabs, lower latency) | ≈ 1.9 MB/min |
+  | 24 kHz | WAV 16-bit mono | the whole WAV file, `file_format=other` | ≈ 2.9 MB/min |
+  | 48 kHz | WAV 16-bit mono | the whole WAV file, `file_format=other` | ≈ 5.8 MB/min |
 
-  Uzasadnienie domyślnej: pasmo do 8 kHz zawiera informację potrzebną do rozpoznania mowy; ElevenLabs wskazuje 16 kHz/16-bit/mono jako jedyny natywny format batch i „najlepszy balans” w API realtime. Wyższe jakości mają sens głównie dla odsłuchu/archiwum. W ustawieniach przy wyborze krótki opis tych kompromisów.
-  - Zmiana jakości dotyczy kolejnych nagrań; `job.json` zapisuje częstotliwość i sposób wysyłki każdego zadania, więc kolejka działa niezależnie od bieżącego ustawienia.
-- **Resampling z natywnej częstotliwości urządzenia (np. 48 kHz) obowiązkowo przez `rubato` z filtrem antyaliasingowym** (resampler sinc / FFT). Prymitywne decymowanie jest niedozwolone – aliasing pogarsza transkrypcję. Przy jakości równej częstotliwości urządzenia resampling pomijany. Downmix do mono: średnia kanałów.
-- **Zapis WAV 16-bit przyrostowo na dysk w trakcie nagrania** (`hound`) – awaria aplikacji nie traci nagrania; WAV pozostaje odtwarzalny.
-- **Bez kodowania do FLAC** (decyzja użytkownika): mniej elementów i ścieżek błędu. Przy 16 kHz wysyłane są same próbki z chunka `data` pliku WAV (offset odczytany z nagłówka, nie zakładany na sztywno 44 B).
-- Limit długości nagrania: konfigurowalny (domyślnie 30 min), po nim automatyczny stop i wysyłka.
-- Odłączenie mikrofonu w trakcie: stop, zachowanie tego co nagrane, zadanie trafia do kolejki, powiadomienie.
+  Rationale for the default: the band up to 8 kHz contains the information needed for speech recognition; ElevenLabs lists 16 kHz/16-bit/mono as the only native batch format and the "best balance" in the realtime API. Higher qualities make sense mainly for listening back/archiving. Settings show a short description of these trade-offs next to the selector.
+  - A quality change applies to subsequent recordings; `job.json` stores the sample rate and upload method of each job, so the queue works independently of the current setting.
+- **Resampling from the device's native rate (e.g. 48 kHz) must use `rubato` with an anti-aliasing filter** (sinc / FFT resampler). Naive decimation is not allowed – aliasing degrades transcription. When the quality equals the device rate, resampling is skipped. Downmix to mono: channel average.
+- **16-bit WAV written incrementally to disk during recording** (`hound`) – an application crash does not lose the recording; the WAV stays playable.
+- **No FLAC encoding** (user decision): fewer components and error paths. At 16 kHz only the samples from the WAV file's `data` chunk are sent (offset read from the header, not hard-coded as 44 B).
+- Recording length limit: configurable (default 30 min), after which it automatically stops and sends.
+- Microphone disconnected mid-recording: stop, keep what was recorded, the job goes to the queue, notification.
 
-### 6.2 Kolejka i ponawianie (serce stabilności)
-- Katalog `%LOCALAPPDATA%\ScribeHook\jobs\<id>\` per nagranie: `audio.wav`, `job.json` (stan, próby, ostatni błąd, transkrypcja).
-- `id` = UUID v7 (sortowalny czasowo).
-- Stany: `Recording → Recorded → Transcribed → Delivered` (+ `Failed` po wyczerpaniu prób, + `Discarded`). Zapis `job.json` atomowo (zapis do pliku tymczasowego + rename).
-- **Transkrypcja zapisywana w zadaniu** – ponowienie webhooka nie wywołuje ponownie ElevenLabs (koszt).
-- Ponawiane: błędy sieci, timeouty, HTTP 408/429/5xx. Backoff: 10 s, 30 s, 2 min, 10 min, 30 min, potem co 1 h; maks. 24 h, potem `Failed`. 4xx (poza 408/429) → od razu `Failed` (zły klucz/URL – ponawianie nic nie da).
-- Po starcie aplikacji: wznowienie wszystkich niedokończonych zadań; `Recording` bez działającego nagrania → `Recorded` (to, co zapisane).
-- Zadania przetwarzane po kolei (FIFO), jedno naraz.
-- Sukces → przeniesienie do archiwum (jeśli włączone, §6.8a) albo usunięcie katalogu zadania. `Discarded` → usunięcie od razu. Pełne reguły usuwania: §6.2a.
-- **`Failed` nigdy nie jest usuwane automatycznie** (anty-cel: utracone nagranie) – tylko ręcznie „Usuń” z menu. Gdy zadania `Failed` są starsze niż N dni (domyślnie 7), ikona traya i powiadomienie o tym przypominają.
-- Każde `Failed` ma przyczynę: `Config` (401/403/404, brak klucza/URL), `Content` (pusta transkrypcja, 4xx dotyczące pliku), `Exhausted` (wyczerpane ponawianie). **Zapis zmienionych ustawień (klucz, URL, model) automatycznie wznawia zadania `Failed/Config`**; pozostałe – ręcznie „Ponów” (pojedynczo lub wszystkie). Tabela kod HTTP → klasa błędu w jednym miejscu.
+### 6.2 Queue and retries (the heart of stability)
+- Directory `%LOCALAPPDATA%\ScribeHook\jobs\<id>\` per recording: `audio.wav`, `job.json` (state, attempts, last error, transcription).
+- `id` = UUID v7 (time-sortable).
+- States: `Recording → Recorded → Transcribed → Delivered` (+ `Failed` after retries are exhausted, + `Discarded`). `job.json` is written atomically (write to a temporary file + rename).
+- **The transcription is stored in the job** – retrying the webhook does not call ElevenLabs again (cost).
+- Retried: network errors, timeouts, HTTP 408/429/5xx. Backoff: 10 s, 30 s, 2 min, 10 min, 30 min, then every 1 h; max 24 h, then `Failed`. 4xx (other than 408/429) → `Failed` immediately (bad key/URL – retrying will not help).
+- After application start: resume all unfinished jobs; `Recording` with no recording in progress → `Recorded` (whatever was saved).
+- Jobs are processed in order (FIFO), one at a time.
+- Success → move to the archive (if enabled, §6.8a) or delete the job directory. `Discarded` → deleted immediately. Full deletion rules: §6.2a.
+- **`Failed` is never deleted automatically** (anti-goal: a lost recording) – only manually via "Delete" from the menu. When `Failed` jobs are older than N days (default 7), the tray icon and a notification remind about it.
+- Every `Failed` has a cause: `Config` (401/403/404, missing key/URL), `Content` (empty transcription, 4xx concerning the file), `Exhausted` (retries used up). **Saving changed settings (key, URL, model) automatically resumes `Failed/Config` jobs**; the others – manually via "Retry" (one by one or all). The HTTP code → error class table lives in one place.
 
-### 6.2a Reguły usuwania (zebrane w jednym miejscu)
+### 6.2a Deletion rules (collected in one place)
 
-Zasada: **automatycznie znika tylko to, co dotarło do celu, co użytkownik sam odrzucił, albo co wypadło z archiwum według jego limitów.**
+Principle: **only what reached its target, what the user discarded themselves, or what fell out of the archive according to their limits disappears automatically.**
 
-| Sytuacja | Co | Kiedy |
+| Situation | What | When |
 |---|---|---|
-| Dostarczone (2xx) | katalog zadania | od razu; przy włączonym archiwum – przeniesienie do archiwum zamiast usunięcia |
-| „Odrzuć” | nagranie | od razu, nic nie jest wysyłane |
-| `Failed` | nic automatycznie | tylko ręcznie; przypomnienie po 7 dniach |
-| Awaria / restart w trakcie nagrania | nic | zapisany fragment trafia do kolejki |
-| Brak miejsca (blokada) | nic | aplikacja nigdy nie zwalnia miejsca kosztem kolejki |
-| **Nagrania testowe** (np. „Test ElevenLabs” w ustawieniach) | nagranie i odpowiedź | **od razu po teście**; nigdy nie trafiają do kolejki, archiwum ani na webhook |
-| Archiwum | najstarsze wpisy | według limitu dni LUB liczby wpisów (§6.8a) |
-| Logi | pliki logów | po 14 dniach |
+| Delivered (2xx) | job directory | immediately; with the archive enabled – moved to the archive instead of deleted |
+| "Discard" | the recording | immediately, nothing is sent |
+| `Failed` | nothing automatically | manually only; reminder after 7 days |
+| Crash / restart during recording | nothing | the saved fragment goes to the queue |
+| Out of disk space (block) | nothing | the application never frees space at the expense of the queue |
+| **Test recordings** (e.g. "Test ElevenLabs" in settings) | the recording and the response | **immediately after the test**; they never go to the queue, the archive or the webhook |
+| Archive | oldest entries | by the limit of days OR number of entries (§6.8a) |
+| Logs | log files | after 14 days |
 
-- **Ręczne „Usuń”** (menu traya / zakładka statusu): potwierdzenie przy każdej pojedynczej notatce `Failed`; dodatkowo **„Usuń wszystkie błędne (N)”** z liczbą w potwierdzeniu. To samo dla wpisów archiwum („Usuń”, „Wyczyść archiwum (N)”).
-- **Sposób usuwania:** zwykłe usunięcie z pominięciem Kosza. Bez bezpiecznego nadpisywania (na SSD nie daje gwarancji); ochrona treści na dysku = przyszłe szyfrowanie plików (poza zakresem).
-- Wszystkie reguły w kodzie w jednym module (`retention`) – jedna tabela polityk, a nie rozproszone `if`-y.
+- **Manual "Delete"** (tray menu / status tab): confirmation for every single `Failed` note; additionally **"Delete all failed (N)"** with the count in the confirmation. The same for archive entries ("Delete", "Clear archive (N)").
+- **Deletion method:** plain deletion bypassing the Recycle Bin. No secure overwriting (it gives no guarantee on SSDs); protecting content on disk = future file encryption (out of scope).
+- All rules live in one module (`retention`) – a single policy table, not scattered `if`s.
 
-### 6.3 Transkrypcja (ElevenLabs)
-- `reqwest` (rustls), multipart; `model_id` (domyślnie `scribe_v1`), `language_code` (puste = autodetekcja), `tag_audio_events=false`, `timestamps_granularity=none`.
-- Timeouty: połączenie 15 s, całość zależna od długości nagrania (min. 120 s).
-- Pusta transkrypcja → zadanie `Failed` z komunikatem „pusta transkrypcja” (audio zachowane).
+### 6.3 Transcription (ElevenLabs)
+- `reqwest` (rustls), multipart; `model_id` (default `scribe_v1`), `language_code` (empty = autodetect), `tag_audio_events=false`, `timestamps_granularity=none`.
+- Timeouts: connection 15 s, total depends on the recording length (min. 120 s).
+- Empty transcription → job `Failed` with the message "empty transcription" (audio kept).
 
 ### 6.4 Webhook
-Payload (zgodny wstecznie z prototypem – pierwsze cztery pola bez zmian):
+Payload (backward compatible with the prototype – the first four fields unchanged):
 ```json
 {
   "text": "…",
@@ -159,95 +159,96 @@ Payload (zgodny wstecznie z prototypem – pierwsze cztery pola bez zmian):
   "app_version": "0.1.0"
 }
 ```
-- Nagłówki: `Content-Type: application/json; charset=utf-8`, `Idempotency-Key: <id>`.
-- **Opcjonalny podpis HMAC** (gdy ustawiony sekret): `X-ScribeHook-Timestamp: <unix>`, `X-ScribeHook-Signature: sha256=<hex(HMAC_SHA256(secret, timestamp + "." + body))>`. Instrukcja weryfikacji w n8n w README.
-- `source` konfigurowalny.
-- Żaden scenariusz Make/n8n nie odbiera jeszcze danych z prototypu (potwierdzone przez użytkownika) – zmiana `source` i nowe pola/nagłówki nie wymagają migracji po stronie odbiorcy.
+- Headers: `Content-Type: application/json; charset=utf-8`, `Idempotency-Key: <id>`.
+- **Optional HMAC signature** (when a secret is set): `X-ScribeHook-Timestamp: <unix>`, `X-ScribeHook-Signature: sha256=<hex(HMAC_SHA256(secret, timestamp + "." + body))>`. Verification instructions for n8n in the README.
+- `source` is configurable.
+- No Make/n8n scenario receives data from the prototype yet (confirmed by the user) – changing `source` and the new fields/headers requires no migration on the receiver's side.
 
-### 6.5 Sekrety i prywatność
-- Klucz ElevenLabs, URL webhooka i sekret HMAC w **Windows Credential Manager** (crate `keyring`), nigdy w `settings.json`.
-- Logi: nigdy sekrety, nigdy treść transkrypcji; URL webhooka maskowany (tylko host).
-- Audio i transkrypcje tylko w `%LOCALAPPDATA%\ScribeHook` (ACL per użytkownik); po dostarczeniu usuwane albo przenoszone do archiwum z limitem (§6.2a, §6.8a). Archiwum oznacza świadome przechowywanie treści notatek na dysku. Szyfrowanie plików audio na dysku – poza zakresem (opcja na później).
-- HTTPS wymuszony dla ElevenLabs; dla webhooka ostrzeżenie w ustawieniach przy `http://`.
+### 6.5 Secrets and privacy
+- ElevenLabs key, webhook URL and HMAC secret in **Windows Credential Manager** (the `keyring` crate), never in `settings.json`.
+- Logs: never secrets, never transcription content; the webhook URL is masked (host only).
+- Audio and transcriptions only in `%LOCALAPPDATA%\ScribeHook` (per-user ACL); after delivery they are deleted or moved to the archive with a limit (§6.2a, §6.8a). The archive means deliberately keeping note content on disk. Encrypting audio files on disk – out of scope (an option for later).
+- HTTPS enforced for ElevenLabs; for the webhook, a warning in settings on `http://`.
 
-### 6.6 Ustawienia i pierwsze uruchomienie
-- `%LOCALAPPDATA%\ScribeHook\settings.json` (nie-sekretne): skrót, grupy mikrofonów (ID + ostatnia nazwa), język, model, source, limity, retencja, flagi okna i startu, pozycje i rozmiary okien (widget, okno główne, okienko braku mikrofonu), `schema_version` ustawień (migracje).
-- Pierwsze uruchomienie lub błędna konfiguracja → otwiera się okno ustawień z **listą wszystkich problemów naraz** (wymóg użytkownika).
-- Okno ustawień: lista mikrofonów w trzech grupach (§6.1) + **wskaźnik poziomu na żywo**, pola sekretów (maskowane), skrót (pole „naciśnij kombinację” – lub tekst, decyzja wykonawcy), język, „Test ElevenLabs” (krótkie nagranie testowe → pokazuje transkrypcję), „Test webhooka” (wysyła payload z `"test": true`), flagi okna i startu (poniżej).
-- Ustawienia działają bez restartu aplikacji.
-- **Flagi okna i startu (wymóg użytkownika, każda osobno włączana w ustawieniach):**
-  - **Start z Windows** – wpis w `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (bez uprawnień administratora); aplikacja przy włączaniu flagi zapisuje aktualną ścieżkę exe i poprawia ją przy starcie, jeśli plik przeniesiono.
-  - **Start zminimalizowany** – po uruchomieniu żadne okno się nie pokazuje, aplikacja od razu działa w trayu (skrót aktywny). Wyjątek: brakująca/błędna konfiguracja zawsze otwiera okno z listą problemów.
-  - **Zamknięcie okna = minimalizacja do traya** – przycisk ✕ chowa okno, aplikacja działa dalej; zakończenie tylko z menu traya „Wyjście”. Gdy flaga wyłączona, ✕ kończy aplikację (z potwierdzeniem, jeśli trwa nagrywanie lub kolejka nie jest pusta).
-  - Domyślnie przy pierwszym uruchomieniu: start z Windows – wyłączony (użytkownik włącza świadomie), start zminimalizowany – włączony, zamknięcie = minimalizacja – włączone.
-- Okno główne = okno ustawień z zakładką statusu (kolejka, ostatnie błędy); otwierane z traya lub dwuklikiem ikony.
+### 6.6 Settings and first run
+- `%LOCALAPPDATA%\ScribeHook\settings.json` (non-secret): shortcut, microphone groups (ID + last name), language, model, source, limits, retention, window and startup flags, window positions and sizes (widget, main window, missing-microphone window), settings `schema_version` (migrations).
+- First run or invalid configuration → the settings window opens with a **list of all problems at once** (user requirement).
+- Settings window: microphone list in three groups (§6.1) + **live level indicator**, secret fields (masked), shortcut (a "press the combination" field – or text, the implementer's call), language, "Test ElevenLabs" (a short test recording → shows the transcription), "Test webhook" (sends a payload with `"test": true`), window and startup flags (below).
+- Settings take effect without restarting the application.
+- **Window and startup flags (user requirement, each enabled separately in settings):**
+  - **Start with Windows** – an entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (no administrator rights); when the flag is enabled the application stores the current exe path and corrects it at startup if the file was moved.
+  - **Start minimized** – after launch no window is shown, the application goes straight to the tray (shortcut active). Exception: missing/invalid configuration always opens the window with the list of problems.
+  - **Closing the window = minimize to tray** – the ✕ button hides the window and the application keeps running; exit only from the tray menu "Quit". When the flag is off, ✕ quits the application (with confirmation if recording is in progress or the queue is not empty).
+  - Defaults on first run: start with Windows – off (the user enables it deliberately), start minimized – on, close = minimize – on.
+- Main window = the settings window with a status tab (queue, recent errors); opened from the tray or by double-clicking the icon.
 
-### 6.7 Widget i tray
-- Widget: mały, bez ramki, zawsze na wierzchu, półprzezroczysty ciemny, domyślnie prawy dolny róg obszaru roboczego, **nigdy nie przejmuje fokusu**.
-  - „Uruchamianie…” (żółty) → `● REC 00:00` (czerwony, od momentu realnego zapisu) → po stopie: „Zapisano – przetwarzam” → znika po ~1,5 s.
-  - Przyciski: **„Zatrzymaj i wyślij”** (= skrót), **„Odrzuć”** (stop, usunięcie, bez wysyłki).
-- **Zmiana względem prototypu (moja decyzja):** po stopie widget nie blokuje się na czas transkrypcji/wysyłki – praca idzie w tle przez kolejkę, a skrót od razu pozwala nagrać kolejną notatkę. Status przetwarzania: ikona traya (normalna / przetwarzanie / błąd) + powiadomienie Windows przy sukcesie (opcjonalne) i błędzie.
-- **Pozycje okien zapamiętywane między uruchomieniami (wymóg użytkownika):** widget, okno główne (pozycja + rozmiar + ostatnia zakładka) i okienko braku mikrofonu. Zapis do `settings.json` po zakończeniu przeciągania/zmiany rozmiaru (z opóźnieniem ~500 ms, nie przy każdym pikselu) oraz przy wyjściu. Przy odtwarzaniu: jeśli zapisana pozycja nie mieści się na żadnym obecnym monitorze (odłączony monitor, zmiana rozdzielczości/DPI), okno wraca do pozycji domyślnej na monitorze głównym; pozycje zapisywane w pikselach fizycznych razem z identyfikatorem monitora. Opcja w menu traya „Przywróć domyślną pozycję widgetu”.
-- Menu traya: Nagraj/Zatrzymaj · Kolejka (N oczekujących, M błędów) → Ponów wszystkie / Otwórz folder · Ustawienia · Otwórz log · Wyjście.
-- Pojedyncza instancja (named mutex); druga instancja otwiera ustawienia pierwszej lub po prostu kończy się.
+### 6.7 Widget and tray
+- Widget: small, borderless, always on top, semi-transparent dark, bottom-right corner of the work area by default, **never takes focus**.
+  - "Starting…" (yellow) → `● REC 00:00` (red, from the moment of actual capture) → after stop: "Saved – processing" → disappears after ~1.5 s.
+  - Buttons: **"Stop & send"** (= the shortcut), **"Discard"** (stop, delete, no sending).
+- **Change from the prototype (designer's call):** after stop the widget does not block for the duration of transcription/sending – work proceeds in the background through the queue, and the shortcut immediately lets you record the next note. Processing status: tray icon (normal / processing / error) + a Windows notification on success (optional) and on error.
+- **Window positions remembered between runs (user requirement):** the widget, the main window (position + size + last tab) and the missing-microphone window. Saved to `settings.json` after a drag/resize ends (with a ~500 ms delay, not on every pixel) and on exit. On restore: if the saved position does not fit on any current monitor (disconnected monitor, resolution/DPI change), the window returns to the default position on the primary monitor; positions are stored in physical pixels together with a monitor identifier. Tray menu option "Reset widget position".
+- Tray menu: Record/Stop · Queue (N pending, M errors) → Retry all / Open folder · Settings · Open log · Quit.
+- Single instance (named mutex); a second instance opens the first one's settings or simply exits.
 
-### 6.8 Logi
-- `tracing` + `tracing-appender`, rotacja dzienna, 14 dni, `%LOCALAPPDATA%\ScribeHook\logs`.
-- Panic hook: zapis do logu + powiadomienie; zadania na dysku przetrwają.
+### 6.8 Logs
+- `tracing` + `tracing-appender`, daily rotation, 14 days, `%LOCALAPPDATA%\ScribeHook\logs`.
+- Panic hook: write to the log + notification; jobs on disk survive.
 
-### 6.8a Przechowywanie i wolne miejsce na dysku (wymóg użytkownika)
+### 6.8a Storage and free disk space (user requirement)
 
-**Lokalizacje**
-- **Folder roboczy** (kolejka: trwające nagranie, zadania oczekujące i `Failed`) – domyślnie `%LOCALAPPDATA%\ScribeHook\jobs`, zmienialny w ustawieniach.
-- **Archiwum (wymóg użytkownika)** – po udanym dostarczeniu zadanie trafia do archiwum zamiast być usunięte.
-  - Wpis = katalog `<folder archiwum>\YYYY-MM\<YYYY-MM-DD_HH-mm-ss>_<id>\` z `audio.wav`, `transcript.txt` (UTF-8) i `meta.json` (wysłany payload + data dostarczenia + jakość).
-  - Domyślnie: **włączone**, folder `%LOCALAPPDATA%\ScribeHook\archive`, zmienialny (te same reguły walidacji co folder roboczy, poza zakazem dysku sieciowego – dla archiwum tylko ostrzeżenie).
-  - **Limit: X dni LUB X wpisów – usuwanie odpala ten, który zostanie spełniony pierwszy (decyzja użytkownika).** Wpis jest usuwany, gdy jest starszy niż X dni **albo** gdy wpisów jest więcej niż X (wtedy najstarsze ponad limit). Domyślnie 30 dni / 500 wpisów (moja propozycja). Każdy z limitów można wyłączyć (0 = bez limitu); oba wyłączone → ostrzeżenie w ustawieniach o nieograniczonym wzroście.
-  - Sprzątanie: przy starcie, po każdym dodaniu wpisu i raz na dobę.
-  - Przeniesienie do archiwum na tym samym wolumenie = rename; na innym = kopia + weryfikacja + usunięcie zadania. Błąd archiwizacji nie cofa dostarczenia: zadanie zostaje w folderze roboczym jako `Delivered` + ostrzeżenie, ponowna próba przy następnym sprzątaniu.
-  - Przy ostrzeżeniu o niskim miejscu powiadomienie podaje rozmiar archiwum i oferuje „Otwórz archiwum” – bez automatycznego czyszczenia.
-- Walidacja folderu przy wyborze: zapisywalny; **dysk sieciowy odrzucany dla folderu roboczego**; ostrzeżenie dla folderów synchronizowanych z chmurą (OneDrive/Dropbox/Google Drive – wykrycie po znanych ścieżkach/zmiennych środowiskowych, np. `%OneDrive%`).
-- Zmiana folderu roboczego: przeniesienie kolejki tylko w stanie bezczynności; ten sam wolumen → rename, inny → kopia + weryfikacja (rozmiar/sumy) + usunięcie źródła.
+**Locations**
+- **Working folder** (the queue: recording in progress, pending jobs and `Failed`) – by default `%LOCALAPPDATA%\ScribeHook\jobs`, changeable in settings.
+- **Archive (user requirement)** – after successful delivery the job goes to the archive instead of being deleted.
+  - Entry = directory `<archive folder>\YYYY-MM\<YYYY-MM-DD_HH-mm-ss>_<id>\` containing `audio.wav`, `transcript.txt` (UTF-8) and `meta.json` (the sent payload + delivery date + quality).
+  - Default: **enabled**, folder `%LOCALAPPDATA%\ScribeHook\archive`, changeable (the same validation rules as the working folder, except the network-drive ban – for the archive only a warning).
+  - **Limit: X days OR X entries – deletion fires on whichever is met first (user decision).** An entry is deleted when it is older than X days **or** when there are more than X entries (then the oldest beyond the limit). Default 30 days / 500 entries (designer's call). Either limit can be disabled (0 = no limit); with both disabled, a warning in settings about unbounded growth.
+  - Cleanup: at startup, after each entry is added, and once a day.
+  - Moving to the archive on the same volume = rename; on a different one = copy + verification + deleting the job. An archiving error does not undo delivery: the job stays in the working folder as `Delivered` + a warning, retried at the next cleanup.
+  - On a low-space warning the notification gives the archive size and offers "Open archive" – with no automatic cleanup.
+- Folder validation on selection: writable; **network drive rejected for the working folder**; warning for cloud-synced folders (OneDrive/Dropbox/Google Drive – detected by known paths/environment variables, e.g. `%OneDrive%`).
+- Changing the working folder: the queue is moved only when idle; same volume → rename, different → copy + verification (size/checksums) + deleting the source.
 
-**Zapotrzebowanie:** WAV mono 16-bit ≈ 1,9 / 2,9 / 5,8 MB/min (16 / 24 / 48 kHz); brak plików pośrednich (bez FLAC). Najgorszy przypadek przy limicie 30 min: ≈ 58 / 86 / 173 MB na zadanie.
+**Space requirements:** mono 16-bit WAV ≈ 1.9 / 2.9 / 5.8 MB/min (16 / 24 / 48 kHz); no intermediate files (no FLAC). Worst case at the 30 min limit: ≈ 58 / 86 / 173 MB per job.
 
-**Dwa progi wolnego miejsca (decyzja użytkownika):**
-- **Ostrzeżenie** – stała wartość, domyślnie **2 GB**: żółta ikona traya + powiadomienie; nagrywanie dalej możliwe.
-- **Blokada** – tryb do wyboru w ustawieniach:
-  - **Stała wartość** – domyślnie **500 MB** (wartość użytkownika; tryb domyślny),
-  - **Obliczana z limitu nagrania** – 2 × najgorszy przypadek jednego zadania przy **bieżącej jakości** (MB/min jakości × limit min × 2; przy 30 min: ≈ 115 / 173 / 346 MB dla 16 / 24 / 48 kHz), nigdy poniżej 200 MB (moja decyzja – minimum bezpieczeństwa dla systemu).
-  - Poniżej blokady: nowe nagranie nie startuje (okienko z informacją i przyciskiem „Otwórz folder roboczy”); trwające nagranie jest automatycznie zatrzymywane, zapisywane i trafia do kolejki + powiadomienie.
-- Walidacja: próg ostrzeżenia musi być większy od (obliczonej) blokady – inaczej błąd w zbiorczej liście problemów ustawień. Ustawienia pokazują obliczoną wartość blokady na żywo.
-- Sprawdzanie: przy starcie, przed każdym nagraniem, co 30 s w trakcie nagrania, co 5 min gdy kolejka nie jest pusta; dla każdego wolumenu z folderem roboczym/archiwum.
+**Two free-space thresholds (user decision):**
+- **Warning** – a fixed value, default **2 GB**: yellow tray icon + notification; recording remains possible.
+- **Block** – a mode selectable in settings:
+  - **Fixed value** – default **500 MB** (the user's value; the default mode),
+  - **Computed from the recording limit** – 2 × the worst case of a single job at the **current quality** (MB/min of the quality × limit in min × 2; at 30 min: ≈ 115 / 173 / 346 MB for 16 / 24 / 48 kHz), never below 200 MB (designer's call – a safety minimum for the system).
+  - Below the block: a new recording does not start (a window with the information and an "Open working folder" button); a recording in progress is stopped automatically, saved and goes to the queue + notification.
+- Validation: the warning threshold must be greater than the (computed) block – otherwise an error in the combined list of settings problems. Settings show the computed block value live.
+- Checks: at startup, before each recording, every 30 s during recording, every 5 min while the queue is not empty; for each volume holding a working folder/archive.
 
-### 6.8b Język interfejsu (wymóg użytkownika)
-- Wszystkie teksty aplikacji (widget, menu traya, okno główne/ustawienia, okienka, powiadomienia, komunikaty błędów i walidacji) **po polsku i po angielsku**.
-- Wybór w ustawieniach: **Polski / English / Systemowy** (domyślnie Systemowy: polski, gdy język interfejsu Windows to polski, w innym razie angielski). Zmiana działa od razu, bez restartu.
-- Rdzeń (konfiguracja, kolejka, transkrypcja, webhook) **nie zwraca gotowych zdań**, tylko kody/enumy z parametrami (np. `Problem::ApiKeyMissing`, `StageError { class, http_status, detail }`); tłumaczy je wyłącznie warstwa UI. Dzięki temu dodanie trzeciego języka nie dotyka logiki.
-- Teksty w jednym module (`i18n`): enum kluczy + tabela per język sprawdzana przez kompilator (brak tłumaczenia = błąd kompilacji, nie pusty napis w aplikacji).
-- Niezależne od języka interfejsu: język transkrypcji (`language_code` dla ElevenLabs), treść wysyłana na webhook, logi (zawsze po angielsku – łatwiejsze szukanie błędów).
+### 6.8b UI language (user requirement)
+- All application texts (widget, tray menu, main window/settings, windows, notifications, error and validation messages) **in English and Polish**.
+- Selection in settings: **English / Polski / System** (default **English**; "System" = Polish when the Windows UI language is Polish, otherwise English). A change takes effect immediately, without restart.
+- Project documents are written in English.
+- The core (configuration, queue, transcription, webhook) **does not return ready-made sentences**, only codes/enums with parameters (e.g. `Problem::ApiKeyMissing`, `StageError { class, http_status, detail }`); only the UI layer translates them. This way adding a third language does not touch the logic.
+- Texts live in one module (`i18n`): a key enum + a per-language table checked by the compiler (a missing translation = a compile error, not an empty string in the application).
+- Independent of the UI language: the transcription language (`language_code` for ElevenLabs), the content sent to the webhook, logs (always in English – easier error searching).
 
-### 6.9 Stos UI (ryzyko techniczne nr 1)
-Propozycja: `winit` + `egui` (przez `eframe` lub ręczną integrację) + `tray-icon` + `global-hotkey` (crate'y z ekosystemu Tauri) we wspólnej pętli zdarzeń; widget jako okno z `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` (ustawiane przez `windows`/`raw-window-handle`, jeśli winit nie wystawia).
+### 6.9 UI stack (technical risk no. 1)
+Proposal: `winit` + `egui` (via `eframe` or manual integration) + `tray-icon` + `global-hotkey` (crates from the Tauri ecosystem) in a shared event loop; the widget as a window with `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` (set via `windows`/`raw-window-handle` if winit does not expose it).
 
-**Faza 0 – spike (wyrzucany):** jedna pętla zdarzeń z trayem, globalnym skrótem, widgetem bez fokusu (sprawdzić w Notatniku, że pisanie nie jest przerywane), oknem ustawień otwieranym/zamykanym bez kończenia aplikacji, oraz pomiar czasu startu WASAPI. Jeśli integracja egui/eframe okaże się krucha, alternatywa: widget i ustawienia w czystym Win32 (`windows` crate) – wybór należy do wykonawcy na podstawie spike'u, z krótką notatką w repo.
+**Phase 0 – spike (throwaway):** one event loop with a tray, a global shortcut, a widget without focus (check in Notepad that typing is not interrupted), a settings window that opens/closes without ending the application, and a measurement of the WASAPI start time. If the egui/eframe integration turns out to be brittle, the alternative: widget and settings in pure Win32 (the `windows` crate) – the choice belongs to the implementer based on the spike, with a short note in the repo.
 
-## 7. Testy
-- Jednostkowe: walidacja konfiguracji (wszystkie błędy naraz), maszyna stanów zadań, harmonogram backoffu, klasyfikacja błędów (ponawialny / nie), budowa payloadu i escapowanie UTF-8, podpis HMAC (wektor testowy), migracje `settings.json`.
-- Integracyjne: `wiremock` udający ElevenLabs i webhook (sukces, 429, 500, 401, timeout, pusta transkrypcja), wznowienie kolejki po „restarcie” (nowa instancja workera na tym samym katalogu).
-- Audio: resampling 48→16/24 kHz na wygenerowanym sinusie (brak aliasingu – sygnał powyżej nowego Nyquista wytłumiony), poprawny odczyt offsetu chunka `data`, długość nagrania po resamplingu; nagrywanie z prawdziwego mikrofonu – lista kontrolna ręczna.
-- Lista kontrolna ręczna w repo: fokus, przeciąganie, odłączenie mikrofonu, brak sieci → powrót sieci, restart komputera z zadaniem w kolejce.
+## 7. Tests
+- Unit: configuration validation (all errors at once), job state machine, backoff schedule, error classification (retryable / not), payload construction and UTF-8 escaping, HMAC signature (test vector), `settings.json` migrations.
+- Integration: `wiremock` imitating ElevenLabs and the webhook (success, 429, 500, 401, timeout, empty transcription), queue resumption after a "restart" (a new worker instance on the same directory).
+- Audio: resampling 48→16/24 kHz on a generated sine (no aliasing – the signal above the new Nyquist is attenuated), correct reading of the `data` chunk offset, recording length after resampling; recording from a real microphone – a manual checklist.
+- Manual checklist in the repo: focus, dragging, microphone disconnect, no network → network back, computer restart with a job in the queue.
 
-## 8. Repozytorium i dystrybucja
-- Repo git w `<repo>` (dziś nie jest repozytorium – do zainicjowania). Prototyp AHK przeniesiony do `prototype/` jako referencja.
-- `cargo build --release`, `windows_subsystem = "windows"`, ikona i manifest (DPI-aware, `asInvoker`).
-- Wynik: jeden `scribehook.exe`. Instalacja = skopiowanie + włączenie autostartu w ustawieniach.
+## 8. Repository and distribution
+- Git repo in `<repo>` (not a repository today – to be initialized). The AHK prototype moved to `prototype/` as a reference.
+- `cargo build --release`, `windows_subsystem = "windows"`, icon and manifest (DPI-aware, `asInvoker`).
+- Output: a single `scribehook.exe`. Installation = copying + enabling autostart in settings.
 
-## 9. Decyzje pozostawione wykonawcy
-- Podział na moduły vs workspace; wybór konkretnego resamplera; dokładne wersje crate'ów.
-- egui vs czysty Win32 dla UI – na podstawie spike'u (Faza 0).
-- Format pola skrótu w ustawieniach.
-- Jeśli spike pokaże, że start strumienia WASAPI przekracza ~300 ms nawet z wcześniej otwartym klientem: **wrócić do użytkownika** z wyborem „mikrofon stale otwarty (szybciej, ikona prywatności świeci)” vs „akceptujemy opóźnienie + sygnał dźwiękowy”.
+## 9. Decisions left to the implementer
+- Modules vs workspace split; the choice of a specific resampler; exact crate versions.
+- egui vs pure Win32 for the UI – based on the spike (Phase 0).
+- Format of the shortcut field in settings.
+- If the spike shows that the WASAPI stream start exceeds ~300 ms even with a pre-opened client: **go back to the user** with the choice "microphone always open (faster, privacy indicator lit)" vs "we accept the delay + an audible signal".
 
-## 10. Co dalej (poza tym projektem)
-Kolejne iteracje użytkownika nieznane w chwili pisania; architektura zakłada: profile (różne skróty → różne webhooki/języki), dodatkowi dostawcy transkrypcji, akcje po transkrypcji (np. schowek), historia notatek.
+## 10. What next (outside this design)
+The user's further iterations are unknown at the time of writing; the architecture assumes: profiles (different shortcuts → different webhooks/languages), additional transcription providers, post-transcription actions (e.g. clipboard), note history.
