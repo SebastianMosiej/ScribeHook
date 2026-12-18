@@ -165,6 +165,25 @@ Payload (zgodny wstecznie z prototypem – pierwsze cztery pola bez zmian):
 - `tracing` + `tracing-appender`, rotacja dzienna, 14 dni, `%LOCALAPPDATA%\ScribeHook\logs`.
 - Panic hook: zapis do logu + powiadomienie; zadania na dysku przetrwają.
 
+### 6.8a Przechowywanie i wolne miejsce na dysku (wymóg użytkownika)
+
+**Lokalizacje**
+- **Folder roboczy** (kolejka: trwające nagranie, zadania oczekujące i `Failed`) – domyślnie `%LOCALAPPDATA%\ScribeHook\jobs`, zmienialny w ustawieniach.
+- **Archiwum** (kopia audio + transkrypcji po udanym dostarczeniu) – **OTWARTE: czy w ogóle potrzebne** (pytanie do użytkownika). Jeśli tak: domyślnie wyłączone, osobny folder, opcjonalny limit rozmiaru z usuwaniem najstarszych wpisów (dotyczy tylko dostarczonych).
+- Walidacja folderu przy wyborze: zapisywalny; **dysk sieciowy odrzucany dla folderu roboczego**; ostrzeżenie dla folderów synchronizowanych z chmurą (OneDrive/Dropbox/Google Drive – wykrycie po znanych ścieżkach/zmiennych środowiskowych, np. `%OneDrive%`).
+- Zmiana folderu roboczego: przeniesienie kolejki tylko w stanie bezczynności; ten sam wolumen → rename, inny → kopia + weryfikacja (rozmiar/sumy) + usunięcie źródła.
+
+**Zapotrzebowanie:** WAV 16 kHz mono ≈ 1,9 MB/min; po stopie chwilowo WAV + FLAC ≈ 1,5× nagrania; najgorszy przypadek przy limicie 30 min ≈ 90 MB na zadanie.
+
+**Dwa progi wolnego miejsca (decyzja użytkownika):**
+- **Ostrzeżenie** – stała wartość, domyślnie **2 GB**: żółta ikona traya + powiadomienie; nagrywanie dalej możliwe.
+- **Blokada** – tryb do wyboru w ustawieniach:
+  - **Stała wartość** – domyślnie **500 MB** (wartość użytkownika; tryb domyślny),
+  - **Obliczana z limitu nagrania** – 2 × najgorszy przypadek jednego zadania (≈ 1,9 MB/min × limit min × 1,5 × 2; przy 30 min ≈ 170 MB), nigdy poniżej 200 MB (moja decyzja – minimum bezpieczeństwa dla systemu).
+  - Poniżej blokady: nowe nagranie nie startuje (okienko z informacją i przyciskiem „Otwórz folder roboczy”); trwające nagranie jest automatycznie zatrzymywane, zapisywane i trafia do kolejki + powiadomienie.
+- Walidacja: próg ostrzeżenia musi być większy od (obliczonej) blokady – inaczej błąd w zbiorczej liście problemów ustawień. Ustawienia pokazują obliczoną wartość blokady na żywo.
+- Sprawdzanie: przy starcie, przed każdym nagraniem, co 30 s w trakcie nagrania, co 5 min gdy kolejka nie jest pusta; dla każdego wolumenu z folderem roboczym/archiwum.
+
 ### 6.9 Stos UI (ryzyko techniczne nr 1)
 Propozycja: `winit` + `egui` (przez `eframe` lub ręczną integrację) + `tray-icon` + `global-hotkey` (crate'y z ekosystemu Tauri) we wspólnej pętli zdarzeń; widget jako okno z `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` (ustawiane przez `windows`/`raw-window-handle`, jeśli winit nie wystawia).
 
