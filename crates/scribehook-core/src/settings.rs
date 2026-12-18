@@ -279,10 +279,54 @@ pub fn settings_path() -> PathBuf {
     data_root().join(SETTINGS_FILE)
 }
 
-/// `%LOCALAPPDATA%\ScribeHook`, falling back to the temp dir if unset.
+/// Folder name of the app's data root.
+pub const APP_DIR_NAME: &str = "ScribeHook";
+
+/// The app's data root, `%LOCALAPPDATA%\ScribeHook` (see [`data_root_named`]).
 pub fn data_root() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
+    data_root_named(APP_DIR_NAME)
+}
+
+/// `%LOCALAPPDATA%\<name>`, falling back to the temp dir if `LOCALAPPDATA` is unset or
+/// empty. Tools that must not touch the app's data pass their own `name`.
+pub fn data_root_named(name: &str) -> PathBuf {
+    data_root_from(std::env::var_os("LOCALAPPDATA").as_deref(), name)
+}
+
+/// [`data_root_named`] for a given `LOCALAPPDATA` value; an empty value counts as unset
+/// (it would make the root a relative path).
+fn data_root_from(local_app_data: Option<&std::ffi::OsStr>, name: &str) -> PathBuf {
+    local_app_data
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("ScribeHook")
+        .join(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn base_dir_comes_from_local_app_data() {
+        let base = Path::new("C:\\base");
+        assert_eq!(
+            data_root_from(Some(base.as_os_str()), "App"),
+            base.join("App")
+        );
+    }
+
+    #[test]
+    fn unset_or_empty_local_app_data_falls_back_to_temp() {
+        let temp = std::env::temp_dir().join("App");
+        assert_eq!(data_root_from(None, "App"), temp);
+        assert_eq!(data_root_from(Some(OsStr::new("")), "App"), temp);
+    }
+
+    #[test]
+    fn data_root_is_the_app_named_root() {
+        assert_eq!(data_root(), data_root_named(APP_DIR_NAME));
+        assert_eq!(data_root().file_name(), Some(OsStr::new("ScribeHook")));
+    }
 }
