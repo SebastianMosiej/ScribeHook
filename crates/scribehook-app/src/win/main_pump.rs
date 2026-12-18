@@ -54,6 +54,7 @@ impl Drop for MainPump {
 /// The timer callback: request a pass. Runs on the UI thread from its message loop.
 unsafe extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
     PUMPED.with(|p| {
+        // try_borrow: skip a tick rather than panic if start or drop is mid-update.
         if let Ok(p) = p.try_borrow()
             && let Some(ctx) = p.as_ref()
         {

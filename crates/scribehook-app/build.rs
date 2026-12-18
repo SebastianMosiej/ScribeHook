@@ -7,9 +7,11 @@ use std::path::Path;
 #[path = "src/glyph.rs"]
 mod glyph;
 
-/// Brand colors of the exe icon, fixed at build time: the body and the red dot. The tray
-/// takes its colors from the runtime theme instead.
+// Brand colors of the exe icon, fixed at build time; the tray takes its colors from the
+// runtime theme instead.
+/// Exe icon body color (RGBA).
 const BODY: [u8; 4] = [32, 34, 40, 255];
+/// Exe icon dot color (RGBA).
 const DOT: [u8; 4] = [222, 48, 48, 255];
 
 /// Icon sizes in pixels; Windows picks the closest one per context.

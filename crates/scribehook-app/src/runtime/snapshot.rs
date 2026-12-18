@@ -1,5 +1,6 @@
 //! What the UI reads: plain data, never transcript text.
 
+use std::path::PathBuf;
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
@@ -69,6 +70,11 @@ impl RecPhaseView {
     pub fn is_active(&self) -> bool {
         matches!(self, Self::Starting | Self::Recording { .. })
     }
+
+    /// Audio is being recorded (from `Live` on; not while starting or finishing).
+    pub fn is_live(&self) -> bool {
+        matches!(self, Self::Recording { .. })
+    }
 }
 
 impl From<&RecPhase> for RecPhaseView {
@@ -100,5 +106,5 @@ pub struct UiSnapshot {
     pub problems: Vec<Problem>,
     /// The folder holding the queue (moves with a relocation); `None` until the pipeline
     /// first reports.
-    pub store_root: Option<std::path::PathBuf>,
+    pub store_root: Option<PathBuf>,
 }

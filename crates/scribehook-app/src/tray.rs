@@ -40,7 +40,7 @@ pub fn tray_state(
     disk: DiskStatus,
     overdue_failed: usize,
 ) -> TrayState {
-    if matches!(phase, RecPhaseView::Recording { .. }) {
+    if phase.is_live() {
         TrayState::Recording
     } else if q.failed > 0 || disk == DiskStatus::Block {
         TrayState::Error
@@ -108,13 +108,18 @@ impl MenuId {
 pub enum MenuItemModel {
     /// A command.
     Item {
+        /// The command it triggers.
         id: MenuId,
+        /// Translated text.
         label: String,
+        /// Greyed out when false.
         enabled: bool,
     },
     /// A submenu with its entries.
     Submenu {
+        /// Translated title.
         label: String,
+        /// Entries inside the submenu.
         items: Vec<MenuItemModel>,
     },
     /// A separator line.
@@ -165,7 +170,8 @@ pub const TOOLTIP_MAX: usize = 127;
 /// "ScribeHook 1.0.0 – Queue (N pending, M errors)", cut to [`TOOLTIP_MAX`] UTF-16 units.
 pub fn tooltip(lang: Lang, q: &QueueSummary) -> String {
     let full = format!(
-        "ScribeHook {} – {}",
+        "{} {} – {}",
+        crate::app::ROOT_TITLE,
         env!("CARGO_PKG_VERSION"),
         i18n::queue_summary(lang, q.pending, q.failed)
     );
@@ -191,12 +197,15 @@ pub struct Tray {
     /// The entries in model order, submenu entries right after their submenu.
     handles: Vec<Handle>,
     shown_model: Vec<MenuItemModel>,
-    shown_state: TrayState,
+    /// The icon's body and dot colors: a new state or a new theme redraws it.
+    shown_colors: IconColors,
     shown_tooltip: String,
 }
 
 impl Tray {
-    /// Creates the icon with `model`, `state` and `tooltip`.
+    /// Creates the icon with `model`, `state` and `tooltip`; `theme` colors the glyph.
+    /// The menu opens on a right click; a left double-click is left to the caller's
+    /// `TrayIconEvent` handler (opening it on a left click would swallow the double-click).
     ///
     /// # Errors
     /// The icon could not be added (no taskbar, or the shell refused it).
@@ -207,23 +216,26 @@ impl Tray {
         tooltip: String,
     ) -> Result<Self, tray_icon::Error> {
         let (menu, handles) = build_menu(&model);
+        let colors = icon_colors(theme, state);
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_icon(state_icon(theme, state))
+            .with_menu_on_left_click(false)
+            .with_icon(icon(colors))
             .with_tooltip(&tooltip)
             .build()?;
         Ok(Self {
             icon,
             handles,
             shown_model: model,
-            shown_state: state,
+            shown_colors: colors,
             shown_tooltip: tooltip,
         })
     }
 
-    /// Shows `model`, `state` and `tooltip`, changing only what differs from what is shown.
-    /// The menu is rebuilt only when its structure changed; new labels (also after a
-    /// language switch) and enabled flags are set in place.
+    /// Shows `model`, `state` and `tooltip` in `theme`'s colors, changing only what differs
+    /// from what is shown. The menu's structure is fixed ([`menu_model`]): labels (also
+    /// after a language switch) and enabled flags are set in place, never by rebuilding a
+    /// menu that may be open.
     pub fn sync(
         &mut self,
         theme: &Theme,
@@ -231,11 +243,12 @@ impl Tray {
         state: TrayState,
         tooltip: String,
     ) {
-        if state != self.shown_state {
-            if let Err(e) = self.icon.set_icon(Some(state_icon(theme, state))) {
+        let colors = icon_colors(theme, state);
+        if colors != self.shown_colors {
+            if let Err(e) = self.icon.set_icon(Some(icon(colors))) {
                 tracing::warn!(error = ?e, "tray icon not updated");
             }
-            self.shown_state = state;
+            self.shown_colors = colors;
         }
         if tooltip != self.shown_tooltip {
             if let Err(e) = self.icon.set_tooltip(Some(&tooltip)) {
@@ -246,31 +259,30 @@ impl Tray {
         if model == self.shown_model {
             return;
         }
-        if shape(&model) == shape(&self.shown_model) {
-            for (handle, entry) in self.handles.iter().zip(flatten(&model)) {
-                match (handle, entry) {
-                    (Handle::Item(h), MenuItemModel::Item { label, enabled, .. }) => {
-                        h.set_text(label);
-                        h.set_enabled(*enabled);
-                    }
-                    (Handle::Submenu(h), MenuItemModel::Submenu { label, .. }) => {
-                        h.set_text(label);
-                    }
-                    _ => {}
+        debug_assert!(
+            shape(&model) == shape(&self.shown_model),
+            "menu structure changed"
+        );
+        for (handle, entry) in self.handles.iter().zip(flatten(&model)) {
+            match (handle, entry) {
+                (Handle::Item(h), MenuItemModel::Item { label, enabled, .. }) => {
+                    h.set_text(label);
+                    h.set_enabled(*enabled);
                 }
+                (Handle::Submenu(h), MenuItemModel::Submenu { label, .. }) => h.set_text(label),
+                // Separators carry nothing; kinds always match (same structure).
+                _ => {}
             }
-        } else {
-            let (menu, handles) = build_menu(&model);
-            self.icon.set_menu(Some(Box::new(menu)));
-            self.handles = handles;
         }
         self.shown_model = model;
     }
 }
 
-/// The icon for `state`: the app's glyph with the state's theme color as the dot.
-fn state_icon(theme: &Theme, state: TrayState) -> Icon {
-    const SIZE: u32 = 32;
+/// The glyph's body and dot colors.
+type IconColors = ([u8; 4], [u8; 4]);
+
+/// The colors for `state`: the theme's surface as the body, the state's token as the dot.
+fn icon_colors(theme: &Theme, state: TrayState) -> IconColors {
     let dot = match state {
         TrayState::Normal => theme.muted_text,
         TrayState::Recording => theme.recording,
@@ -278,11 +290,16 @@ fn state_icon(theme: &Theme, state: TrayState) -> Icon {
         TrayState::Warning => theme.warning,
         TrayState::Error => theme.error,
     };
-    let rgba = glyph::draw(SIZE, theme.surface.to_array(), dot.to_array()).concat();
-    Icon::from_rgba(rgba, SIZE, SIZE).expect("the glyph has SIZE×SIZE RGBA pixels")
+    (theme.surface.to_array(), dot.to_array())
 }
 
-/// The entries in the order [`Tray::handles`] keeps them.
+/// The tray icon: the app's glyph in `colors`.
+fn icon((body, dot): IconColors) -> Icon {
+    const SIZE: u32 = 32;
+    let rgba = glyph::draw(SIZE, body, dot).concat();
+    Icon::from_rgba(rgba, SIZE, SIZE).expect("the glyph has SIZE×SIZE RGBA pixels")
+}
+/// The entries in the order `Tray::handles` keeps them.
 fn flatten(model: &[MenuItemModel]) -> Vec<&MenuItemModel> {
     let mut out = Vec::new();
     for entry in model {
@@ -294,18 +311,25 @@ fn flatten(model: &[MenuItemModel]) -> Vec<&MenuItemModel> {
     out
 }
 
-/// What decides whether the native menu must be rebuilt: the kinds and ids of the entries.
-fn shape(model: &[MenuItemModel]) -> Vec<Option<Option<MenuId>>> {
+/// An entry's kind (and command), without its text.
+#[derive(Debug, PartialEq, Eq)]
+enum Kind {
+    Item(MenuId),
+    Submenu,
+    Separator,
+}
+
+/// The menu's structure: what must stay equal for labels to be set in place.
+fn shape(model: &[MenuItemModel]) -> Vec<Kind> {
     flatten(model)
         .into_iter()
         .map(|e| match e {
-            MenuItemModel::Item { id, .. } => Some(Some(*id)),
-            MenuItemModel::Submenu { .. } => Some(None),
-            MenuItemModel::Separator => None,
+            MenuItemModel::Item { id, .. } => Kind::Item(*id),
+            MenuItemModel::Submenu { .. } => Kind::Submenu,
+            MenuItemModel::Separator => Kind::Separator,
         })
         .collect()
 }
-
 /// The native menu for `model`, and its entries in [`flatten`] order.
 fn build_menu(model: &[MenuItemModel]) -> (Menu, Vec<Handle>) {
     let menu = Menu::new();
@@ -365,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn tray_state_priority_table() {
+    fn tray_state_follows_priority_order() {
         use DiskStatus::{Block, Ok, Warn};
         use TrayState as S;
         let idle = RecPhaseView::Idle;
@@ -498,6 +522,28 @@ mod tests {
             let huge = tooltip(lang, &q(usize::MAX, usize::MAX));
             assert!(huge.encode_utf16().count() <= TOOLTIP_MAX, "{huge}");
         }
+    }
+
+    #[test]
+    fn icon_colors_follow_state_and_theme() {
+        let dark = Theme::default_dark();
+        assert_eq!(
+            icon_colors(&dark, TrayState::Recording),
+            (dark.surface.to_array(), dark.recording.to_array())
+        );
+        assert_ne!(
+            icon_colors(&dark, TrayState::Normal),
+            icon_colors(&dark, TrayState::Error)
+        );
+        // Another theme with the same state must redraw the icon.
+        let other = Theme {
+            surface: dark.background,
+            ..dark
+        };
+        assert_ne!(
+            icon_colors(&dark, TrayState::Normal),
+            icon_colors(&other, TrayState::Normal)
+        );
     }
 
     #[test]

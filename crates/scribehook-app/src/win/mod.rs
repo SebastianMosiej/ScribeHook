@@ -5,6 +5,7 @@
 //! is never used. Windows are shown without activation, the widget never takes focus, and
 //! the settings window is brought to the front explicitly.
 
+pub mod main_pump;
 pub mod placement;
 pub mod widget;
 
@@ -48,7 +49,8 @@ pub fn show_no_activate(h: Hwnd) {
     }
 }
 
-/// Opens `dir` in Explorer. Failures are logged without the path.
+/// Opens `dir` in Explorer. Fire and forget: the shell shows its own error to the user and
+/// reports failure only through the return code, which is logged (never the path).
 pub fn open_folder(dir: &std::path::Path) {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -67,8 +69,9 @@ pub fn open_folder(dir: &std::path::Path) {
         )
     };
     // ShellExecuteW reports success with a value above 32.
-    if r.0 as isize <= 32 {
-        tracing::warn!(code = r.0 as isize, "folder not opened");
+    let code = r.0 as isize;
+    if code <= 32 {
+        tracing::warn!(code, "folder not opened");
     }
 }
 

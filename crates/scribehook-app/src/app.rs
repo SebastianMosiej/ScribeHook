@@ -19,12 +19,11 @@ use scribehook_core::audio::list_input_devices;
 use scribehook_core::audio::recorder::spawn_recorder;
 use scribehook_core::audio::watch::DeviceWatcher;
 use scribehook_core::clock::SystemClock;
-use scribehook_core::disk;
-use scribehook_core::disk::DiskStatus;
+use scribehook_core::disk::{self, DiskStatus};
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::logging::init_logging;
 use scribehook_core::paths::{RealFsProbe, default_log_dir, default_work_dir};
-use scribehook_core::pipeline::WorkerDeps;
+use scribehook_core::pipeline::{QueueSummary, WorkerDeps};
 use scribehook_core::secrets::{KeyringStore, SecretKey, SecretStore};
 use scribehook_core::settings::{Settings, SettingsError, load_or_recover, settings_path};
 use scribehook_core::sink::SettingsSinkResolver;
@@ -42,8 +41,8 @@ use crate::runtime::pipeline_host::{HostDeps, MAX_WAIT, PipelineCommand, Pipelin
 use crate::runtime::snapshot::{RecPhaseView, UiSnapshot};
 use crate::theme::Theme;
 use crate::tray::{self, MenuId, Tray};
-use crate::ui::main_pump::MainPump;
 use crate::ui::widget;
+use crate::win::main_pump::MainPump;
 use crate::win::{self, Hwnd, placement, widget as win_widget};
 
 /// The root (settings) window's title; also used to find its HWND.
@@ -55,6 +54,11 @@ const WIDGET_MARGIN: i32 = 16;
 /// How long startup keeps repainting while it waits for eframe to show the root once
 /// (eframe shows it after its first painted frame; only then can it be hidden for good).
 const ROOT_SETTLE: Duration = Duration::from_secs(3);
+
+/// Disk state for the tray until the background checks (Task 19) report it.
+const NO_DISK_CHECK_YET: DiskStatus = DiskStatus::Ok;
+/// Overdue failed jobs for the tray until the failed-job reminder (Task 19) counts them.
+const NO_OVERDUE_FAILED_YET: usize = 0;
 
 /// The widget's egui viewport.
 fn widget_id() -> egui::ViewportId {
@@ -381,8 +385,7 @@ impl App {
             Ok(s) => (s.phase.clone(), s.queue),
             Err(_) => return,
         };
-        // Disk state and overdue failures come with the background checks.
-        let state = tray::tray_state(&phase, &queue, DiskStatus::Ok, 0);
+        let state = tray::tray_state(&phase, &queue, NO_DISK_CHECK_YET, NO_OVERDUE_FAILED_YET);
         tray.sync(
             &self.theme,
             tray::menu_model(self.lang, &phase, &queue),
@@ -527,12 +530,12 @@ fn start_tray(
             icon_ctx.request_repaint();
         }
     }));
-    let idle = (RecPhaseView::Idle, Default::default());
+    let (phase, queue) = (RecPhaseView::Idle, QueueSummary::default());
     let tray = Tray::new(
         theme,
-        tray::menu_model(lang, &idle.0, &idle.1),
-        tray::tray_state(&idle.0, &idle.1, DiskStatus::Ok, 0),
-        tray::tooltip(lang, &idle.1),
+        tray::menu_model(lang, &phase, &queue),
+        tray::tray_state(&phase, &queue, NO_DISK_CHECK_YET, NO_OVERDUE_FAILED_YET),
+        tray::tooltip(lang, &queue),
     )
     .inspect_err(|e| tracing::error!(error = ?e, "tray icon unavailable"))
     .ok();

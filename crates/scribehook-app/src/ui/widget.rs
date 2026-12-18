@@ -60,7 +60,7 @@ pub fn draw(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Theme) 
     if ui.input(|i| i.pointer.is_moving()) {
         ui.ctx().request_repaint();
     }
-    if matches!(phase, RecPhaseView::Recording { .. }) {
+    if phase.is_live() {
         ui.ctx().request_repaint_after(TICK);
     }
     action
