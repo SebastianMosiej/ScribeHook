@@ -41,13 +41,18 @@ pub fn evaluate(free: u64, warn: u64, block: u64) -> DiskStatus {
 }
 
 /// Bytes available to the current user on the volume of `p`. If `p` does not
-/// exist yet, the nearest existing ancestor is used.
+/// exist yet (or is a file), the nearest existing directory is used; relative
+/// paths resolve against the current directory.
 pub fn free_bytes(p: &Path) -> std::io::Result<u64> {
-    let mut dir = p;
-    while !dir.exists() {
+    let abs = std::path::absolute(p).unwrap_or_default();
+    let mut dir = abs.as_path();
+    while !dir.is_dir() {
         match dir.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => dir = parent,
-            _ => break,
+            _ => {
+                dir = Path::new(".");
+                break;
+            }
         }
     }
     let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();

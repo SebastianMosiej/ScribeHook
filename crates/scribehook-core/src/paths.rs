@@ -54,12 +54,17 @@ impl FsProbe for RealFsProbe {
         is_cloud_path(p, &|k| std::env::var(k).ok())
     }
 
+    /// A crash between create and delete may leave a `.scribehook-probe-*` file.
     fn is_writable(&self, p: &Path) -> bool {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
         let name = format!(
-            ".scribehook-probe-{}-{}",
+            ".scribehook-probe-{}-{}-{}",
             std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
+            COUNTER.fetch_add(1, Ordering::Relaxed),
+            nanos
         );
         let file = p.join(name);
         match std::fs::OpenOptions::new()
@@ -77,9 +82,22 @@ impl FsProbe for RealFsProbe {
     }
 }
 
+/// Lowercased components with verbatim prefixes mapped to their plain form, so
+/// `\\?\C:\x` and `C:\x` (or `\\?\UNC\s\h` and `\\s\h`) compare equal.
 fn lower_components(p: &Path) -> Vec<String> {
+    use std::path::Prefix;
     p.components()
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .map(|c| match c {
+            Component::Prefix(pre) => match pre.kind() {
+                Prefix::VerbatimDisk(l) | Prefix::Disk(l) => format!("{}:", char::from(l)),
+                Prefix::VerbatimUNC(s, h) | Prefix::UNC(s, h) => {
+                    format!("\\\\{}\\{}", s.to_string_lossy(), h.to_string_lossy())
+                }
+                _ => c.as_os_str().to_string_lossy().into_owned(),
+            },
+            _ => c.as_os_str().to_string_lossy().into_owned(),
+        })
+        .map(|s| s.to_lowercase())
         .collect()
 }
 

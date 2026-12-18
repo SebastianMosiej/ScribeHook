@@ -33,7 +33,7 @@ fn block_from_limit_48k_30min() {
 }
 
 #[test]
-fn block_from_limit_saturates() {
+fn block_from_limit_handles_max_minutes() {
     assert_eq!(
         block_threshold(&BlockMode::FromLimit, Quality::Khz48, u32::MAX),
         48_000 * 2 * 60 * u64::from(u32::MAX) * 2
@@ -70,4 +70,16 @@ fn free_bytes_of_missing_child_uses_existing_ancestor() {
         .join("a")
         .join("b");
     assert!(free_bytes(&p).unwrap() > 0);
+}
+
+#[test]
+fn free_bytes_of_missing_relative_path_is_positive() {
+    assert!(free_bytes(std::path::Path::new("does-not-exist-xyz/sub")).unwrap() > 0);
+    assert!(free_bytes(std::path::Path::new("")).unwrap() > 0);
+}
+
+#[test]
+fn free_bytes_of_file_path_uses_its_directory() {
+    let f = tempfile::NamedTempFile::new().unwrap();
+    assert!(free_bytes(f.path()).unwrap() > 0);
 }

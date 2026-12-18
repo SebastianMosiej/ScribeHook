@@ -86,3 +86,16 @@ fn real_probe_network() {
     assert!(p.is_network(Path::new(r"\\?\UNC\server\share")));
     assert!(!p.is_network(&std::env::temp_dir()));
 }
+
+#[test]
+fn cloud_verbatim_prefix_matches_plain() {
+    let plain = env_with(&[("OneDrive", r"C:\Users\x\OneDrive")]);
+    assert!(is_cloud_path(
+        Path::new(r"\\?\C:\Users\x\OneDrive\a"),
+        &plain
+    ));
+    let verb = env_with(&[("OneDrive", r"\\?\C:\Users\x\OneDrive")]);
+    assert!(is_cloud_path(Path::new(r"C:\Users\x\OneDrive\a"), &verb));
+    let unc = env_with(&[("OneDrive", r"\\srv\share\od")]);
+    assert!(is_cloud_path(Path::new(r"\\?\UNC\srv\share\od\a"), &unc));
+}
