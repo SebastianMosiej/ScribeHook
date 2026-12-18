@@ -94,7 +94,7 @@ pub fn data_root() -> PathBuf  // %LOCALAPPDATA%\ScribeHook
 
 ---
 
-### Task 2: Secrets
+### Task 2: Secrets — ✅ done: `d7d78f8`, `c92f90d` on `feat/core`
 
 **Files:** Create `src/secrets.rs`; Test `tests/secrets.rs`
 
@@ -109,8 +109,8 @@ pub trait SecretStore: Send + Sync {
 pub struct KeyringStore;   // service "ScribeHook"
 pub struct MemoryStore;    // for tests, Mutex<HashMap>
 ```
-- [ ] **Step 1:** Tests: `memory_store_set_get_delete`; `keyring_roundtrip` marked `#[ignore]` (touches the real Credential Manager; run manually with `--ignored`) using a test service name override `KeyringStore::with_service("ScribeHook-test")`, deleting afterwards.
-- [ ] **Step 2:** Run → FAIL. **Step 3:** Implement (keyring with Windows native backend). Empty string on `set` = delete. **Step 4:** PASS (incl. `cargo test -- --ignored keyring_roundtrip` once by hand). **Step 5:** Commit `Add secret store backed by Windows Credential Manager`.
+- [x] **Step 1:** Tests: `memory_store_set_get_delete`; `keyring_roundtrip` marked `#[ignore]` (touches the real Credential Manager; run manually with `--ignored`) using a test service name override `KeyringStore::with_service("ScribeHook-test")`, deleting afterwards.
+- [x] **Step 2:** Run → FAIL. **Step 3:** Implement (keyring with Windows native backend). Empty string on `set` = delete. **Step 4:** PASS (incl. `cargo test -- --ignored keyring_roundtrip` once by hand). **Step 5:** Commit `Add secret store backed by Windows Credential Manager`.
 
 ---
 
