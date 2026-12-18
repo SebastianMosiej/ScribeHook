@@ -408,7 +408,7 @@ A `LevelMonitor` (Task 3) runs only while this tab is visible and the window is 
 
 ---
 
-### Task 14: Transcription tab + "Test ElevenLabs"
+### Task 14: Transcription tab + "Test ElevenLabs" — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/ui/tab_transcription.rs`, `runtime/test_transcription.rs`; Test `crates/scribehook-app/tests/test_transcription.rs` (wiremock + FakeSource)
 
