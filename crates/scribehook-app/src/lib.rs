@@ -4,6 +4,7 @@
 pub mod app;
 pub mod controller;
 pub mod debounce;
+mod glyph;
 pub mod hotkey;
 pub mod i18n;
 pub mod runtime;
