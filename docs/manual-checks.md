@@ -32,7 +32,8 @@ audio capture, the pipeline or delivery, and again for the desktop app.
   <id>`, `destination-secret <id>`.
 - The CLI never prints transcript text, secrets or full webhook URLs. Logs are in
   `$root\logs` (see step 16). For debugging only, `$env:RUST_LOG = "debug"` raises the log
-  level; this is unsafe for secrets because dependencies then log URLs and device names.
+  level. Privacy caps always apply on top of it: WASAPI stays off, and the HTTP, TLS and
+  credential-store crates stay at `warn`, so device names and URLs are not logged.
   Remove it with `Remove-Item Env:RUST_LOG`.
 - Ctrl+C in `run` exits between jobs; it does not interrupt a request that is already in
   flight.
