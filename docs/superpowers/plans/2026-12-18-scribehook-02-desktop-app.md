@@ -139,7 +139,7 @@ Language is passed explicitly (no global). A change in settings swaps the `Lang`
 
 ### Task 5: Theme tokens — ✅ done: `ef6e4c7`, `da1d9cd` on `feat/desktop`
 
-**Files:** Create `crates/scribehook-app/src/theme.rs`; Test unit tests
+**Files:** Create `crates/scribehook-app/src/theme.rs` (since Task 19a: `theme/mod.rs` + `theme/palettes.rs`); Test unit tests
 
 **Interfaces — Produces:**
 ```rust
@@ -151,7 +151,7 @@ pub const MIN_STATUS_DISTANCE: f32 = 60.0; pub fn srgb_distance(a: Color32, b: C
 pub fn contrast_ratio(a: Color32, b: Color32) -> f32 // WCAG relative luminance
 ```
 - [x] **Step 1:** Tests: `text_colors_meet_wcag_aa_contrast` (text and muted text on background and surface, selection text on accent: ≥ 4.5); `status_colors_pairwise_distinct` (recording/busy/success/warning/error: pairwise sRGB distance above a threshold, and each with contrast ≥ 3 against `surface`); `default_widget_alpha_matches_spike_quirk_6` (215); `contrast_ratio_extremes`; `apply_sets_the_tokens`.
-- [x] **Step 2–4:** FAIL → implement → PASS. Add a grep check to the CI task later: `Color32::(from_|[A-Z]{3,})` appears under `crates/scribehook-app/src` only in `theme.rs` (`TRANSPARENT` allowed); `build.rs` keeps its own exe-icon brand colors (documented exemption).
+- [x] **Step 2–4:** FAIL → implement → PASS. Add a grep check to the CI task later: `Color32::(from_|[A-Z]{3,})` appears under `crates/scribehook-app/src` only in `theme/` (`theme/mod.rs`, `theme/palettes.rs`; `TRANSPARENT` allowed); `build.rs` keeps its own exe-icon brand colors (documented exemption).
 - [x] **Step 5:** Commit `Add semantic theme tokens with a default dark theme`.
 
 ---
@@ -647,6 +647,17 @@ pub fn system_prefers_dark() -> bool   // HKCU\Software\Microsoft\Windows\Curren
 - [x] **Step 5:** Manual (added to `docs/manual-checks.md` as part of Task 20): switch Windows between light and dark mode while the app runs → windows, widget and tray follow within a second; Fixed ignores the switch; the choice survives a restart.
 - [x] **Step 6:** Commits: `Add theme palettes and a light default theme`, `Follow the Windows light or dark mode`, `Add the theme picker to the general tab`.
 
+**As built:**
+- `ThemeChoice::Fixed { theme }` is a struct variant (serde `tag = "mode"`: an internally tagged enum cannot hold a newtype variant of a non-struct). An unknown theme in the file (a newer version's) falls back to the default theme choice and keeps every other setting (`lenient_theme`), unlike other fields.
+- Status colors are kept apart by **OKLab** distance ≥ 0.075 (`MIN_STATUS_DISTANCE`), not the Task 5 sRGB distance 60: the sRGB measure rejected pairs that are clearly distinct and passed some that are not. Contrast limits are the Task 5 ones (text and muted ≥ 4.5 on background and surface; selection ≥ 4.5; states ≥ 3 on surface).
+- **Deviation from "never invent a color":** where no color of a palette passes, `palettes::readable` keeps a palette color's OKLab hue and chroma and moves only its lightness until it passes. Used for: every state of Everforest Light and Nord Polar Day (their pale grounds), Everforest Night's muted text, Nord Polar Night's recording red. Reported to the user; they may prefer the exact palette colors.
+- Roles taken from elsewhere in the same palette: Everforest Night's success is the light variant's green; Nord Polar Night's busy is Frost nord9; Tokyo Night Day's surface is its background (set apart by the border), its accent blue5 and its muted text blue6.
+- Display names follow the user's set: ScribeHook Light/Dark, Gruvbox Light/Dark, Tokyo Night Day/Night, Everforest Light/Night, Nord Polar Day/Polar Night. The labels are "Follow Windows" (with "In light mode"/"In dark mode") and "Always use one theme". Switching modes keeps the picks (`with_mode`): a fixed theme becomes the pick for its own mode.
+- Following Windows polls `AppsUseLightTheme` at most once a second from `App::logic` (`THEME_POLL`), as above, not `WM_SETTINGCHANGE` (spec §10.1 mentions the message; the hidden app has no window of its own to receive it). egui is given an explicit theme, so it never switches by itself. A theme change takes effect on Save, like the other settings (no live preview).
+- `Theme::default_dark()` was removed: `Theme::of(ThemeId::DefaultDark)`. One helper, `app::current_theme`, resolves the choice against the system mode.
+- The first commit's core tests were written together with the code, so no failing run was seen for them; the picker's mode test was seen failing first.
+- Commits: `e49c7a5`, `4096167`, `042f9dc`, `6e1711b` (a garbled `§`), `0183c00` (review fixes: names, Tokyo Night Day accent, a tray test that the processing, warning and error dots differ in every theme, cleanups).
+
 ---
 
 ### Task 20: README and app manual checks
@@ -662,6 +673,11 @@ pub fn system_prefers_dark() -> bool   // HKCU\Software\Microsoft\Windows\Curren
 - **Overdue failed:** make a job fail, then set the reminder days to 1 and wait a day (or edit `first_failure_at` in its `job.json` while the app is closed). After a start you should see an amber icon and one notice.
 - **Revalidation:** delete the API key in Credential Manager. Within 5 minutes, or when the main window opens, the banner shows it is missing and the hotkey opens the Status tab. Restore the key and the banner clears.
 - **Startup cleanup:** a `scribehook-test-*` folder left in `%TEMP%` is gone after a start, and the log says "leftover test recordings deleted".
+
+**From Task 19a:** README "Themes": the ten themes by their names (not translated), the default (follow Windows: ScribeHook Light / ScribeHook Dark), and the General tab choice ("Follow Windows" with a pick for each mode, or "Always use one theme"). Manual check **D16**:
+- switch Windows between light and dark mode while the app runs, with the main window hidden too: windows, widget and tray follow within about a second; "Always use one theme" ignores the switch; the choice survives a restart;
+- in each theme family (Gruvbox, Tokyo Night, Everforest, Nord, light and dark): the two dialogs, the widget text and the tray's blue, amber and red dots are readable and distinct; a light fixed theme on a dark taskbar still shows a visible tray icon;
+- a theme change does not move or resize the widget or the windows.
 
 **From Task 18:** the settings file can appear on a first run before any Save (a tab change or a window move writes it). First-run checks must not assume it is absent. Manual checks:
 - the widget, the main window (place, size, last tab) and the missing-microphone window come back after a restart;
@@ -688,7 +704,8 @@ A move within half a second of a killed process is lost by design (the save wait
   - **D13** Test ElevenLabs → text shown; no job, no archive entry, no webhook call, no file left in `%TEMP%`.
   - **D14** Test webhook per destination kind; switch destination with a job queued → it goes to the old one.
   - **D15** Computer restart with a job in the queue (no network before) → delivered after start and network.
-- [ ] **Step 1:** Write both. **Step 2:** The user runs D1–D15. Record the results in the checklist (✅/❌ + notes); fix the failures in follow-up commits before Task 21's release step.
+  - **D16** Themes and following Windows (see From Task 19a).
+- [ ] **Step 1:** Write both. **Step 2:** The user runs D1–D16. Record the results in the checklist (✅/❌ + notes); fix the failures in follow-up commits before Task 21's release step.
 - [ ] **Step 3:** Commit `Document the desktop app and its manual checks`.
 
 ---
@@ -699,12 +716,12 @@ A move within half a second of a killed process is lost by design (the save wait
 
 **From Task 16:** if a package or installer is ever added, it removes `HKCU\Software\Classes\AppUserModelId\ScribeHook` on uninstall and can ship an icon for its `IconUri`.
 
-- `ci.yml` (push + pull_request, `windows-latest`): toolchain from `rust-toolchain.toml`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (hardware/Credential-Manager tests stay `#[ignore]`d); the "colors only in theme.rs" grep check from Task 5 (`Color32::(from_|[A-Z]{3,})` outside `theme.rs`, `TRANSPARENT` allowed). Cache `~/.cargo` and `target` (`Swatinem/rust-cache`), and pin actions by version.
+- `ci.yml` (push + pull_request, `windows-latest`): toolchain from `rust-toolchain.toml`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (hardware/Credential-Manager tests stay `#[ignore]`d); the "colors only in the theme module" grep check from Task 5 (`Color32::(from_|[A-Z]{3,})` outside `crates/scribehook-app/src/theme/`, `TRANSPARENT` allowed). Cache `~/.cargo` and `target` (`Swatinem/rust-cache`), and pin actions by version.
 - `release.yml` (tag `v*`): fail unless the tag equals `v` + the workspace version (read with `cargo metadata`); `cargo build --release -p scribehook-app --target x86_64-pc-windows-msvc`; package `ScribeHook-X.Y.Z-windows-x64.zip` (`scribehook.exe`, `README.md`, `LICENSE`, the CHANGELOG section of that version) + `.sha256`; create the GitHub Release with the CHANGELOG section as notes (`gh release create`). No secrets or personal settings in the package (§8a).
 - `CHANGELOG.md` (Keep a Changelog): `## [1.0.0]` summarising Plans 1–2.
 - [ ] **Step 1:** Add the workflows and `.cargo/config.toml`; push the branch; CI green.
 - [ ] **Step 2:** Check the static CRT: `dumpbin /dependents scribehook.exe` shows no `VCRUNTIME*.dll`.
-- [ ] **Step 3:** **Only after the user's D1–D15 pass:** bump `[workspace.package] version` to `1.0.0`, fill CHANGELOG, merge to `main`, and tag `v1.0.0` — tagging and publishing the release are outward-facing: **ask the user first**.
+- [ ] **Step 3:** **Only after the user's D1–D16 pass:** bump `[workspace.package] version` to `1.0.0`, fill CHANGELOG, merge to `main`, and tag `v1.0.0` — tagging and publishing the release are outward-facing: **ask the user first**.
 - [ ] **Step 4:** Commits: `Add CI workflow`, `Add release workflow with version check and checksums`, `Add CHANGELOG`, `Release 1.0.0`.
 
 ---
