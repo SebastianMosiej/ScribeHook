@@ -420,7 +420,7 @@ pub fn merge_known(mics:&mut Vec<MicEntry>, connected:&[DeviceInfo]) // add unse
 
 ---
 
-### Task 14: Recorder thread
+### Task 14: Recorder thread — 🔄 in progress on `feat/core`
 
 **Files:** Create `src/audio/recorder.rs`, `src/audio/capture.rs`; Test `tests/recorder.rs`
 
