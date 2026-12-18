@@ -10,4 +10,5 @@ pub mod payload;
 pub mod retry;
 pub mod secrets;
 pub mod settings;
+pub mod transcribe;
 pub mod validate;

@@ -20,7 +20,11 @@ hmac = "0.13.0"
 sha2 = "0.11.3"
 rubato = "5.1.1"
 hound = "3.5.1"
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt", "fs", "io-util", "time", "sync"] }
+tokio-util = { version = "0.7", features = ["io"] }
 
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt"] }
+wiremock = "0.6"
