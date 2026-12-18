@@ -39,6 +39,7 @@ use tray_icon::{MouseButton, TrayIconEvent};
 use crate::controller::{Effect, Input};
 use crate::hotkey::{HotkeyBinding, HotkeyIssue};
 use crate::i18n::{self, Lang, T};
+use crate::instance::{self, Instance, InstanceGuard};
 use crate::notify::{self, Notice, Notifier};
 use crate::panic;
 use crate::runtime::control::{self, ControlDeps, ControlMsg, ControlThread, UiEvent};
@@ -184,6 +185,14 @@ pub fn stored_api_key(secrets: &dyn SecretStore) -> Option<String> {
 /// Runs the app; returns the process exit code: 0, or 1 when no working folder (not
 /// even the default one) can be used or the window system fails.
 pub fn run() -> i32 {
+    // First of all: a second instance only wakes the first one, and writes no log.
+    let instance = match instance::acquire() {
+        Instance::First(guard) => guard,
+        Instance::Second => {
+            instance::signal_first();
+            return 0;
+        }
+    };
     // Without a file log the app still works.
     let log_guard: Option<LogGuard> = init_logging(&default_log_dir())
         .ok()
@@ -288,6 +297,7 @@ pub fn run() -> i32 {
                     control_channel,
                     log_guard,
                     notices,
+                    instance,
                 },
             )))
         }),
@@ -319,6 +329,8 @@ struct Startup {
     /// What happened before the window system existed (recovered settings, a fallback
     /// working folder), shown as notices once it does.
     notices: Vec<Notice>,
+    /// This is the only instance while it is held.
+    instance: InstanceGuard,
 }
 
 /// The UI thread's state. `lang` and `hotkey_error` live here, not in the snapshot: the
@@ -339,6 +351,8 @@ struct App {
     tray: Option<Tray>,
     /// Shows notifications (`None`: its thread did not start; notices are only logged).
     notifier: Option<Notifier>,
+    /// Held for the life of the process (the OS releases it on exit).
+    _instance: InstanceGuard,
     /// Tray commands handled on this thread (folders, windows, retry).
     tray_actions: Receiver<MenuId>,
     /// Keeps `logic` running while every window is hidden.
@@ -403,7 +417,13 @@ impl App {
             .inspect_err(|e| tracing::warn!(error = ?e, "device changes not watched"))
             .ok();
 
-        let (tray, tray_actions) = start_tray(ctx, &theme, lang, &to_control);
+        let (tray, tray_tx, tray_actions) = start_tray(ctx, &theme, lang, &to_control);
+        // A second start opens the main window, like a double-click on the tray icon.
+        let activate_ctx = ctx.clone();
+        s.instance.on_activate(move || {
+            let _ = tray_tx.send(MenuId::Settings);
+            activate_ctx.request_repaint();
+        });
         let balloon = tray.as_ref().and_then(Tray::balloon_target);
         panic::arm(balloon, lang);
         let notifier = Notifier::spawn(balloon)
@@ -461,6 +481,7 @@ impl App {
             _watcher: watcher,
             tray,
             notifier,
+            _instance: s.instance,
             tray_actions,
             _pump: MainPump::start(ctx),
             log_guard: s.log_guard,
@@ -942,14 +963,16 @@ fn place_widget_default(h: Hwnd) {
 }
 
 /// Creates the tray icon and routes its events: Record/Stop and Quit go to the controller,
-/// the other commands and a double-click (open the main window) to the returned channel.
+/// the other commands and a double-click (open the main window) to the returned channel,
+/// whose sender is returned too (for other UI-thread commands).
 fn start_tray(
     ctx: &egui::Context,
     theme: &Theme,
     lang: Lang,
     to_control: &Sender<ControlMsg>,
-) -> (Option<Tray>, Receiver<MenuId>) {
+) -> (Option<Tray>, Sender<MenuId>, Receiver<MenuId>) {
     let (tx, rx) = crossbeam_channel::unbounded();
+    let commands = tx.clone();
     let (control, menu_tx, menu_ctx) = (to_control.clone(), tx.clone(), ctx.clone());
     MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
         match MenuId::from_key(&e.id.0) {
@@ -988,7 +1011,7 @@ fn start_tray(
     )
     .inspect_err(|e| tracing::error!(error = ?e, "tray icon unavailable"))
     .ok();
-    (tray, rx)
+    (tray, commands, rx)
 }
 
 /// The effect's variant name only: payloads (devices, notices) are not logged.
