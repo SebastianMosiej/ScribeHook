@@ -1,11 +1,15 @@
 //! THE retention policy table (spec §6.2a). Every deletion/expiry rule lives here.
 //!
-//! | What      | Rule                                                                 |
-//! |-----------|----------------------------------------------------------------------|
-//! | Delivered | job dir moved to the archive (if enabled), else deleted              |
-//! | Failed    | never deleted automatically; reminder after [`FAILED_REMINDER_DAYS`] |
-//! | Archive   | oldest entries go by the day limit OR the entry limit                |
-//! | Logs      | deleted after [`LOG_RETENTION_DAYS`]                                 |
+//! | Situation        | Rule                                                      | Enforced by            |
+//! |------------------|-----------------------------------------------------------|------------------------|
+//! | Delivered        | job dir moved to the archive (if enabled), else deleted   | worker + `archive`     |
+//! | Discarded        | deleted immediately, only by the user                     | worker / CLI           |
+//! | Failed           | never deleted automatically (manual only); reminder after [`FAILED_REMINDER_DAYS`] | [`overdue_failed`] (this module) |
+//! | Archive          | oldest entries go by the day limit OR the entry limit     | [`expired_archive_entries`] (this module) |
+//! | Logs             | deleted after [`LOG_RETENTION_DAYS`]                      | logging setup, using the const here |
+//! | App crash        | nothing is deleted; jobs resume on restart                | worker                 |
+//! | Out of disk      | nothing is deleted (a warning only)                       | `disk` + UI            |
+//! | Test recordings  | deleted immediately after the test, never queued          | UI / CLI               |
 //!
 //! Deletion is plain deletion, bypassing the Recycle Bin.
 
@@ -21,8 +25,23 @@ pub const LOG_RETENTION_DAYS: u32 = 14;
 /// One archived delivery.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveEntry {
+    /// The entry directory, `<root>\YYYY-MM\<time>_<id>`.
     pub dir: PathBuf,
+    /// Delivery time, read from the entry's `meta.json`.
     pub delivered_at: DateTime<Utc>,
+}
+
+impl Ord for ArchiveEntry {
+    /// THE ordering: oldest delivery first, ties broken by `dir`.
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.delivered_at, &self.dir).cmp(&(other.delivered_at, &other.dir))
+    }
+}
+
+impl PartialOrd for ArchiveEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// Entries to delete: older than `max_days` (strictly) UNION the oldest beyond
@@ -34,7 +53,7 @@ pub fn expired_archive_entries(
     max_entries: u32,
 ) -> Vec<PathBuf> {
     let mut sorted: Vec<&ArchiveEntry> = entries.iter().collect();
-    sorted.sort_by(|a, b| (a.delivered_at, &a.dir).cmp(&(b.delivered_at, &b.dir)));
+    sorted.sort();
     // Oldest first, so the entries beyond the cap are exactly the leading ones.
     let over_count = match max_entries {
         0 => 0,
@@ -51,7 +70,8 @@ pub fn expired_archive_entries(
         .collect()
 }
 
-/// Failed jobs whose first failure is more than `days` ago (reminder candidates).
+/// Failed jobs whose first failure is strictly more than `days` ago (reminder candidates;
+/// exactly `days` is not yet overdue). A job without `first_failure_at` is never reported.
 pub fn overdue_failed(jobs: &[Job], now: DateTime<Utc>, days: u32) -> Vec<JobId> {
     jobs.iter()
         .filter(|j| j.state == JobState::Failed)

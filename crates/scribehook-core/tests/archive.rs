@@ -1,11 +1,13 @@
 use chrono::{DateTime, TimeZone, Utc};
-use scribehook_core::archive::{archive_job, delete_entries, list_entries};
+use scribehook_core::archive::{
+    META_FILE, TRANSCRIPT_FILE, archive_job, delete_entries, list_entries,
+};
 use scribehook_core::destination::DestinationId;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::jobs::{AUDIO_FILE, JOB_FILE, Job, JobState, Transcript};
 use scribehook_core::payload::{Payload, build_payload};
 use scribehook_core::settings::Quality;
-use std::path::Path;
+use std::path::PathBuf;
 
 fn now() -> DateTime<Utc> {
     Utc.timestamp_opt(1_800_000_000, 0).unwrap()
@@ -66,11 +68,11 @@ fn archive_layout_and_contents() {
     assert!(dest.join(AUDIO_FILE).is_file());
     assert!(!dest.join(JOB_FILE).exists());
     assert_eq!(
-        std::fs::read(dest.join("transcript.txt")).unwrap(),
+        std::fs::read(dest.join(TRANSCRIPT_FILE)).unwrap(),
         "zażółć gęślą jaźń".as_bytes()
     );
     let meta: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dest.join("meta.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(dest.join(META_FILE)).unwrap()).unwrap();
     assert_eq!(meta["id"], job.id.to_string());
     assert_eq!(meta["text"], "zażółć gęślą jaźń");
     assert_eq!(meta["sample_rate"], 24_000);
@@ -167,12 +169,37 @@ fn delete_entries_refuses_non_archive_paths() {
     let (t, store, root) = setup();
     let (job, payload) = delivered_job(&store, "hi");
     let good = archive_job(&store, &job, &payload, &root).unwrap();
-    let normal: &Path = &t.path().join("Documents");
-    std::fs::create_dir_all(normal).unwrap();
+    let normal: PathBuf = t.path().join("Documents");
+    std::fs::create_dir_all(&normal).unwrap();
     std::fs::write(normal.join("f.txt"), "keep").unwrap();
-    let e = delete_entries(&[good.clone(), normal.to_owned()]).unwrap_err();
+    let e = delete_entries(&[good.clone(), normal.clone()]).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
     assert!(normal.join("f.txt").is_file());
     // validate-all-first: the valid entry survived too
     assert!(good.is_dir());
+}
+
+#[test]
+fn archive_rejects_payload_for_other_job() {
+    let (_t, store, root) = setup();
+    let (job, mut payload) = delivered_job(&store, "hi");
+    payload.id = uuid::Uuid::now_v7().to_string();
+    let e = archive_job(&store, &job, &payload, &root).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(store.job_dir(job.id).is_dir());
+}
+
+#[test]
+fn list_entries_ignores_foreign_dirs() {
+    let (_t, store, root) = setup();
+    let (job, payload) = delivered_job(&store, "hi");
+    let dest = archive_job(&store, &job, &payload, &root).unwrap();
+    let junk = root.join("notes");
+    std::fs::create_dir_all(junk.join("sub")).unwrap();
+    std::fs::write(junk.join("f.txt"), "x").unwrap();
+    std::fs::write(root.join("stray.txt"), "x").unwrap();
+    let list = list_entries(&root).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].dir, dest);
+    assert!(junk.join("f.txt").is_file());
 }

@@ -35,9 +35,14 @@ struct MetaHead {
     delivered_at: DateTime<Utc>,
 }
 
-/// Moves a delivered job into the archive and returns the entry dir. On any error the job
-/// stays intact in the working folder (the caller retries at the next cleanup); the extra
-/// files written there are harmless because the job store reads only `job.json`.
+/// Moves a delivered job into the archive and returns the entry dir. The job must be
+/// `Delivered` with a delivery time, and `payload.id` must be this job's id (else
+/// `InvalidInput`). The destination must not exist (`AlreadyExists`).
+///
+/// Order: write `transcript.txt` and `meta.json` into the job dir, then move the dir, then
+/// drop `job.json` from the entry. On any error before the move completes the job stays
+/// intact in the working folder (the caller retries at the next cleanup); the extra files
+/// written there are harmless because the job store reads only `job.json`.
 pub fn archive_job(
     store: &JobStore,
     job: &Job,
@@ -53,6 +58,12 @@ pub fn archive_job(
             ));
         }
     };
+    if payload.id != job.id.to_string() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "payload belongs to a different job",
+        ));
+    }
     let src = store.job_dir(job.id);
     write_atomic(&src.join(TRANSCRIPT_FILE), payload.text.as_bytes())?;
     let meta = ArchiveMeta {
@@ -107,21 +118,31 @@ fn is_archive_entry_path(path: &Path) -> bool {
 /// All well-formed entries with their delivery time, sorted. Entries without a readable
 /// `meta.json` are skipped (never deleted). A missing root yields an empty list.
 pub fn list_entries(archive_root: &Path) -> io::Result<Vec<ArchiveEntry>> {
-    let months = match std::fs::read_dir(archive_root) {
+    let children = match std::fs::read_dir(archive_root) {
         Ok(rd) => rd,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
     let mut out = Vec::new();
-    for month in months {
-        let month = month?;
-        if !month.file_type()?.is_dir() {
+    for child in children.filter_map(Result::ok) {
+        let month_dir = child.path();
+        let is_month = month_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_month_dir_name);
+        if !is_month || !child.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        for entry in std::fs::read_dir(month.path())? {
-            let entry = entry?;
+        let entries = match std::fs::read_dir(&month_dir) {
+            Ok(rd) => rd,
+            Err(e) => {
+                tracing::warn!(dir = ?month_dir.file_name(), kind = ?e.kind(), "skipping unreadable archive month dir");
+                continue;
+            }
+        };
+        for entry in entries.filter_map(Result::ok) {
             let dir = entry.path();
-            if !entry.file_type()?.is_dir() || !is_archive_entry_path(&dir) {
+            if !is_archive_entry_path(&dir) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
             }
             match read_delivered_at(&dir) {
@@ -132,7 +153,7 @@ pub fn list_entries(archive_root: &Path) -> io::Result<Vec<ArchiveEntry>> {
             }
         }
     }
-    out.sort_by(|a, b| (a.delivered_at, &a.dir).cmp(&(b.delivered_at, &b.dir)));
+    out.sort();
     Ok(out)
 }
 
@@ -142,7 +163,9 @@ fn read_delivered_at(dir: &Path) -> Result<DateTime<Utc>, io::ErrorKind> {
     Ok(head.delivered_at)
 }
 
-/// Deletes archive entries (plain deletion, no Recycle Bin). Every path is validated
+/// Deletes archive entries (plain deletion, no Recycle Bin). Caveat: only the last two path
+/// components (month dir + entry name) are checked, so callers must pass only paths obtained
+/// from [`list_entries`]. Every path is validated
 /// before any is deleted; a path that is not an archive entry yields `InvalidInput` and
 /// nothing is removed. Already-missing entries are fine; the first real error is returned
 /// after every path was attempted.
@@ -159,6 +182,7 @@ pub fn delete_entries(paths: &[PathBuf]) -> io::Result<()> {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => {
+                tracing::warn!(dir = ?p.file_name(), kind = ?e.kind(), "could not delete archive entry");
                 first_err.get_or_insert(e);
             }
         }
