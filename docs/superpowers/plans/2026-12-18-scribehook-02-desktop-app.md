@@ -326,7 +326,7 @@ Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting�
 
 **Files:** Create `crates/scribehook-app/src/tray.rs`, `ui/main_pump.rs` (main-thread `SetTimer` callback); Test unit tests
 
-**From Task 9:** the pump (a 100 ms main-thread `SetTimer`) only calls `ctx.request_repaint()`; tray sync and UI actions run in `App::logic`. Tray-only actions (open log, reset widget, open folder) go through an app-local `UiAction` channel, not the controller. The tray is created in `App::new` and dropped in `App::quit` before `process::exit` (exit skips destructors and would leave a ghost icon).
+**From Task 9:** the pump (a 100 ms main-thread `SetTimer`) only calls `ctx.request_repaint()`; tray sync and UI actions run in `App::logic`. The tray is created in `App::new` and dropped in `App::quit` before `process::exit` (exit skips destructors and would leave a ghost icon).
 
 **Interfaces — Produces:**
 ```rust
@@ -336,10 +336,14 @@ pub fn tray_state(phase: &RecPhaseView, q: &QueueSummary, disk: DiskStatus, over
    // Recording > Error (failed > 0 or disk Block) > Warning (disk Warn or overdue) > Processing (pending > 0) > Normal
 pub enum MenuId { RecordStop, RetryAll, OpenQueueFolder, Settings, OpenLog, ResetWidget, Quit }
 pub fn menu_model(lang: Lang, phase: &RecPhaseView, q: &QueueSummary) -> Vec<MenuItemModel> // labels + enabled; "Queue (N pending, M errors)" submenu
-pub fn tooltip(lang: Lang, q: &QueueSummary) -> String              // "ScribeHook 1.0.0 – …", version from CARGO_PKG_VERSION, ≤ 127 chars
+pub fn tooltip(lang: Lang, q: &QueueSummary) -> String              // "ScribeHook 1.0.0 – …", version from CARGO_PKG_VERSION, ≤ 127 UTF-16 units (TOOLTIP_MAX)
+// As built: pub enum MenuItemModel { Item { id, label, enabled }, Submenu { label, items }, Separator }; MenuId::{key, from_key} (native ids);
+// pub struct Tray { new(theme, model, state, tooltip) -> Result<Self, tray_icon::Error>, sync(theme, model, state, tooltip) }  // touches only what changed
+// glyph.rs: pub fn draw(size, body: [u8; 4], dot: [u8; 4]) -> Vec<[u8; 4]>; win::main_pump::MainPump::start(ctx); win::open_folder(path);
+// RecPhaseView::is_live() (Recording only); UiSnapshot.store_root: Option<PathBuf> (the pipeline's queue folder, follows a relocation)
 ```
-The tray glyph and the exe icon (`build.rs`) come from **one** drawing function in a small module that `build.rs` includes with `#[path]`, so the two never diverge. The shared module takes plain `[u8; 4]` colors (a build script cannot use egui); `tray.rs` passes `Color32::to_array()` of the theme token per state: Recording = `recording`, Processing = `busy`, Warning = `warning`, Error = `error`, Normal = `muted_text`. The main pump (a 100 ms Win32 thread timer on the UI thread) compares the snapshot with what the tray shows and applies icon, tooltip and menu labels (rebuilding the menu only when the language or the structure changed). Menu and icon events go to the controller channel. Double-click on the tray icon → open the main window (§6.6).
-- [ ] **Step 1:** Tests: `tray_state_priority_table` (each priority pair); `menu_labels_follow_language`; `language_switch_relabels_tray_menu` (model for En vs Pl differs on every item); `tooltip_contains_version_and_counts_and_fits_127`.
+The tray glyph and the exe icon (`build.rs`) come from **one** drawing function in a small module that `build.rs` includes with `#[path]`, so the two never diverge. The shared module takes plain `[u8; 4]` colors (a build script cannot use egui); `tray.rs` passes `Color32::to_array()` of the theme token per state: Recording = `recording`, Processing = `busy`, Warning = `warning`, Error = `error`, Normal = `muted_text`. As built: the main pump (`win/main_pump.rs`, a 100 ms Win32 thread timer on the UI thread) only requests a pass; `App::logic` calls `sync_tray` every pass, which builds the model from the snapshot and lets `Tray::sync` apply icon, tooltip and labels that differ. The menu has one fixed structure: labels (also after a language switch) and enabled flags are set in place, never by rebuilding a menu that may be open. The icon is redrawn when its colors change, so a theme change shows even in the same state. The menu opens on a right click only (`with_menu_on_left_click(false)`; a left click would swallow the double-click). Routing: Record/Stop → `Input::Hotkey` and Quit → `Input::Quit` go straight to the controller; Retry all (`PipelineCommand::RetryFailed(None)` to the pipeline), Open queue folder (`UiSnapshot.store_root`, the default work dir before the first report), Open log, Reset widget position (default place) and Settings stay on the UI thread through a `Receiver<MenuId>`; a left double-click sends `MenuId::Settings` there (open the main window, §6.6). Disk state and overdue failures are passed as named placeholders (`Ok`, 0) until Task 19.
+- [ ] **Step 1:** Tests: `tray_state_follows_priority_order` (each priority pair); `menu_labels_follow_language`; `language_switch_relabels_tray_menu` (same structure, every label different); `tooltip_contains_version_and_counts_and_fits_127`; also `record_item_follows_the_phase`, `retry_all_needs_failed_jobs`, `icon_colors_follow_state_and_theme`, `menu_ids_round_trip`, glyph `dot_in_the_middle_transparent_corners`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `Add tray icon states and translated menu`.
 
@@ -349,7 +353,7 @@ The tray glyph and the exe icon (`build.rs`) come from **one** drawing function 
 
 **Files:** Create `crates/scribehook-app/src/ui/main_window.rs`, `ui/draft.rs`; Test unit tests in `draft.rs`
 
-**From Task 9:** `App` gains `saved: Settings`, `secrets: Arc<dyn SecretStore>` and `settings_path` (cloned in `app::run` before they are moved). A save sends `ControlMsg::Settings` with `app::transcriber(..)`. The banner merges `App.hotkey_error`; `OpenSettings` carries its tab into the window; never save over a settings file that failed to load (`run` passes a `loaded` flag); a language change repaints the widget (its closure captures `lang` when it is declared).
+**From Task 9:** `App` gains `saved: Settings`, `secrets: Arc<dyn SecretStore>` and `settings_path` (cloned in `app::run` before they are moved). A save sends `ControlMsg::Settings` with `app::transcriber(..)`. The banner merges `App.hotkey_error`; `OpenSettings` carries its tab into the window; never save over a settings file that failed to load (`run` passes a `loaded` flag); a language change repaints the widget (its closure captures `lang` when it is declared). **From Task 10:** tray Settings / double-click (`on_tray_action`) and `Effect::OpenSettings` both just call `win::bring_to_front`; replace both with one `open_main_window(tab: Option<MainTab>)` (the tray passes `None`: last tab).
 
 **Interfaces — Produces:**
 ```rust
@@ -433,7 +437,7 @@ pub fn confirm_text(lang: Lang, action: ConfirmAction) -> String   // ConfirmAct
 
 **Files:** Create `crates/scribehook-app/src/ui/missing_mic.rs`, `ui/disk_blocked.rs`, `notify.rs`, `panic.rs`; Test unit tests in `notify.rs`
 
-**From Task 9:** dialogs get fixed internal titles for `win::find_own_window` and draw their translated caption in egui; a small `WinSlot { title, hwnd }` (find once, forget on close) serves the widget and the dialogs. The panic hook needs a late-bound sender (`OnceLock`) set in `App::new`. `run` passes `recovered` into `Startup` for `Notice::SettingsRecovered`, and a fallback to the default working folder becomes a notice too.
+**From Task 9:** dialogs get fixed internal titles for `win::find_own_window` and draw their translated caption in egui; a small `WinSlot { title, hwnd }` (find once, forget on close) serves the widget and the dialogs. The panic hook needs a late-bound sender (`OnceLock`) set in `App::new`. `run` passes `recovered` into `Startup` for `Notice::SettingsRecovered`, and a fallback to the default working folder becomes a notice too. **From Task 10:** for the balloon fallback build the tray with `with_guid(..)` and add a `Tray::balloon(title, body)` (`Shell_NotifyIconW(NIM_MODIFY, NIF_INFO | NIF_GUID)` on `TrayIcon::window_handle()`); `UiEvent::Queue` is still ignored in `App::on_ui_event`.
 
 - **Missing microphone** (§6.1): its own deferred viewport, shown with `show_no_activate` when opened by the hotkey (the user is typing elsewhere). Text, connected devices with their group, buttons **"Microphone settings"** (`OpenSettings{Microphones}` + bring the main window to the front) and **"Close"**. One instance; the hotkey focuses it (Task 7). The position is remembered (`WIN_MISSING_MIC`).
 - **Disk blocked** (§6.8a): the same pattern; text with the free space and the block value, **"Open working folder"**, **"Close"**.
@@ -458,7 +462,7 @@ pub fn should_show(n: &Notice, notify_on_success: bool) -> bool
 
 **Files:** Create `crates/scribehook-app/src/instance.rs`, `autostart.rs`; Modify `app.rs`; Test unit tests
 
-**From Task 9:** `acquire()` goes first in `app::run`, before `init_logging` (a second instance must not write the log). Replace the interim `close_requested` → `Input::Quit` in `App::logic` with the `close_to_tray` / `QuitWithWork` decision, and add the tray drop to `App::quit`.
+**From Task 9:** `acquire()` goes first in `app::run`, before `init_logging` (a second instance must not write the log). Replace the interim `close_requested` → `Input::Quit` in `App::logic` with the `close_to_tray` / `QuitWithWork` decision (the tray drop in `App::quit` is done). **From Task 10:** tray Quit goes straight to the controller as `Input::Quit` (`start_tray`); route it through the same decision instead (UI-local channel, the empty `MenuId::Quit` arm of `on_tray_action`). Close-to-tray only when `App.tray.is_some()`; without a tray icon a close quits (with the same decision).
 
 ```rust
 // instance.rs — §6.7
@@ -480,7 +484,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 **Files:** Modify `ui/widget.rs`, `ui/main_window.rs`, `ui/missing_mic.rs`, `runtime/control.rs`; Test unit tests (reuse Task 6 helpers)
 
-**From Task 9:** `App::find_widget` is the restore point (`placement::restore` instead of `widget_default`, before the first show); poll `take_move_ended` from `App::logic`. `window_rect` reads `rcNormalPosition`, which is in workspace coordinates for windows without `WS_EX_TOOLWINDOW` (the main window): convert before `SetWindowPos`.
+**From Task 9:** `App::find_widget` is the restore point (`placement::restore` instead of `widget_default`, before the first show); poll `take_move_ended` from `App::logic`. **From Task 10:** the tray's Reset widget position (`on_tray_action`, `place_widget_default`) must also remove `WIN_WIDGET` from the saved settings. `window_rect` reads `rcNormalPosition`, which is in workspace coordinates for windows without `WS_EX_TOOLWINDOW` (the main window): convert before `SetWindowPos`.
 
 - Widget, main window (position + size + last tab) and missing-mic window: on show → `placement::restore` (physical pixels + monitor id, §6.7), applied with `placement::set_rect` before the first show (not eframe's logical `with_position`); the value saved is `placement::current_placement`. On move/resize end (the main pump polls `widget::take_move_ended()`; for the main and missing-mic windows it compares `placement::window_rect` with the last value each tick) → `Debouncer` → write into `Settings::windows` and save (through the same save path as the settings window, so a dirty draft is never overwritten: placement saves touch only `windows` and `main_tab` of the **saved** settings, and the draft rebases).
 - Also save on exit. Tray "Reset widget position" → remove `WIN_WIDGET` and move the widget to `widget_default`.
@@ -494,7 +498,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 **Files:** Create `runtime/disk.rs`; Modify `runtime/control.rs`, `runtime/snapshot.rs`; Test unit tests in `runtime/disk.rs`, `tests/runtime.rs`
 
-**From Task 9:** remove `mod probe` and the `--probe` branch from `main.rs`.
+**From Task 9:** remove `mod probe` and the `--probe` branch from `main.rs`. **From Task 10:** add `disk: DiskStatus` and `overdue_failed: usize` to `UiSnapshot` and read them in `App::sync_tray` (same lock as phase and queue) in place of `NO_DISK_CHECK_YET` / `NO_OVERDUE_FAILED_YET`.
 
 - Disk checks (§6.8a): at startup, before each recording (Task 7), every 30 s while recording (the recorder already guards every 5 s; the 30 s check updates the tray/warn state), every 5 min while the queue is not empty, for each volume that holds the work folder or the archive. The schedule is a pure `DiskSchedule::next(now, recording, queue_nonempty)` in `runtime/disk.rs`; periodic results go straight to `UiSnapshot.disk` and the tray warn state, never through `Input::FreeBytes` (the controller ignores it outside `Checking`). A `Block` while recording is only displayed: the recorder already ends the recording. `DiskLow` toasts from periodic checks are rate-limited (once per day).
 - Failed reminder (§6.2): `retention::overdue_failed(jobs, now, failed_reminder_days)` → tray Warning + one notice per day.
@@ -524,7 +528,7 @@ pub fn system_prefers_dark() -> bool   // HKCU\Software\Microsoft\Windows\Curren
 - Palettes are data: each `ThemeId` maps the palette's published colors onto the tokens (background, surface, text, muted text, accent, the five status colors, border, `widget_alpha`). Take the hex values from each palette's official source when implementing and cite it in a comment. Where a palette's own colors fail the checks (e.g. two status colors too close), pick another color **from the same palette**; never invent one. `Color32::from_rgb` stays in the `theme` module only.
 - `DefaultLight` is new: a light counterpart of the built-in theme, so following the system works with the defaults.
 - `Theme::apply` picks egui's light or dark base visuals by `is_dark()` (it now always uses dark).
-- Following the system: the app reads `system_prefers_dark()` at startup and on `WM_SETTINGCHANGE` with `lParam` = `"ImmersiveColorSet"` (checked from the Task 10 main pump: poll `system_prefers_dark()` at most once a second, or a message hook if eframe exposes one), and on a change: `Theme::apply`, `win_widget::set_alpha` with the new `widget_alpha`, tray icon redrawn (`Tray::sync` with the new theme forces the icon), widget repainted.
+- Following the system: the app reads `system_prefers_dark()` at startup and then from `App::logic` at most once a second (the Task 10 pump keeps `logic` running), and on a change: `Theme::apply`, `win_widget::set_alpha` with the new `widget_alpha`, widget repainted; the tray follows by itself (`Tray::sync` redraws when the icon colors change). `App.theme` becomes mutable, and the widget closure (which copies `theme` when declared) picks it up on the next declaration.
 - General tab: "Theme" with **Follow system** (two pickers: "Light mode" and "Dark mode", each listing every theme, light themes first; defaults the built-in pair) or **Fixed** (one picker). Theme names are proper names and are not translated; the labels are (new i18n keys).
 - [ ] **Step 1:** Tests: `every_theme_meets_contrast_and_status_distance` (the Task 5 checks over every `ThemeId`, incl. the selection stroke); `light_themes_are_light_and_dark_themes_dark` (`is_dark()` matches the id's name and background luminance); `resolve_follows_system_and_fixed` (table); `apply_uses_light_base_for_light_themes`; core `theme_choice_default_and_round_trip` (missing field → default, both variants serialize and load back); `theme_picker_labels_in_both_languages`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
