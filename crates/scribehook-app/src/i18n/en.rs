@@ -93,6 +93,21 @@ impl Catalog for En {
             T::SaveBeforeTest => "Save the changes first to test them",
             T::TestSending => "Sending…",
             T::TestDelivered => "Delivered (HTTP 2xx)",
+            T::HintN8nNotFound => {
+                "n8n has no webhook for a POST request at this address. In the Webhook node, set HTTP Method to POST. The Test URL (…/webhook-test/…) works only while \"Listen for test event\" is waiting, for one request; the Production URL (…/webhook/…) works only while the workflow is active."
+            }
+            T::HintWebhookNotFound => {
+                "The service does not know this address. Check that the whole URL was copied, that the receiving workflow or scenario is turned on, and that it accepts POST requests."
+            }
+            T::HintWebhookMethod => {
+                "The address does not accept POST requests. Set the receiving webhook to accept POST."
+            }
+            T::HintWebhookRefused => {
+                "The service refused the request. Check the destination's secret or token here and the authentication set on the receiving side."
+            }
+            T::HintWebhookRedirect => {
+                "The address redirects elsewhere. Use the final URL (often https:// instead of http://)."
+            }
             T::ApiKeyLabel => "ElevenLabs API key",
             T::TranscriptionLanguage => "Transcription language",
             T::LanguageAutoHint => "Empty: detect automatically (e.g. en, pl)",

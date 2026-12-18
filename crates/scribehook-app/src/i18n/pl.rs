@@ -111,6 +111,21 @@ impl Catalog for Pl {
             T::SaveBeforeTest => "Najpierw zapisz zmiany, aby je przetestować",
             T::TestSending => "Wysyłanie…",
             T::TestDelivered => "Dostarczono (HTTP 2xx)",
+            T::HintN8nNotFound => {
+                "n8n nie ma webhooka dla żądania POST pod tym adresem. W węźle Webhook ustaw HTTP Method na POST. Test URL (…/webhook-test/…) działa tylko, gdy czeka \"Listen for test event\", i tylko dla jednego żądania; Production URL (…/webhook/…) działa tylko, gdy workflow jest aktywny."
+            }
+            T::HintWebhookNotFound => {
+                "Usługa nie zna tego adresu. Sprawdź, czy skopiowano cały URL, czy odbierający workflow lub scenariusz jest włączony i czy przyjmuje żądania POST."
+            }
+            T::HintWebhookMethod => {
+                "Ten adres nie przyjmuje żądań POST. Ustaw odbierający webhook tak, by przyjmował POST."
+            }
+            T::HintWebhookRefused => {
+                "Usługa odrzuciła żądanie. Sprawdź sekret lub token celu tutaj oraz uwierzytelnianie ustawione po stronie odbiorcy."
+            }
+            T::HintWebhookRedirect => {
+                "Adres przekierowuje gdzie indziej. Użyj docelowego URL (często https:// zamiast http://)."
+            }
             T::ApiKeyLabel => "Klucz API ElevenLabs",
             T::TranscriptionLanguage => "Język transkrypcji",
             T::LanguageAutoHint => "Puste: wykrywaj automatycznie (np. pl, en)",

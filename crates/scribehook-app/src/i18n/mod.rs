@@ -91,6 +91,7 @@ keys! {
     KindGeneric, UnnamedDestination, DestActive, DestNewName, DestName, DestKind, WebhookUrl, AuthModeLabel,
     AuthNone, AuthHmac, AuthHeaderToken, AuthHeaderName, SigningSecret, AuthToken, SetActive,
     ConfirmDeleteDestination, DeleteActiveRefused, SaveBeforeTest, TestSending, TestDelivered,
+    HintN8nNotFound, HintWebhookNotFound, HintWebhookMethod, HintWebhookRefused, HintWebhookRedirect,
     // Transcription tab
     ApiKeyLabel, TranscriptionLanguage, LanguageAutoHint, ModelId, TagAudioEvents,
     QualityLabel, Quality16, Quality24, Quality48, QualityHint16, QualityHint24, QualityHint48,
@@ -210,6 +211,29 @@ pub fn stage_error(lang: Lang, e: &StageError) -> String {
         Some(status) => format!("{base} (HTTP {status})"),
         None => base,
     }
+}
+
+/// What to do about a failed delivery to a destination of `kind`, for the statuses that
+/// have one clear cause; `None` otherwise (the stage error alone says enough).
+pub fn delivery_hint(
+    lang: Lang,
+    e: &StageError,
+    kind: scribehook_core::destination::DestinationKind,
+) -> Option<&'static str> {
+    use scribehook_core::destination::DestinationKind as K;
+    if e.stage != Stage::Delivery {
+        return None;
+    }
+    let key = match (e.http_status?, kind) {
+        // n8n answers 404 for a known address called with another method, too.
+        (404, K::N8n) => T::HintN8nNotFound,
+        (404, _) => T::HintWebhookNotFound,
+        (405, _) => T::HintWebhookMethod,
+        (401 | 403, _) => T::HintWebhookRefused,
+        (300..=399, _) => T::HintWebhookRedirect,
+        _ => return None,
+    };
+    Some(t(lang, key))
 }
 
 /// Why a job failed.
@@ -531,6 +555,32 @@ mod tests {
             assert!(!s.contains("from webhook"), "{s}");
         }
         assert!(stage_error(Lang::Pl, &e).starts_with("Wysyłanie"));
+    }
+
+    #[test]
+    fn delivery_hints_explain_the_common_statuses() {
+        use scribehook_core::destination::DestinationKind as K;
+        let at = |stage, status| StageError::new(stage, ErrorClass::Config, Some(status), "x");
+        for lang in LANGS {
+            let n8n = delivery_hint(lang, &at(Stage::Delivery, 404), K::N8n).expect("n8n 404");
+            assert!(
+                n8n.contains("POST") && n8n.contains("webhook-test"),
+                "{n8n}"
+            );
+            let generic = delivery_hint(lang, &at(Stage::Delivery, 404), K::Generic);
+            assert!(generic.is_some_and(|h| h != n8n));
+            for status in [401, 403, 405, 301, 308] {
+                assert!(
+                    delivery_hint(lang, &at(Stage::Delivery, status), K::Make).is_some(),
+                    "{status}"
+                );
+            }
+            assert_eq!(delivery_hint(lang, &at(Stage::Delivery, 500), K::N8n), None);
+            assert_eq!(
+                delivery_hint(lang, &at(Stage::Transcription, 404), K::N8n),
+                None
+            );
+        }
     }
 
     #[test]

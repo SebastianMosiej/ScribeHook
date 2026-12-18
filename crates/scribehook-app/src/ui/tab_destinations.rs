@@ -318,6 +318,12 @@ impl DestinationsTab {
                 _ => {}
             }
         });
+        if let (Some(TestState::Done(t, Err(e))), Some(d)) = (&self.test, saved)
+            && t == id
+            && let Some(hint) = i18n::delivery_hint(lang, e, d.kind)
+        {
+            ui.add(egui::Label::new(egui::RichText::new(hint).color(theme.muted_text)).wrap());
+        }
     }
 
     /// Takes in the test's answer when it arrives. A test thread that ended without one
