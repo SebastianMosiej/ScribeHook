@@ -271,7 +271,7 @@ impl PipelineHost { pub fn spawn(deps: HostDeps, on_change: impl Fn(PipelineStat
 // (commands arriving meanwhile are queued; Shutdown and Relocate abort it — the job stays queued as last saved, so a delivery may repeat:
 // at-least-once); archive cleanup after a Delivered; if nothing was due sleep until min(next_due_at, next daily archive cleanup, max_wait) or a command.
 // Reconfigure = worker.reconfigure(...) + requeue_config_failures() (§6.2 "saving settings resumes Failed/Config"). Retry/Delete errors are log-only:
-// the next status shows the result. Relocate sends the status with the new root before the reply. Disk checks are not here (Task 19).
+// the next status shows the result. Relocate sends the status with the new root before the reply. Disk checks are not here: the controller thread runs them (built in Task 19).
 // WorkerDeps.source is fixed for the host's life: a `source` change takes effect after a restart (Task 15 says so next to the field).
 // control.rs — the controller thread: Controller + RecorderHandle + JobStore + the debounced DeviceWatcher channel
 pub fn channel() -> (Sender<ControlMsg>, Receiver<ControlMsg>)   // create first: the host's on_change sends ControlMsg::Pipeline into it
@@ -282,8 +282,8 @@ pub struct ControlDeps { settings, problems, store, recorder, device_changes, pi
 impl ControlThread { pub fn spawn(deps: ControlDeps, channel: (Sender<ControlMsg>, Receiver<ControlMsg>)) -> Self; pub fn send(&self, m: ControlMsg);
                      pub fn sender(&self) -> Sender<ControlMsg>; pub fn join(self); }   // Drop sends Stop and joins; never join from the ui closure
 // Executes Effects IN ORDER (answers such as DevicesListed/FreeBytes are queued and handled after the current list); writes the snapshot; repaints.
-// Waits with crossbeam Select::ready_deadline(min(controller.next_deadline(), debouncer deadline, discard-removal retry 100 ms)) — Task 19 adds
-// the disk schedule as a fourth entry — then sends Tick with its own Instant::now() (the widget's 250 ms repaint belongs to the UI).
+// Waits with crossbeam Select::ready_deadline(min(controller.next_deadline(), debouncer deadline, discard-removal retry 100 ms,
+// the disk schedule, the hourly overdue count)) (the last two added in Task 19) — then sends Tick with its own Instant::now() (the widget's 250 ms repaint belongs to the UI).
 // Keeps no Settings copy: on CreateJob it reads controller.settings() and sends Start { path: store.audio_path(job.id), quality, max_duration,
 // block_bytes: block_threshold(&s.disk.block, s.quality, s.max_recording_min) }; a failed JobStore::create is fed back as a failed start.
 // RemoveJob marks the job Discarded, then removes it, retrying while the recorder still holds the WAV (resume deletes a Discarded leftover).
@@ -584,6 +584,33 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `Add periodic disk checks and the failed-job reminder`.
 
+**As built (Task 19):**
+- Commits: `Add periodic disk checks and the failed-job reminder`, `Delete leftover transcription-test folders at startup`, `Remove the --probe dev tool` and `Check the saved settings again every five minutes`, plus the review fixes.
+- `runtime/checks.rs` (planned as `runtime/disk.rs`; it also holds the reminders):
+  - `DiskSchedule { next(now, recording, queue_nonempty), checked, check_soon }`. A check runs at startup, every 30 s while a recording is being started or made, and every 5 min while `pending > 0`; otherwise none.
+  - `OncePerDay::allow`.
+  - `worst_status(paths, free_bytes, warn, block)`. An unreadable volume counts as Ok and is logged. Core `DiskStatus` is now ordered (`Ok < Warn < Block`, `Default` = Ok).
+  - `count_overdue_failed(rows, now, days)` over `JobRow`, through the new core `retention::is_overdue_failed`. A day count below 1 (only possible in a hand-edited file) counts as 1.
+- `ControlLoop`:
+  - `check_disk` checks the queue root, plus the archive folder when archiving is on, against the live `controller.settings()`. It writes `UiSnapshot.disk` and logs a change.
+  - A low-space notice goes out when the status is not Ok, except for a Block while recording: the recorder ends that recording itself.
+  - The notice goes through `execute(Effect::Notify(Notice::DiskLow))`. The controller's own `DiskLow` before a recording is routed there too, so both share one `OncePerDay`.
+  - `check_overdue` writes `UiSnapshot.overdue_failed` on every pipeline status, hourly (`OVERDUE_EVERY`) and after a settings save. It sends `Notify(controller::Notice::FailedOverdue { n })` at most once a day.
+  - Both daily limits last for one run only: they are not stored, so each start can remind again.
+  - A settings save or a queue move calls `check_soon`, so new thresholds or folders show without waiting for a recording.
+- `App::sync_tray` reads `disk` and `overdue_failed` under the same lock as the phase and queue. The startup tray shows Ok and 0 until the first sync.
+- Periodic validation (the Task 11 note):
+  - `App::start_validation` validates `draft.base()` on a thread named `validate` every `VALIDATE_EVERY` (5 min), and whenever `open_main_window` runs.
+  - `poll_validation` takes the result. `apply_problems` passes a changed result to `MainWindow::set_problems` when the draft is clean, and always to `ControlMsg::Problems`, which feeds the snapshot and the new `Input::Revalidated`. The hotkey's config check then uses the new result.
+  - A save drops a check that is already running.
+- `test_transcription::remove_leftovers(temp)` deletes `scribehook-test-*` folders, never files or links. It runs in `run()` after `instance::acquire` and before the stores open.
+  - Accepted gap: the instance mutex is per session and `%TEMP%` is per user. The same user in two sessions at once (RDP) could delete the other session's running test.
+- Deferred: the tray tooltip and the Status tab do not say why the icon is amber or red. The notice says it once a day. A line such as "Low disk space" or "N failed recordings waiting over X days" would fit Task 20's polish or later.
+- Tests:
+  - `checks`: `disk_checks_follow_schedule`, `failed_reminder_once_per_day` (OncePerDay), `count_overdue_failed_jobs_past_the_reminder_days`, `the_worst_volume_decides`, `leftover_test_folders_are_removed_and_nothing_else`.
+  - `tests/runtime.rs`: `startup_disk_check_fills_the_snapshot_and_warns`, `plenty_of_space_is_ok_and_silent`, `low_space_is_reminded_once_across_both_checks`, `overdue_failed_jobs_fill_the_snapshot_and_remind_once`.
+  - `tests/controller.rs`: `revalidated_problems_gate_the_hotkey`.
+
 ---
 
 ### Task 19a: Color themes and following the system mode (spec §10.1)
@@ -591,6 +618,8 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 **Files:** Create `crates/scribehook-app/src/theme/palettes.rs`, `win/system_theme.rs` (turn `theme.rs` into `theme/mod.rs`); Modify core `settings.rs` (+ migration test), `ui/tab_general.rs`, `app.rs`, `tray.rs`, `i18n/{mod,en,pl}.rs`; Test unit tests in `theme`, core settings tests
 
 **From Task 11:** add `theme: bool` to `Applied`/`changes` and act on it in `save_settings` (`Theme::apply`, widget alpha).
+
+**From Task 19:** the tray's Warning and Error icons now appear in real runs (low space, overdue failed jobs). Check both in every palette, and check that each stays distinct from Processing.
 
 **From Task 18:** windows are placed once: the widget in `find_widget`/Reset, the main window in `place_root`. A theme change must not move or resize them. If a theme could change the widget's size, its saved rect would be stale, so keep the widget size theme-independent. The new `theme` field may already be in a settings file written by a placement save (as its default). The "missing field means default" and migration tests must hold for such a file.
 
@@ -627,6 +656,12 @@ pub fn system_prefers_dark() -> bool   // HKCU\Software\Microsoft\Windows\Curren
 **From Task 16:** the README's removal section names what stays after deleting the folder: the toast registration `HKCU\Software\Classes\AppUserModelId\ScribeHook` (`reg delete` it), besides `%LOCALAPPDATA%\ScribeHook` and the Credential Manager entries. Manual checks: the missing-microphone and disk-blocked windows open from the tray (main window hidden) without taking focus, in the UI language; a toast for a delivery (with the option on), a failure, a low-space warning with "Open archive"; a forced panic (debug build) logs location only and shows one notice.
 
 **From Task 17:** the README's removal section also gives `reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ScribeHook` (for a folder deleted before the option was turned off). Manual checks: ✕ hides to the tray (recording and widget keep working; a tray double-click or a second start brings the window back); with the option off ✕ quits; the quit question appears with a recording, with waiting recordings and with unsaved changes, and not otherwise; `reg query` shows the quoted exe path while start-with-Windows is on, and none when off; a second start while the window is hidden or while recording opens the first one's window and writes no second log; start minimized with a settings problem still opens the window.
+
+**From Task 19:** manual checks:
+- **Low space:** set the warning threshold above the free space and Save. Within seconds the icon turns amber and one notice with "Open archive" appears. Set the block above the free space: the icon turns red and the hotkey shows the refusal window. A second notice comes only after a day or a restart.
+- **Overdue failed:** make a job fail, then set the reminder days to 1 and wait a day (or edit `first_failure_at` in its `job.json` while the app is closed). After a start you should see an amber icon and one notice.
+- **Revalidation:** delete the API key in Credential Manager. Within 5 minutes, or when the main window opens, the banner shows it is missing and the hotkey opens the Status tab. Restore the key and the banner clears.
+- **Startup cleanup:** a `scribehook-test-*` folder left in `%TEMP%` is gone after a start, and the log says "leftover test recordings deleted".
 
 **From Task 18:** the settings file can appear on a first run before any Save (a tab change or a window move writes it). First-run checks must not assume it is absent. Manual checks:
 - the widget, the main window (place, size, last tab) and the missing-microphone window come back after a restart;
