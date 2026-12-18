@@ -300,6 +300,7 @@ impl ControlLoop {
         if let Ok(mut s) = self.deps.snapshot.write() {
             s.queue = status.summary;
             s.jobs = status.jobs;
+            s.store_root = Some(status.store_root);
         }
         if !status.events.is_empty() {
             (self.deps.ui)(UiEvent::Queue(status.events));

@@ -9,5 +9,6 @@ pub mod hotkey;
 pub mod i18n;
 pub mod runtime;
 pub mod theme;
+pub mod tray;
 pub mod ui;
 pub mod win;

@@ -20,6 +20,7 @@ use scribehook_core::audio::recorder::spawn_recorder;
 use scribehook_core::audio::watch::DeviceWatcher;
 use scribehook_core::clock::SystemClock;
 use scribehook_core::disk;
+use scribehook_core::disk::DiskStatus;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::logging::init_logging;
 use scribehook_core::paths::{RealFsProbe, default_log_dir, default_work_dir};
@@ -30,14 +31,18 @@ use scribehook_core::sink::SettingsSinkResolver;
 use scribehook_core::transcribe::Transcriber;
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use scribehook_core::validate::{Problem, has_errors, validate};
+use tray_icon::menu::MenuEvent;
+use tray_icon::{MouseButton, TrayIconEvent};
 
 use crate::controller::{Effect, Input};
 use crate::hotkey::{HotkeyBinding, HotkeyIssue};
 use crate::i18n::{self, Lang};
 use crate::runtime::control::{self, ControlDeps, ControlMsg, ControlThread, UiEvent};
-use crate::runtime::pipeline_host::{HostDeps, MAX_WAIT, PipelineHost};
-use crate::runtime::snapshot::UiSnapshot;
+use crate::runtime::pipeline_host::{HostDeps, MAX_WAIT, PipelineCommand, PipelineHost};
+use crate::runtime::snapshot::{RecPhaseView, UiSnapshot};
 use crate::theme::Theme;
+use crate::tray::{self, MenuId, Tray};
+use crate::ui::main_pump::MainPump;
 use crate::ui::widget;
 use crate::win::{self, Hwnd, placement, widget as win_widget};
 
@@ -199,6 +204,12 @@ struct App {
     hotkey_error: Option<HotkeyIssue>,
     /// Held so device changes keep arriving.
     _watcher: Option<DeviceWatcher>,
+    /// `None` if the shell refused the icon (the app still works by hotkey).
+    tray: Option<Tray>,
+    /// Tray commands handled on this thread (folders, windows, retry).
+    tray_actions: Receiver<MenuId>,
+    /// Keeps `logic` running while every window is hidden.
+    _pump: Option<MainPump>,
     /// Dropped (flushing the log) just before the process exits.
     log_guard: Option<LogGuard>,
     widget: Option<Hwnd>,
@@ -239,6 +250,8 @@ impl App {
         let watcher = DeviceWatcher::start(dev_tx)
             .inspect_err(|e| tracing::warn!(error = ?e, "device changes not watched"))
             .ok();
+
+        let (tray, tray_actions) = start_tray(ctx, &theme, lang, &to_control);
 
         let (ui_tx, ui_events) = crossbeam_channel::unbounded();
         let snapshot = Arc::new(RwLock::new(UiSnapshot::default()));
@@ -282,6 +295,9 @@ impl App {
             hotkey,
             hotkey_error,
             _watcher: watcher,
+            tray,
+            tray_actions,
+            _pump: MainPump::start(ctx),
             log_guard: s.log_guard,
             widget: None,
             widget_pending_show: false,
@@ -324,13 +340,55 @@ impl App {
             return;
         };
         win_widget::prepare_widget(h, self.theme.widget_alpha);
-        if let Some(r) = placement::window_rect(h) {
-            let size = (r.w.max(0) as u32, r.h.max(0) as u32);
-            let place =
-                placement::widget_default(placement::primary_work_area(), size, WIDGET_MARGIN);
-            placement::set_rect(h, place, false);
-        }
+        place_widget_default(h);
         self.widget = Some(h);
+    }
+
+    /// Runs a tray command that stays on this thread.
+    fn on_tray_action(&mut self, id: MenuId) {
+        match id {
+            MenuId::Settings => {
+                if let Some(h) = self.root() {
+                    win::bring_to_front(h);
+                }
+            }
+            MenuId::RetryAll => {
+                if let Some(p) = &self.pipeline {
+                    p.send(PipelineCommand::RetryFailed(None));
+                }
+            }
+            MenuId::OpenQueueFolder => {
+                let root = self.snapshot.read().ok().and_then(|s| s.store_root.clone());
+                win::open_folder(&root.unwrap_or_else(default_work_dir));
+            }
+            MenuId::OpenLog => win::open_folder(&default_log_dir()),
+            MenuId::ResetWidget => {
+                if let Some(h) = self.widget {
+                    place_widget_default(h);
+                }
+            }
+            // Sent to the controller by the menu handler.
+            MenuId::RecordStop | MenuId::Quit => {}
+        }
+    }
+
+    /// Shows the current phase and queue in the tray (only what changed is touched).
+    fn sync_tray(&mut self) {
+        let Some(tray) = self.tray.as_mut() else {
+            return;
+        };
+        let (phase, queue) = match self.snapshot.read() {
+            Ok(s) => (s.phase.clone(), s.queue),
+            Err(_) => return,
+        };
+        // Disk state and overdue failures come with the background checks.
+        let state = tray::tray_state(&phase, &queue, DiskStatus::Ok, 0);
+        tray.sync(
+            &self.theme,
+            tray::menu_model(self.lang, &phase, &queue),
+            state,
+            tray::tooltip(self.lang, &queue),
+        );
     }
 
     fn root(&self) -> Option<Hwnd> {
@@ -413,10 +471,72 @@ impl App {
             p.shutdown();
         }
         self.hotkey = None;
+        // process::exit skips destructors: without this the icon stays until hovered.
+        self.tray = None;
+        self._pump = None;
         tracing::info!("exiting");
         self.log_guard = None;
         std::process::exit(0);
     }
+}
+
+/// Puts the widget in its default place: the primary work area's bottom-right corner.
+fn place_widget_default(h: Hwnd) {
+    if let Some(r) = placement::window_rect(h) {
+        let size = (r.w.max(0) as u32, r.h.max(0) as u32);
+        let place = placement::widget_default(placement::primary_work_area(), size, WIDGET_MARGIN);
+        placement::set_rect(h, place, false);
+    }
+}
+
+/// Creates the tray icon and routes its events: Record/Stop and Quit go to the controller,
+/// the other commands and a double-click (open the main window) to the returned channel.
+fn start_tray(
+    ctx: &egui::Context,
+    theme: &Theme,
+    lang: Lang,
+    to_control: &Sender<ControlMsg>,
+) -> (Option<Tray>, Receiver<MenuId>) {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let (control, menu_tx, menu_ctx) = (to_control.clone(), tx.clone(), ctx.clone());
+    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
+        match MenuId::from_key(&e.id.0) {
+            Some(MenuId::RecordStop) => {
+                let _ = control.send(ControlMsg::Input(Input::Hotkey));
+            }
+            Some(MenuId::Quit) => {
+                let _ = control.send(ControlMsg::Input(Input::Quit));
+            }
+            Some(id) => {
+                let _ = menu_tx.send(id);
+                menu_ctx.request_repaint();
+            }
+            None => {}
+        }
+    }) as Arc<dyn Fn(MenuEvent) + Send + Sync>));
+    let icon_ctx = ctx.clone();
+    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+        if matches!(
+            e,
+            TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            }
+        ) {
+            let _ = tx.send(MenuId::Settings);
+            icon_ctx.request_repaint();
+        }
+    }));
+    let idle = (RecPhaseView::Idle, Default::default());
+    let tray = Tray::new(
+        theme,
+        tray::menu_model(lang, &idle.0, &idle.1),
+        tray::tray_state(&idle.0, &idle.1, DiskStatus::Ok, 0),
+        tray::tooltip(lang, &idle.1),
+    )
+    .inspect_err(|e| tracing::error!(error = ?e, "tray icon unavailable"))
+    .ok();
+    (tray, rx)
 }
 
 /// The effect's variant name only: payloads (devices, notices) are not logged.
@@ -456,6 +576,10 @@ impl eframe::App for App {
         while let Ok(e) = self.ui_events.try_recv() {
             self.on_ui_event(ctx, e);
         }
+        while let Ok(id) = self.tray_actions.try_recv() {
+            self.on_tray_action(id);
+        }
+        self.sync_tray();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

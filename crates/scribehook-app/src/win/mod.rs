@@ -48,6 +48,30 @@ pub fn show_no_activate(h: Hwnd) {
     }
 }
 
+/// Opens `dir` in Explorer. Failures are logged without the path.
+pub fn open_folder(dir: &std::path::Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{PCWSTR, w};
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: both strings are NUL-terminated and outlive the call.
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(path.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW reports success with a value above 32.
+    if r.0 as isize <= 32 {
+        tracing::warn!(code = r.0 as isize, "folder not opened");
+    }
+}
+
 /// Hides the window (no activation change).
 pub fn hide(h: Hwnd) {
     // SAFETY: as in `show_no_activate`.

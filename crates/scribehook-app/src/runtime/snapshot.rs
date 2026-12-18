@@ -98,4 +98,7 @@ pub struct UiSnapshot {
     pub jobs: Vec<JobRow>,
     /// The current settings' validation result.
     pub problems: Vec<Problem>,
+    /// The folder holding the queue (moves with a relocation); `None` until the pipeline
+    /// first reports.
+    pub store_root: Option<std::path::PathBuf>,
 }
