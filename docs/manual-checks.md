@@ -29,9 +29,10 @@ audio capture, the pipeline or delivery. The desktop app has its own checklist i
   `ScribeHook-dev` by default and prints the service for every command that touches
   secrets. The real `ScribeHook` service (the app's) is only used if you pass
   `--secret-service ScribeHook` explicitly; do not, while testing.
-- A secret value is read from stdin: a hidden prompt on a terminal, or one line from a pipe:
-  `"value" | devin secret set elevenlabs-api-key`. Empty or whitespace-only input is an error, and surrounding whitespace is trimmed (in PowerShell 5.1, piped secrets must be ASCII; API keys and URLs are); remove a secret
-  with `dev secret delete <name> [<id>]`. Names: `elevenlabs-api-key`, `destination-url
+- A secret value is read from stdin: a hidden prompt on a terminal, or one line from a
+  pipe: `"value" | devin secret set elevenlabs-api-key`. Empty or whitespace-only input is
+  an error, and surrounding whitespace is trimmed (in PowerShell 5.1, piped secrets must be
+  ASCII; API keys and URLs are); remove a secret with `dev secret delete <name> [<id>]`. Names: `elevenlabs-api-key`, `destination-url
   <id>`, `destination-secret <id>`.
 - The CLI never prints transcript text, secrets or full webhook URLs. Logs are in
   `$root\logs` (see step 16). For debugging only, `$env:RUST_LOG = "debug"` raises the log
@@ -145,7 +146,7 @@ change that touches audio, the pipeline or delivery.
 | 2026-12-18 | 1–8 | ✅ pass | Configure, validate, devices, no-preferred refusal, prefer, test destination, record + deliver, second destination. |
 | — | 9–17 | pending | Failures and retry, kill/unplug, prepare, latency, reuse, archive cleanup, logs, clean-up. |
 
-# Desktop app
+## Desktop app
 
 Checks for `scribehook.exe`. Build it with `cargo build --release -p scribehook-app` and
 run `target\release\scribehook.exe`. The app uses the real data root
@@ -157,7 +158,7 @@ run `target\release\scribehook.exe`. The app uses the real data root
 The settings file can appear on a first run before any Save (a tab change or a window
 move writes it), so do not assume it is absent.
 
-## Checklist
+### Desktop checklist
 
 Each check gives the expected result after the arrow.
 
@@ -174,9 +175,15 @@ Each check gives the expected result after the arrow.
   - a window dragged between monitors at 100 % and 150 % keeps a sensible size;
   - a window left on a second monitor that is then unplugged comes back on the primary
     monitor.
-- **D7** No preferred microphone → the shortcut opens a window listing the devices,
-  without taking the focus; the shortcut again brings the same window to the front;
-  **Microphone settings** opens the **Microphones** tab.
+- **D7** Microphones:
+  - a preferred microphone is set but none is connected; with the main window hidden,
+    press the shortcut → a window lists the devices, without taking the focus, in the UI
+    language; the shortcut again brings the same window to the front; **Microphone
+    settings** opens the **Microphones** tab;
+  - no preferred microphone is set at all → the shortcut opens the **Status** tab with the
+    problem list instead;
+  - unplug the microphone during `● REC` → the partial note is kept and queued, and
+    delivered later.
 - **D8** Low disk space:
   - set the warning threshold above the current free space and Save → within seconds
     the icon turns amber and one notice with **Open archive** appears; a second notice
@@ -186,10 +193,11 @@ Each check gives the expected result after the arrow.
   - during a recording, raise the block above the free space → the recording stops by
     itself and is queued, with a notice.
 - **D9** Switch the language PL ↔ EN ↔ System without a restart → the tray menu, widget,
-  windows and notifications change.
+  windows (including the missing-microphone and refusal windows) and notifications change.
 - **D10** Start with Windows:
-  - turn it on → `reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v
-    ScribeHook` shows the quoted exe path; turn it off → the value is gone;
+  - turn it on → the `ScribeHook` value under
+    `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` holds the quoted exe path (check
+    with `reg query`); turn it off → the value is gone;
   - with it on, sign out and in → the app is in the tray only;
   - move the exe, start it once → the Run entry points to the new place;
   - with **Start minimized** and a settings problem, the window still opens.
@@ -203,12 +211,15 @@ Each check gives the expected result after the arrow.
     changes, and not otherwise;
   - quit during a recording → after a restart the note is delivered.
 - **D13** **Test ElevenLabs** → the text is shown; no job, no archive entry, no webhook
-  call. A `scribehook-test-*` folder left in `%TEMP%` (create one) is gone after a start,
-  and the log says "leftover test recordings deleted".
+  call. Before a start, create an empty folder `scribehook-test-check` in `%TEMP%` → it is
+  gone after the start, and the log says "leftover test recordings deleted".
 - **D14** **Test** for each destination kind; switch the active destination with a note in
   the queue → that note goes to the old destination.
-- **D15** Restart the computer with a note in the queue and no network → it is delivered
-  after the start, once the network is back.
+- **D15** Network:
+  - turn the network off, record a note → it waits in the queue; turn the network on →
+    it is delivered without a restart;
+  - restart the computer with a note in the queue and no network → it is delivered after
+    the start, once the network is back.
 - **D16** Themes:
   - switch Windows between light and dark mode while the app runs, also with the main
     window hidden → the windows, widget and tray follow within about a second;
@@ -220,11 +231,11 @@ Each check gives the expected result after the arrow.
 
 Also check:
 
-- **Notifications:** a toast for a delivery (with **Notify when a note is delivered** on) and for a
-  failure, in the UI language.
-- **Failed reminder:** make a note fail (wrong API key), set the reminder to 1 day and wait
-  a day, or edit `first_failure_at` in its `job.json` while the app is closed → after a
-  start: an amber icon and one notice.
+- **Notifications:** a toast for a delivery (with **Notify when a note is delivered** on)
+  and for a failure, in the UI language.
+- **Failed reminder:** make a note fail (wrong API key) → the icon turns red. Set the
+  reminder to 1 day and wait a day, or edit `first_failure_at` in its `job.json` while
+  the app is closed → after a start: one reminder notice (the icon stays red).
 - **Revalidation:** delete the API key in Credential Manager → within 5 minutes, or when
   the main window opens, the problem banner shows it and the shortcut opens the
   **Status** tab; restore the key → the banner clears.
@@ -236,10 +247,9 @@ Also check:
   move within half a second before the process is killed is lost by design.
 - **Panic (debug build only):** a forced panic logs its location only, without the
   message, and shows one notice.
-- **Logs:** the newest file in `%LOCALAPPDATA%\ScribeHook\logs` is in English, with no API
-  key, no full webhook URL and no transcript text.
+- **Logs:** as step 16, for the newest file in `%LOCALAPPDATA%\ScribeHook\logs`.
 
-## Results
+### Desktop results
 
 | Date | Checks | Result | Notes |
 |---|---|---|---|

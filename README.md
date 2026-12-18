@@ -20,7 +20,8 @@ the first start. Check the archive against its `.sha256` file from the release p
 (Get-FileHash .\ScribeHook-X.Y.Z-windows-x64.zip -Algorithm SHA256).Hash
 ```
 
-If the hash matches, choose **More info → Run anyway**.
+If the hash matches, choose **More info → Run anyway**. The hash only shows that the
+download is intact; run the app only if you trust the release page.
 
 ## First run
 
@@ -38,7 +39,8 @@ order:
    System), the theme, and whether the app starts with Windows, starts in the tray and
    stays in the tray when you close the window.
 
-Press **Save**. Settings take effect at once, without a restart.
+Press **Save**. Settings take effect at once, without a restart; only a change to
+**Source** (the `source` field sent with every note) waits for the next start.
 
 ## Using it
 
@@ -48,8 +50,9 @@ Press **Save**. Settings take effect at once, without a restart.
 - The note is transcribed and delivered in the background, so you can record the next one
   at once. If the network or a service is down, the note waits in the queue and is
   retried; a recording is never deleted because something failed.
-- The tray icon shows the state: recording, processing, a warning (amber: low disk space,
-  or failed notes waiting longer than the reminder) or an error (red). Its menu:
+- The tray icon shows the state: recording, processing, low disk space (amber) or failed
+  notes (red). Failed notes still waiting after the reminder days also bring a reminder
+  notice once a day. Its menu:
   **Record / Stop & send**, the queue with **Retry all** and **Open folder**,
   **Settings…**, **Open log**, **Reset widget position** and **Quit**.
 - The **Status** tab lists waiting and failed notes and why they failed.
@@ -78,8 +81,9 @@ The API key and each destination's URL and secret are stored in Windows Credenti
 
 When free space falls below the warning threshold (default 2 GB) the tray turns amber and a
 notification offers **Open archive**. Below the block threshold (default 500 MB) no new
-recording starts, and a recording in progress is stopped and queued. Nothing is ever
-deleted to make space.
+recording starts, and a recording in progress is stopped and queued. In the **Storage** tab
+the block can instead be twice the longest recording at the current quality. Nothing is
+ever deleted to make space.
 
 ## Verifying the signature in n8n
 
@@ -91,8 +95,10 @@ When a destination has a secret, every request carries two headers:
 
 The signature covers the body exactly as sent, so check it against the raw bytes, not
 against JSON that n8n has parsed and serialised again. In the **Webhook** node turn on
-**Options → Raw Body**, then add a **Code** node (on self-hosted n8n, allow the module with
-`NODE_FUNCTION_ALLOW_BUILTIN=crypto`):
+**Options → Raw Body**, then add a **Code** node. On self-hosted n8n, allow the module
+with `NODE_FUNCTION_ALLOW_BUILTIN=crypto`. Recent n8n versions also block `$env` in Code
+nodes by default: either allow it with `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`, or read the
+secret from an n8n credential instead.
 
 ```javascript
 const crypto = require('crypto');
@@ -112,7 +118,8 @@ if (!fresh || given.length !== expected.length ||
 return [{ json: JSON.parse(raw.toString('utf8')) }];
 ```
 
-Rejecting old timestamps (here five minutes) stops a captured request from being replayed.
+Rejecting old timestamps (here five minutes) limits how long a captured request can be
+replayed.
 Every note also carries `id` and an `Idempotency-Key` header with the same value: a note
 that is retried after a timeout may arrive twice, so skip an `id` you have already seen.
 
@@ -162,5 +169,6 @@ The CLI has safe development defaults: its data (settings, jobs, archive, logs) 
 `%LOCALAPPDATA%\ScribeHook-dev` unless you pass `--data-root`, and its secrets to the
 `ScribeHook-dev` Credential Manager service unless you pass `--secret-service`. It never
 touches the app's own data or secrets by default.
-Hardware, network and desktop-app scenarios are in
-[docs/manual-checks.md](docs/manual-checks.md).
+
+Hardware and network scenarios are in [docs/manual-checks.md](docs/manual-checks.md), and
+the desktop app's checks in its [Desktop app](docs/manual-checks.md#desktop-app) section.
