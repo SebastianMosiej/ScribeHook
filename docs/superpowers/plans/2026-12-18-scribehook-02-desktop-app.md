@@ -392,7 +392,7 @@ A `LevelMonitor` (Task 3) runs only while this tab is visible and the window is 
 
 ---
 
-### Task 13: Destinations tab — 🔄 in progress on `feat/desktop`
+### Task 13: Destinations tab — ✅ done: `0d2a832`, `540ef22`, `dbbf7aa`, `43faeeb`, `890c5c5` on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/ui/tab_destinations.rs`, `ui/destination_list.rs`, `ui/secret_field.rs`; Test unit tests
 
@@ -402,9 +402,9 @@ A `LevelMonitor` (Task 3) runs only while this tab is visible and the window is 
 - **Test** button: `build_sink` + `payload::test_payload(source, now)` on a worker thread → shows "OK (HTTP 2xx)" or the translated `StageError`. Uses the **saved** secrets, so the button asks to save first when the draft is dirty.
 - Pure helper: `pub fn next_free_id(kind: DestinationKind, existing: &[Destination]) -> DestinationId`.
 **As built:** the pure rules live in `ui/destination_list.rs` (like `mic_list.rs`): `next_free_id(kind, existing, reserved: impl Fn(&DestinationId) -> bool)`, `add` (reserves ids with a stored secret, a pending edit, or an unreadable store) and `delete` (refuses the active one; `Clear` for saved ids, dropped edits for new ones). The shared masked field and the per-key "is it stored" cache are `ui/secret_field.rs` (`secret_field`, `StoredSecrets`; asked again after every save attempt via `MainWindow::secrets_written`, errors never cached; egui's undo snapshots of the field are cleared every frame so no plain copy of a secret stays in egui memory). Secret edits are only kept when they differ from `Unchanged` (looking at a destination is not an edit). The destination problems are listed at the top of the tab (validation covers the active destination only, so other destinations show no live URL warnings). The delete confirmation names the queued recordings addressed to that destination (`WindowView::waiting`, counted from the snapshot's jobs): they fail (Config) until deleted on the Status tab. Test uses the saved destination and secrets and is disabled while any edit is unsaved; it runs `sink::send_test` (core, shared with the dev CLI) on a `destination-test` thread with its own runtime (app tokio feature `net`); a thread that ends without an answer counts as failed. Success shows "Delivered (HTTP 2xx)".
-- [ ] **Step 1:** Tests: `next_free_id_skips_taken_and_reserved_ids` (`make-1` taken → `make-2`); `deleting_the_active_destination_is_refused`; `add_uses_the_kind_presets_and_keeps_the_active_destination`; `add_skips_ids_with_stored_or_pending_secrets`; `deleting_a_saved_destination_clears_its_secrets`; `deleting_a_new_destination_drops_its_edits`; `test_message_is_delivered_to_the_saved_url`; `test_without_a_saved_url_is_a_config_error`; `a_test_thread_that_ends_without_an_answer_counts_as_failed`; `looking_at_a_secret_is_not_an_edit`; `delete_confirmation_counts_waiting_jobs_with_polish_plurals`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** Commit `Add destinations tab with presets and a test button`.
+- [x] **Step 1:** Tests: `next_free_id_skips_taken_and_reserved_ids` (`make-1` taken → `make-2`); `deleting_the_active_destination_is_refused`; `add_uses_the_kind_presets_and_keeps_the_active_destination`; `add_skips_ids_with_stored_or_pending_secrets`; `deleting_a_saved_destination_clears_its_secrets`; `deleting_a_new_destination_drops_its_edits`; `test_message_is_delivered_to_the_saved_url`; `test_without_a_saved_url_is_a_config_error`; `a_test_thread_that_ends_without_an_answer_counts_as_failed`; `looking_at_a_secret_is_not_an_edit`; `delete_confirmation_counts_waiting_jobs_with_polish_plurals`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5:** Commit `Add destinations tab with presets and a test button`.
 
 ---
 
