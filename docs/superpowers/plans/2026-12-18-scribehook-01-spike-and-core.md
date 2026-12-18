@@ -360,24 +360,27 @@ Rules: Recorded → transcribe → save Transcribed (transcript persisted) → d
 
 ---
 
-### Task 12: Audio DSP + crash-safe WAV
+### Task 12: Audio DSP + crash-safe WAV — ✅ done: `2500285`, `599ff5e` on `feat/core`
 
 **Files:** Create `src/audio/mod.rs`, `src/audio/dsp.rs`, `src/audio/wav.rs`; Test `tests/audio_dsp.rs`, `tests/wav.rs`
 
 **Interfaces — Produces:**
 ```rust
 pub fn downmix(interleaved:&[f32], channels:u16) -> Vec<f32>      // average of channels
-pub struct Resampler; impl Resampler { pub fn new(in_rate:u32, out_rate:u32) -> Self; pub fn process(&mut self, mono:&[f32]) -> Vec<f32>; pub fn flush(&mut self) -> Vec<f32>; } // passthrough when equal
+pub struct Resampler; impl Resampler { pub fn new(in_rate:u32, out_rate:u32) -> io::Result<Self>; pub fn process(&mut self, mono:&[f32]) -> Vec<f32>; pub fn flush(&mut self) -> Vec<f32>; } // passthrough when equal
 pub struct WavSink; impl WavSink {
   pub fn create(path:&Path, sample_rate:u32) -> io::Result<Self>;  // 16-bit mono PCM (hound)
   pub fn write(&mut self, mono:&[f32]) -> io::Result<()>;          // clamp + convert; header flushed at least every 1 s of audio
+  pub fn duration_ms(&self) -> u64;                                // samples written so far (Task 14 limit/events)
   pub fn finish(self) -> io::Result<u64>;                          // returns duration_ms
 }
 pub fn repair_wav(path:&Path) -> io::Result<u64>        // rewrite RIFF/data sizes from file length; returns duration_ms
 pub fn pcm_data_range(path:&Path) -> io::Result<(u64,u64)> // (offset, len) of the `data` chunk, parsed, not assumed 44
+// added in review: no panics on bad input (zero rate → InvalidInput, downmix(_,0) → empty); Resampler::flush is terminal → new Resampler per recording;
+// WavSink::create flushes the header immediately (crash in the first second stays repairable); data size 0 / 0xFFFFFFFF = to EOF; pcm_data_range len is even
 ```
-- [ ] **Step 1:** Tests: `downmix_stereo`; `resample_48k_to_16k_length` (1 s sine → 16000 ± 32 samples after flush); `resample_suppresses_alias` (12 kHz sine at 48 kHz → 16 kHz output RMS < 0.01 of input RMS); `downmix_and_resample_44100_stereo_to_16k` (1 s → 16000 ± 32 samples); `wav_roundtrip_duration` (2.5 s at 16 kHz → finish() == 2500); `repair_wav_fixes_sizes_after_truncated_header` (write 1.2 s, drop without finish/flush header, corrupt size fields → repair → hound opens it, duration 1200 ± 70 ms); `pcm_data_range_finds_data_chunk` (incl. a WAV with an extra `LIST` chunk before `data`).
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add downmix, anti-alias resampling and crash-safe WAV writer`.
+- [x] **Step 1:** Tests: `downmix_stereo`; `resample_48k_to_16k_length` (1 s sine → 16000 ± 32 samples after flush); `resample_suppresses_alias` (12 kHz sine at 48 kHz → 16 kHz output RMS < 0.01 of input RMS); `downmix_and_resample_44100_stereo_to_16k` (1 s → 16000 ± 32 samples); `wav_roundtrip_duration` (2.5 s at 16 kHz → finish() == 2500); `repair_wav_fixes_sizes_after_truncated_header` (write 1.2 s, drop without finish/flush header, corrupt size fields → repair → hound opens it, duration 1200 ± 70 ms); `pcm_data_range_finds_data_chunk` (incl. a WAV with an extra `LIST` chunk before `data`).
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add downmix, anti-alias resampling and crash-safe WAV writer`.
 
 ---
 
