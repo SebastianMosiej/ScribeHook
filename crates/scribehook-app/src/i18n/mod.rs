@@ -372,7 +372,10 @@ mod tests {
         assert_eq!(format_bytes(Lang::En, 999_499_999), "999 MB");
         assert_eq!(format_bytes(Lang::En, 999_500_000), "1 GB");
         assert_eq!(format_bytes(Lang::En, 1_950_000_000), "2 GB");
-        assert!(format_bytes(Lang::En, u64::MAX).ends_with(" GB"), "no overflow");
+        assert!(
+            format_bytes(Lang::En, u64::MAX).ends_with(" GB"),
+            "no overflow"
+        );
     }
 
     #[test]
