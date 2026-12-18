@@ -7,10 +7,22 @@ use std::path::{Path, PathBuf};
 /// file, verify sizes, rename `src` aside to `.<name>.moved` in its parent, then remove the
 /// aside dir best-effort. An error never follows a partial deletion of `src`.
 pub(crate) fn move_dir(src: &Path, dst: &Path) -> io::Result<()> {
+    // Checked up front: a same-volume rename onto an empty dir would succeed silently.
+    ensure_absent(dst)?;
     match std::fs::rename(src, dst) {
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_then_remove(src, dst),
         other => other,
     }
+}
+
+fn ensure_absent(dst: &Path) -> io::Result<()> {
+    if dst.try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "move destination already exists",
+        ));
+    }
+    Ok(())
 }
 
 fn aside_path(src: &Path) -> PathBuf {
@@ -21,22 +33,33 @@ fn aside_path(src: &Path) -> PathBuf {
 }
 
 fn copy_then_remove(src: &Path, dst: &Path) -> io::Result<()> {
+    ensure_absent(dst)?;
     let aside = aside_path(src);
+    // From here on `dst` is created by this call, so cleanup only deletes our own copy.
     let result = copy_tree(src, dst)
         .and_then(|()| verify_tree(src, dst))
+        .and_then(|()| clear_stale_aside(&aside))
         .and_then(|()| std::fs::rename(src, &aside));
     if let Err(e) = result {
         let _ = std::fs::remove_dir_all(dst);
         return Err(e);
     }
     if let Err(e) = std::fs::remove_dir_all(&aside) {
-        tracing::warn!(dir = %aside.display(), kind = ?e.kind(), "could not remove moved-aside job dir");
+        tracing::warn!(dir = ?aside.file_name(), kind = ?e.kind(), "could not remove moved-aside job dir");
     }
     Ok(())
 }
 
+/// A leftover aside dir is by construction the remains of an earlier verified move.
+fn clear_stale_aside(aside: &Path) -> io::Result<()> {
+    match aside.try_exists()? {
+        true => std::fs::remove_dir_all(aside),
+        false => Ok(()),
+    }
+}
+
 fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(dst)?;
+    std::fs::create_dir(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let to = dst.join(entry.file_name());
@@ -117,9 +140,8 @@ mod tests {
         let src = t.path().join("src");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("a"), "x").unwrap();
-        // A pre-existing aside dir makes the aside rename fail.
-        std::fs::create_dir_all(aside_path(&src)).unwrap();
-        std::fs::write(aside_path(&src).join("f"), "y").unwrap();
+        // An aside path that is a file cannot be cleared with remove_dir_all.
+        std::fs::write(aside_path(&src), "y").unwrap();
         let dst = t.path().join("dst");
         assert!(copy_then_remove(&src, &dst).is_err());
         assert!(src.join("a").is_file());
@@ -134,5 +156,49 @@ mod tests {
         std::fs::write(src.join("a"), "x").unwrap();
         copy_then_remove(&src, &t.path().join("dst")).unwrap();
         assert!(!aside_path(&src).exists());
+    }
+
+    #[test]
+    fn stale_aside_dir_is_replaced() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a"), "x").unwrap();
+        std::fs::create_dir_all(aside_path(&src)).unwrap();
+        std::fs::write(aside_path(&src).join("old"), "y").unwrap();
+        let dst = t.path().join("dst");
+        copy_then_remove(&src, &dst).unwrap();
+        assert!(!src.exists());
+        assert!(!aside_path(&src).exists());
+        assert!(dst.join("a").is_file());
+    }
+
+    #[test]
+    fn move_dir_refuses_existing_empty_dst() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        let dst = t.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a"), "x").unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let e = move_dir(&src, &dst).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert!(src.join("a").is_file());
+        assert!(dst.is_dir());
+    }
+
+    #[test]
+    fn move_dir_refuses_existing_nonempty_dst_and_keeps_it() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        let dst = t.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a"), "x").unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("keep"), "k").unwrap();
+        assert!(move_dir(&src, &dst).is_err());
+        assert!(copy_then_remove(&src, &dst).is_err());
+        assert!(src.join("a").is_file());
+        assert_eq!(std::fs::read(dst.join("keep")).unwrap(), b"k");
     }
 }
