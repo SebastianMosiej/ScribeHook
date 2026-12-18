@@ -223,13 +223,33 @@ fn startup_disk_check_fills_the_snapshot_and_warns() {
     rig.wait_ui(&Effect::Notify(Notice::DiskLow));
 }
 
+/// No `DiskLow` notice reaches the UI within a short wait.
+fn assert_no_disk_low(rig: &Rig) {
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while let Ok(e) = rig.ui.recv_deadline(deadline) {
+        assert!(
+            !matches!(e, UiEvent::Effect(Effect::Notify(Notice::DiskLow))),
+            "an unexpected low-space notice"
+        );
+    }
+}
+
 #[test]
 fn plenty_of_space_is_ok_and_silent() {
     let rig = Rig::new();
     rig.input(Input::Hotkey);
     rig.wait_snapshot(recording);
-    let s = rig.snapshot.read().unwrap();
-    assert_eq!(s.disk, DiskStatus::Ok);
+    assert_eq!(rig.snapshot.read().unwrap().disk, DiskStatus::Ok);
+    assert_no_disk_low(&rig);
+}
+
+#[test]
+fn low_space_is_reminded_once_across_both_checks() {
+    let rig = Rig::with_free_space(low);
+    rig.wait_ui(&Effect::Notify(Notice::DiskLow));
+    rig.input(Input::Hotkey);
+    rig.wait_snapshot(recording);
+    assert_no_disk_low(&rig);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! The periodic checks of the controller thread: free space on the volumes of the queue
 //! and the archive (§6.8a), and the once-a-day reminders (low space, overdue failed
-//! jobs, §6.2). Pure: the thread passes the time in.
+//! jobs, §6.2). The scheduling is pure: the thread passes the time in.
 
 use std::io;
 use std::path::Path;
@@ -49,6 +49,11 @@ impl DiskSchedule {
     pub fn checked(&mut self, now: Instant) {
         self.last = Some(now);
     }
+
+    /// Check again at once (the thresholds or the folders changed).
+    pub fn check_soon(&mut self) {
+        self.last = None;
+    }
 }
 
 /// Lets something through at most once per [`REMIND_EVERY`] (per run: nothing is stored).
@@ -85,20 +90,15 @@ pub fn worst_status(
                 DiskStatus::Ok
             }
         })
-        .max_by_key(|s| severity(*s))
+        .max()
         .unwrap_or(DiskStatus::Ok)
 }
 
-fn severity(s: DiskStatus) -> u8 {
-    match s {
-        DiskStatus::Ok => 0,
-        DiskStatus::Warn => 1,
-        DiskStatus::Block => 2,
-    }
-}
-
-/// How many failed jobs have waited more than `days` since they first failed.
-pub fn overdue_failed(rows: &[JobRow], now: DateTime<Utc>, days: u32) -> usize {
+/// How many failed jobs have waited more than `days` since they first failed. Below one
+/// day (only a hand-edited file has that; the window allows 1 and up) counts as one, or
+/// every failed job would be overdue at once.
+pub fn count_overdue_failed(rows: &[JobRow], now: DateTime<Utc>, days: u32) -> usize {
+    let days = days.max(1);
     rows.iter()
         .filter(|r| is_overdue_failed(r.state, r.first_failure_at, now, days))
         .count()
@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(
             s.next(t0, true, false),
             Some(t0 + WHILE_RECORDING),
-            "while live"
+            "while recording"
         );
         assert_eq!(
             s.next(t0, true, true),
@@ -143,7 +143,7 @@ mod tests {
         let t0 = Instant::now();
         let mut once = OncePerDay::default();
         assert!(once.allow(t0));
-        assert!(!once.allow(t0 + Duration::from_secs(60 * 60)));
+        assert!(!once.allow(t0 + REMIND_EVERY / 24), "an hour later");
         assert!(!once.allow(t0 + REMIND_EVERY - Duration::from_secs(1)));
         assert!(once.allow(t0 + REMIND_EVERY));
         assert!(!once.allow(t0 + REMIND_EVERY + Duration::from_secs(1)));
@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn overdue_counts_failed_jobs_past_the_reminder_days() {
+    fn count_overdue_failed_jobs_past_the_reminder_days() {
         let now = Utc::now();
         let rows = [
             row(1, JobState::Failed, Some(8), now),
@@ -174,10 +174,11 @@ mod tests {
             row(5, JobState::Recorded, Some(30), now),
         ];
         assert_eq!(
-            overdue_failed(&rows, now, 7),
+            count_overdue_failed(&rows, now, 7),
             1,
             "exactly 7 days is not yet overdue"
         );
+        assert_eq!(count_overdue_failed(&rows, now, 0), 3, "0 counts as 1 day");
     }
 
     fn free_1gb(_: &Path) -> io::Result<u64> {

@@ -23,7 +23,7 @@ use scribehook_core::transcribe::Transcriber;
 use scribehook_core::validate::Problem;
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::disk::{self, DiskSchedule, OncePerDay};
+use super::checks::{self, DiskSchedule, OncePerDay};
 use super::join_logged;
 use super::pipeline_host::{PipelineCommand, PipelineStatus};
 use super::snapshot::{RecPhaseView, UiSnapshot};
@@ -183,11 +183,11 @@ struct ControlLoop {
     /// Cancels the transcription test's upload, once its recording has ended.
     test_cancel: Option<Arc<tokio::sync::Notify>>,
     exited: bool,
-    /// When free space is checked next (Â§6.8a).
+    /// When free space is checked next (§6.8a).
     disk_schedule: DiskSchedule,
-    /// The low-space reminder of the periodic checks.
+    /// The low-space reminder, from the check before a recording or the periodic one.
     disk_notice: OncePerDay,
-    /// The overdue failed jobs reminder (Â§6.2).
+    /// The overdue failed jobs reminder (§6.2).
     overdue_notice: OncePerDay,
     /// When overdue failed jobs are counted next.
     next_overdue: Instant,
@@ -296,10 +296,15 @@ impl ControlLoop {
         self.abort_test();
     }
 
+    /// A recording is being started or made.
+    fn recording(&self) -> bool {
+        RecPhaseView::from(self.controller.phase()).is_active()
+    }
+
     /// When free space is checked next: at startup, then by what is going on.
     fn next_disk_check(&self, now: Instant) -> Option<Instant> {
-        let recording = RecPhaseView::from(self.controller.phase()).is_active();
-        self.disk_schedule.next(now, recording, self.queue_nonempty)
+        self.disk_schedule
+            .next(now, self.recording(), self.queue_nonempty)
     }
 
     /// Checks the volumes of the queue and the archive against the live settings. The
@@ -313,7 +318,7 @@ impl ControlLoop {
         let archive = s.archive.enabled.then(|| s.archive.effective_dir());
         let mut paths = vec![self.deps.store.root()];
         paths.extend(archive.as_deref());
-        let status = disk::worst_status(&paths, self.deps.free_bytes, s.disk.warn_bytes, block);
+        let status = checks::worst_status(&paths, self.deps.free_bytes, s.disk.warn_bytes, block);
         let changed = self.deps.snapshot.write().is_ok_and(|mut snap| {
             let changed = snap.disk != status;
             snap.disk = status;
@@ -323,10 +328,9 @@ impl ControlLoop {
             tracing::info!(?status, "free space");
             (self.deps.repaint)();
         }
-        let recording = RecPhaseView::from(self.controller.phase()).is_active();
-        let shown_by_recorder = recording && status == DiskStatus::Block;
-        if status != DiskStatus::Ok && !shown_by_recorder && self.disk_notice.allow(now) {
-            (self.deps.ui)(UiEvent::Effect(Effect::Notify(Notice::DiskLow)));
+        let shown_by_recorder = self.recording() && status == DiskStatus::Block;
+        if status != DiskStatus::Ok && !shown_by_recorder {
+            self.execute(Effect::Notify(Notice::DiskLow));
         }
     }
 
@@ -337,7 +341,7 @@ impl ControlLoop {
         let today = self.deps.clock.now();
         let n = match self.deps.snapshot.write() {
             Ok(mut snap) => {
-                let n = disk::overdue_failed(&snap.jobs, today, days);
+                let n = checks::count_overdue_failed(&snap.jobs, today, days);
                 snap.overdue_failed = n;
                 n
             }
@@ -422,6 +426,10 @@ impl ControlLoop {
             s.problems = problems.clone();
         }
         self.handle(Input::SettingsApplied(settings, problems));
+        // New thresholds, folders or reminder days: the tray must not wait for the next
+        // recording or queued job to show them.
+        self.disk_schedule.check_soon();
+        self.check_overdue(Instant::now());
         let reconfigure = PipelineCommand::Reconfigure {
             transcriber,
             archive,
@@ -461,6 +469,7 @@ impl ControlLoop {
             .recv()
             .unwrap_or_else(|_| Err(io::Error::other("pipeline gone")))?;
         self.deps.store = store;
+        self.disk_schedule.check_soon();
         Ok(())
     }
 
@@ -531,6 +540,11 @@ impl ControlLoop {
                     u64::MAX
                 });
                 return Some(Input::FreeBytes(free));
+            }
+            Effect::Notify(Notice::DiskLow) => {
+                if self.disk_notice.allow(Instant::now()) {
+                    (self.deps.ui)(UiEvent::Effect(Effect::Notify(Notice::DiskLow)));
+                }
             }
             Effect::Exit => {
                 // The app may end the process right after this effect.

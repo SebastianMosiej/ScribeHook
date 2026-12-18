@@ -5,8 +5,8 @@ use std::thread::JoinHandle;
 
 use scribehook_core::errors::{Stage, StageError};
 
+pub mod checks;
 pub mod control;
-pub mod disk;
 pub mod pipeline_host;
 pub mod snapshot;
 pub mod test_transcription;

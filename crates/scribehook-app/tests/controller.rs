@@ -315,6 +315,7 @@ fn revalidated_problems_gate_the_hotkey() {
     c.handle(t, Input::Revalidated(Vec::new()));
     assert_eq!(c.handle(t, Input::Hotkey), vec![Effect::CheckFreeSpace]);
 }
+
 #[test]
 fn config_errors_open_settings_instead_of_recording() {
     let t = Instant::now();

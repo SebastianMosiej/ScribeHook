@@ -1,5 +1,4 @@
-//! The Win32 window layer: the app's code that shows, hides, moves or restyles windows (the
-//! dev-only `probe` still calls Win32 directly until it is removed).
+//! The Win32 window layer: the app's code that shows, hides, moves or restyles windows.
 //!
 //! "egui draws, Win32 decides visibility" (UI spike): eframe's `ViewportCommand::Visible`
 //! is never used. Windows are shown without activation, the widget never takes focus, and
