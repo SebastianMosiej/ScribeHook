@@ -104,7 +104,7 @@ keys! {
     // General tab
     UiLanguageLabel, HotkeyLabel, HotkeyPress, HotkeyHint, FailedReminder,
     SourceLabel, SourceHint, Autostart, StartMinimized, CloseToTray, NotifyOnSuccess,
-    AboutHeading, Version,
+    AboutHeading, Version, ThemeLabel, ThemeFollowSystem, ThemeFixed, ThemeForLight, ThemeForDark,
     // Status tab
     QueueHeading, QueueEmpty, ColRecorded, ColLength, ColState, ColProblem, ColNextAttempt,
     DeleteAllFailed, ArchiveHeading, ArchiveOff, ArchiveEmpty, ArchiveLoading,

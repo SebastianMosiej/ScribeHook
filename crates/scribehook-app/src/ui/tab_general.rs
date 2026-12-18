@@ -1,12 +1,12 @@
-//! The General tab (§6.6, §6.8b): UI language, the shortcut (pressed or typed), the
+//! The General tab (§6.6, §6.8b, §10.1): UI language, theme, the shortcut (pressed or typed), the
 //! window and startup flags, notifications, the failed-job reminder, `source` and About.
 
 use eframe::egui;
-use scribehook_core::settings::UiLanguage;
+use scribehook_core::settings::{ThemeChoice, ThemeId, UiLanguage};
 
 use crate::hotkey;
 use crate::i18n::{self, Lang, T};
-use crate::theme::Theme;
+use crate::theme::{Theme, palettes};
 use crate::ui::draft::Draft;
 use crate::ui::widgets::SECTION_GAP;
 
@@ -16,6 +16,35 @@ const LANGUAGES: [(UiLanguage, T); 3] = [
     (UiLanguage::Pl, T::LanguagePolish),
     (UiLanguage::System, T::LanguageSystem),
 ];
+/// `choice` switched to following Windows (`follow`) or to one fixed theme. A fixed
+/// theme becomes the pick for its own mode (the other starts from the built-in theme);
+/// following becomes its light-mode pick.
+fn with_mode(choice: ThemeChoice, follow: bool) -> ThemeChoice {
+    match (choice, follow) {
+        (ThemeChoice::Fixed { theme }, true) if theme.is_dark() => ThemeChoice::FollowSystem {
+            light: ThemeId::DefaultLight,
+            dark: theme,
+        },
+        (ThemeChoice::Fixed { theme }, true) => ThemeChoice::FollowSystem {
+            light: theme,
+            dark: ThemeId::DefaultDark,
+        },
+        (ThemeChoice::FollowSystem { light, .. }, false) => ThemeChoice::Fixed { theme: light },
+        (same, _) => same,
+    }
+}
+
+/// A list of every theme (light ones first), by its proper name.
+fn theme_picker(ui: &mut egui::Ui, id: &str, value: &mut ThemeId) {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(palettes::name(*value))
+        .show_ui(ui, |ui| {
+            for theme in ThemeId::ALL {
+                ui.selectable_value(value, theme, palettes::name(theme));
+            }
+        });
+}
+
 /// The longest reminder delay the field offers, in days.
 const MAX_REMINDER_DAYS: u32 = 365;
 
@@ -42,6 +71,36 @@ impl GeneralTab {
                 ui.horizontal(|ui| {
                     for (choice, name) in LANGUAGES {
                         ui.radio_value(&mut s.ui_language, choice, i18n::t(lang, name));
+                    }
+                });
+                ui.end_row();
+
+                ui.label(i18n::t(lang, T::ThemeLabel));
+                ui.vertical(|ui| {
+                    let follow = matches!(s.theme, ThemeChoice::FollowSystem { .. });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .radio(follow, i18n::t(lang, T::ThemeFollowSystem))
+                            .clicked()
+                        {
+                            s.theme = with_mode(s.theme, true);
+                        }
+                        if ui.radio(!follow, i18n::t(lang, T::ThemeFixed)).clicked() {
+                            s.theme = with_mode(s.theme, false);
+                        }
+                    });
+                    match &mut s.theme {
+                        ThemeChoice::FollowSystem { light, dark } => {
+                            ui.horizontal(|ui| {
+                                ui.label(i18n::t(lang, T::ThemeForLight));
+                                theme_picker(ui, "theme_light", light);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(i18n::t(lang, T::ThemeForDark));
+                                theme_picker(ui, "theme_dark", dark);
+                            });
+                        }
+                        ThemeChoice::Fixed { theme } => theme_picker(ui, "theme_fixed", theme),
                     }
                 });
                 ui.end_row();
@@ -154,6 +213,56 @@ fn captured(modifiers: egui::Modifiers, key: egui::Key) -> Option<String> {
 mod tests {
     use super::*;
     use egui::{Key, Modifiers};
+
+    #[test]
+    fn theme_picker_labels_in_both_languages() {
+        let keys = [
+            T::ThemeLabel,
+            T::ThemeFollowSystem,
+            T::ThemeFixed,
+            T::ThemeForLight,
+            T::ThemeForDark,
+        ];
+        for k in keys {
+            let (en, pl) = (i18n::t(Lang::En, k), i18n::t(Lang::Pl, k));
+            assert!(!en.is_empty() && !pl.is_empty(), "{k:?}");
+            assert_ne!(en, pl, "{k:?} is not translated");
+        }
+    }
+
+    #[test]
+    fn switching_the_mode_keeps_the_picked_themes() {
+        let follow = ThemeChoice::FollowSystem {
+            light: ThemeId::GruvboxLight,
+            dark: ThemeId::NordPolarNight,
+        };
+        let fixed = with_mode(follow, false);
+        assert_eq!(
+            fixed,
+            ThemeChoice::Fixed {
+                theme: ThemeId::GruvboxLight
+            }
+        );
+        let back = with_mode(fixed, true);
+        assert_eq!(
+            back,
+            ThemeChoice::FollowSystem {
+                light: ThemeId::GruvboxLight,
+                dark: ThemeId::DefaultDark
+            }
+        );
+        let dark_fixed = ThemeChoice::Fixed {
+            theme: ThemeId::TokyoNightNight,
+        };
+        assert_eq!(
+            with_mode(dark_fixed, true),
+            ThemeChoice::FollowSystem {
+                light: ThemeId::DefaultLight,
+                dark: ThemeId::TokyoNightNight
+            }
+        );
+        assert_eq!(with_mode(follow, true), follow, "already following");
+    }
 
     #[test]
     fn a_pressed_combination_becomes_the_shortcut_text() {

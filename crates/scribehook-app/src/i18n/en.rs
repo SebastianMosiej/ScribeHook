@@ -148,6 +148,11 @@ impl Catalog for En {
                 "This folder cannot hold the queue: it is not writable or it is on a network drive."
             }
             T::UiLanguageLabel => "Language",
+            T::ThemeLabel => "Theme",
+            T::ThemeFollowSystem => "Follow Windows",
+            T::ThemeFixed => "Always the same",
+            T::ThemeForLight => "In light mode",
+            T::ThemeForDark => "In dark mode",
             T::HotkeyLabel => "Shortcut",
             T::HotkeyPress => "Press the new combination (Esc cancels).",
             T::HotkeyHint => {

@@ -168,6 +168,11 @@ impl Catalog for Pl {
                 "Ten folder nie może przechowywać kolejki: nie ma do niego prawa zapisu albo jest na dysku sieciowym."
             }
             T::UiLanguageLabel => "Język",
+            T::ThemeLabel => "Motyw",
+            T::ThemeFollowSystem => "Zgodnie z Windows",
+            T::ThemeFixed => "Zawsze ten sam",
+            T::ThemeForLight => "W trybie jasnym",
+            T::ThemeForDark => "W trybie ciemnym",
             T::HotkeyLabel => "Skrót",
             T::HotkeyPress => "Naciśnij nową kombinację (Esc anuluje).",
             T::HotkeyHint => {
