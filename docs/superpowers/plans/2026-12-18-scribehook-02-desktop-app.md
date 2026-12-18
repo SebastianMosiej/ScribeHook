@@ -505,6 +505,34 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 ---
 
+### Task 19a: Color themes and following the system mode (spec §10.1)
+
+**Files:** Create `crates/scribehook-app/src/theme/palettes.rs`, `win/system_theme.rs` (turn `theme.rs` into `theme/mod.rs`); Modify core `settings.rs` (+ migration test), `ui/tab_general.rs`, `app.rs`, `tray.rs`, `i18n/{mod,en,pl}.rs`; Test unit tests in `theme`, core settings tests
+
+**Interfaces — Produces:**
+```rust
+// core settings.rs (serde, schema-compatible: a missing field means the default)
+pub enum ThemeId { DefaultLight, DefaultDark, GruvboxLight, GruvboxDark, TokyoNightDay, TokyoNightNight, EverforestLight, EverforestNight, NordPolarDay, NordPolarNight }
+pub enum ThemeChoice { Fixed(ThemeId), FollowSystem { light: ThemeId, dark: ThemeId } } // default: FollowSystem { light: DefaultLight, dark: DefaultDark }
+pub struct Settings { …, pub theme: ThemeChoice }
+// app theme/
+impl Theme { pub fn of(id: ThemeId) -> Self; pub fn is_dark(&self) -> bool }   // default_dark() stays = of(DefaultDark)
+pub fn resolve(choice: ThemeChoice, system_dark: bool) -> ThemeId
+// win/system_theme.rs
+pub fn system_prefers_dark() -> bool   // HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme == 0; missing → dark
+```
+- Palettes are data: each `ThemeId` maps the palette's published colors onto the tokens (background, surface, text, muted text, accent, the five status colors, border, `widget_alpha`). Take the hex values from each palette's official source when implementing and cite it in a comment. Where a palette's own colors fail the checks (e.g. two status colors too close), pick another color **from the same palette**; never invent one. `Color32::from_rgb` stays in the `theme` module only.
+- `DefaultLight` is new: a light counterpart of the built-in theme, so following the system works with the defaults.
+- `Theme::apply` picks egui's light or dark base visuals by `is_dark()` (it now always uses dark).
+- Following the system: the app reads `system_prefers_dark()` at startup and on `WM_SETTINGCHANGE` with `lParam` = `"ImmersiveColorSet"` (checked from the Task 10 main pump: poll `system_prefers_dark()` at most once a second, or a message hook if eframe exposes one), and on a change: `Theme::apply`, `win_widget::set_alpha` with the new `widget_alpha`, tray icon redrawn (`Tray::sync` with the new theme forces the icon), widget repainted.
+- General tab: "Theme" with **Follow system** (two pickers: "Light mode" and "Dark mode", each listing every theme, light themes first; defaults the built-in pair) or **Fixed** (one picker). Theme names are proper names and are not translated; the labels are (new i18n keys).
+- [ ] **Step 1:** Tests: `every_theme_meets_contrast_and_status_distance` (the Task 5 checks over every `ThemeId`, incl. the selection stroke); `light_themes_are_light_and_dark_themes_dark` (`is_dark()` matches the id's name and background luminance); `resolve_follows_system_and_fixed` (table); `apply_uses_light_base_for_light_themes`; core `theme_choice_default_and_round_trip` (missing field → default, both variants serialize and load back); `theme_picker_labels_in_both_languages`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Manual (added to `docs/manual-checks.md` as part of Task 20): switch Windows between light and dark mode while the app runs → windows, widget and tray follow within a second; Fixed ignores the switch; the choice survives a restart.
+- [ ] **Step 6:** Commits: `Add theme palettes and a light default theme`, `Follow the Windows light or dark mode`, `Add the theme picker to the general tab`.
+
+---
+
 ### Task 20: README and app manual checks
 
 **Files:** Modify `README.md`, `docs/manual-checks.md` (new section "Desktop app")
@@ -544,4 +572,4 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 ## Out of scope (later plans)
 
-Color themes beyond the default (§10.1, groundwork only), profiles with several hotkeys, more transcription providers, post-transcription actions, MSI, auto-update, code signing (§2 non-goals).
+Downloadable or imported themes (§10.1: untrusted data, validated), profiles with several hotkeys, more transcription providers, post-transcription actions, MSI, auto-update, code signing (§2 non-goals).
