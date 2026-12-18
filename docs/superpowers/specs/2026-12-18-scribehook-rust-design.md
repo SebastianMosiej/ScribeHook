@@ -1,6 +1,6 @@
 # ScribeHook (Rust) – projekt
 
-Data: 2026-12-18 · Status: do akceptacji
+Data: 2026-12-18 · Status: zaakceptowany (2026-12-18)
 
 ## 1. Cel i powód
 
@@ -219,6 +219,13 @@ Payload (zgodny wstecznie z prototypem – pierwsze cztery pola bez zmian):
   - Poniżej blokady: nowe nagranie nie startuje (okienko z informacją i przyciskiem „Otwórz folder roboczy”); trwające nagranie jest automatycznie zatrzymywane, zapisywane i trafia do kolejki + powiadomienie.
 - Walidacja: próg ostrzeżenia musi być większy od (obliczonej) blokady – inaczej błąd w zbiorczej liście problemów ustawień. Ustawienia pokazują obliczoną wartość blokady na żywo.
 - Sprawdzanie: przy starcie, przed każdym nagraniem, co 30 s w trakcie nagrania, co 5 min gdy kolejka nie jest pusta; dla każdego wolumenu z folderem roboczym/archiwum.
+
+### 6.8b Język interfejsu (wymóg użytkownika)
+- Wszystkie teksty aplikacji (widget, menu traya, okno główne/ustawienia, okienka, powiadomienia, komunikaty błędów i walidacji) **po polsku i po angielsku**.
+- Wybór w ustawieniach: **Polski / English / Systemowy** (domyślnie Systemowy: polski, gdy język interfejsu Windows to polski, w innym razie angielski). Zmiana działa od razu, bez restartu.
+- Rdzeń (konfiguracja, kolejka, transkrypcja, webhook) **nie zwraca gotowych zdań**, tylko kody/enumy z parametrami (np. `Problem::ApiKeyMissing`, `StageError { class, http_status, detail }`); tłumaczy je wyłącznie warstwa UI. Dzięki temu dodanie trzeciego języka nie dotyka logiki.
+- Teksty w jednym module (`i18n`): enum kluczy + tabela per język sprawdzana przez kompilator (brak tłumaczenia = błąd kompilacji, nie pusty napis w aplikacji).
+- Niezależne od języka interfejsu: język transkrypcji (`language_code` dla ElevenLabs), treść wysyłana na webhook, logi (zawsze po angielsku – łatwiejsze szukanie błędów).
 
 ### 6.9 Stos UI (ryzyko techniczne nr 1)
 Propozycja: `winit` + `egui` (przez `eframe` lub ręczną integrację) + `tray-icon` + `global-hotkey` (crate'y z ekosystemu Tauri) we wspólnej pętli zdarzeń; widget jako okno z `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` (ustawiane przez `windows`/`raw-window-handle`, jeśli winit nie wystawia).
