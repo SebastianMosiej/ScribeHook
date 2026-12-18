@@ -33,7 +33,7 @@
 
 ---
 
-### Task 1: App crate skeleton + re-check the spike quirks on current crates
+### Task 1: App crate skeleton + re-check the spike quirks on current crates — 🔄 in progress on `feat/desktop`
 
 **Files:**
 - Create: `crates/scribehook-app/Cargo.toml` (bin `scribehook`), `build.rs` (winresource: icon + manifest), `res/app.manifest` (PerMonitorV2 DPI awareness, `asInvoker`, Common Controls v6), `res/scribehook.ico` (generated, simple glyph, no third-party art), `src/main.rs`
