@@ -10,15 +10,36 @@ use windows::core::PCWSTR;
 
 const WORK_DIR_NAME: &str = "jobs";
 const ARCHIVE_DIR_NAME: &str = "archive";
+const LOG_DIR_NAME: &str = "logs";
 const CLOUD_ENV_VARS: [&str; 3] = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"];
 const CLOUD_FOLDER_NAMES: [&str; 3] = ["dropbox", "google drive", "my drive"];
 
 pub fn default_work_dir() -> PathBuf {
-    data_root().join(WORK_DIR_NAME)
+    work_dir_in(&data_root())
 }
 
 pub fn default_archive_dir() -> PathBuf {
-    data_root().join(ARCHIVE_DIR_NAME)
+    archive_dir_in(&data_root())
+}
+
+/// The log directory of the real data root.
+pub fn default_log_dir() -> PathBuf {
+    log_dir_in(&data_root())
+}
+
+/// Job directory of the data root `root`.
+pub fn work_dir_in(root: &Path) -> PathBuf {
+    root.join(WORK_DIR_NAME)
+}
+
+/// Archive directory of the data root `root`.
+pub fn archive_dir_in(root: &Path) -> PathBuf {
+    root.join(ARCHIVE_DIR_NAME)
+}
+
+/// Log directory of the data root `root`.
+pub fn log_dir_in(root: &Path) -> PathBuf {
+    root.join(LOG_DIR_NAME)
 }
 
 pub trait FsProbe: Send + Sync {

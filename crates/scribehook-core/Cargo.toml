@@ -16,6 +16,8 @@ url = "2"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 tracing = "0.1.45"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "std"] }
+tracing-appender = "0.2"
 hmac = "0.13.0"
 sha2 = "0.11.3"
 rubato = "5.1.1"
