@@ -7,3 +7,10 @@ exclude = ["spikes"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
+
+[workspace.dependencies]
+tokio = "1"
+chrono = { version = "0.4", default-features = false }
+crossbeam-channel = "0.5.17"
+tracing = "0.1.45"
+tempfile = "3"

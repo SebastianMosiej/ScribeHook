@@ -10,12 +10,12 @@ windows-native-keyring-store = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+chrono = { workspace = true, features = ["clock", "std", "serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "multipart", "stream", "json"] }
 url = "2"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
-tracing = "0.1.45"
+tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "std"] }
 tracing-appender = "0.2"
 hmac = "0.13.0"
@@ -24,11 +24,11 @@ rubato = "5.1.1"
 hound = "3.5.1"
 wasapi = "0.28"
 async-trait = "0.1"
-tokio = { version = "1", features = ["rt", "fs", "io-util", "time", "sync"] }
+tokio = { workspace = true, features = ["rt", "fs", "io-util", "time", "sync"] }
 tokio-util = { version = "0.7", features = ["io"] }
-crossbeam-channel = "0.5.17"
+crossbeam-channel.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
-tokio = { version = "1", features = ["macros"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros"] }
 wiremock = "0.6"

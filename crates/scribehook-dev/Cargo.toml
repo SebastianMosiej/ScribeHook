@@ -8,9 +8,8 @@ description = "Developer CLI for manual end-to-end checks of ScribeHook"
 [dependencies]
 scribehook-core = { path = "../scribehook-core" }
 anyhow = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono = { workspace = true, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
-crossbeam-channel = "0.5.17"
+crossbeam-channel.workspace = true
 rpassword = "7"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
-tracing = "0.1.45"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
