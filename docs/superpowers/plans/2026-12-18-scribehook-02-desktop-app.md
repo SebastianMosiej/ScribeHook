@@ -33,18 +33,19 @@
 
 ---
 
-### Task 1: App crate skeleton + re-check the spike quirks on current crates — 🔄 in progress on `feat/desktop`
+### Task 1: App crate skeleton + re-check the spike quirks on current crates — ✅ done: `275c79d`, `3ca16a2`, `178aac3`, `f24ef4e`, `a3ca519` on `feat/desktop`
 
 **Files:**
-- Create: `crates/scribehook-app/Cargo.toml` (bin `scribehook`), `build.rs` (winresource: icon + manifest), `res/app.manifest` (PerMonitorV2 DPI awareness, `asInvoker`, Common Controls v6), `res/scribehook.ico` (generated, simple glyph, no third-party art), `src/main.rs`
-- Modify: root `Cargo.toml` (member), `.gitignore` if needed
-- Create: `docs/spikes/2026-12-18-ui-spike.md` → append section "Re-check on eframe 0.38+"
+- Create: `crates/scribehook-app/Cargo.toml` (bin `scribehook`), `build.rs` (winresource: icon + manifest; the icon is **drawn by `build.rs` into `OUT_DIR`**, so no binary art is committed), `res/app.manifest` (PerMonitorV2 DPI awareness, `asInvoker`, Common Controls v6), `src/main.rs`, `src/probe.rs` (dev-only `--probe`)
+- Modify: root `Cargo.toml` (member; `windows` moved to `[workspace.dependencies]`, used by core and app), `crates/scribehook-core/Cargo.toml`, `Cargo.lock` (additions only)
+- Modify: `docs/spikes/2026-12-18-ui-spike.md` → append section "Re-check on eframe 0.38"
+- Deviations agreed in review: `scribehook-core` is added as a dependency by the first task that uses it (Task 4), and `raw-window-handle` by Task 6, so the crate has no unused dependencies. Quirk 6 is not re-measured (Plan 2 uses whole-window alpha by design).
 
-- [ ] **Step 1:** Add the crate with `#![windows_subsystem = "windows"]` (release only: `cfg_attr(not(debug_assertions), …)`, so debug builds keep a console for logs). Depend on `scribehook-core`, eframe (glow, default_fonts, **no** wgpu), tray-icon, global-hotkey, windows 0.62 (features added per task), raw-window-handle. Use the newest versions that build on 1.100.1 and pin them in `Cargo.lock`.
-- [ ] **Step 2:** Port the spike's minimal loop into the new crate, behind a dev-only flag `--probe` (removed in Task 19): tray (Open/Quit), hotkey Ctrl+Alt+R, root window hidden at start, deferred widget viewport. Re-check quirks 2–7 **on the new versions** and write down which still apply: (2) frames while all windows are hidden, and whether `App::logic` runs then; (3) the `GWL_EXSTYLE` rewrite; (4) `WS_EX_APPWINDOW`; (5) `with_active(false)`; (6) per-pixel transparency; (7) the root shown after the first frame, and whether `with_visible(false)` is honoured. Also record how to get each viewport's HWND (root: `raw-window-handle` from `eframe::Frame`; deferred: whether a handle is available, otherwise `EnumWindows` by PID + a fixed internal title).
-- [ ] **Step 3:** Append the results to the spike note as a table (quirk → still needed yes/no → workaround kept). The tasks below keep every workaround unless this step proved it unnecessary.
-- [ ] **Step 4:** `cargo build -p scribehook-app --release` → one `scribehook.exe` with the icon. Check that the manifest is embedded (`mt.exe -inputresource` or Explorer → Properties). `cargo clippy --workspace --all-targets -- -D warnings` clean.
-- [ ] **Step 5:** Commit `Add desktop app crate with manifest and icon` (and a separate one for the spike note: `Spike note: re-check of UI quirks on current eframe`).
+- [x] **Step 1:** Add the crate with `#![windows_subsystem = "windows"]` (release only: `cfg_attr(not(debug_assertions), …)`, so debug builds keep a console for logs). Depend on `scribehook-core`, eframe (glow, default_fonts, **no** wgpu), tray-icon, global-hotkey, windows 0.62 (features added per task), raw-window-handle. Use the newest versions that build on 1.100.1 and pin them in `Cargo.lock`.
+- [x] **Step 2:** Port the spike's minimal loop into the new crate, behind a dev-only flag `--probe` (removed in Task 19): tray (builds; no menu needed for the checks), hotkey Ctrl+Alt+R, root window hidden at start, deferred widget viewport. Re-check quirks 2–7 **on the new versions** and write down which still apply: (2) frames while all windows are hidden, and whether `App::logic` runs then; (3) the `GWL_EXSTYLE` rewrite; (4) `WS_EX_APPWINDOW`; (5) `with_active(false)`; (6) per-pixel transparency; (7) the root shown after the first frame, and whether `with_visible(false)` is honoured. Also record how to get each viewport's HWND (root: `raw-window-handle` from `eframe::Frame`; deferred: whether a handle is available, otherwise `EnumWindows` by PID + a fixed internal title).
+- [x] **Step 3:** Append the results to the spike note as a table (quirk → still needed yes/no → workaround kept). The tasks below keep every workaround unless this step proved it unnecessary.
+- [x] **Step 4:** `cargo build -p scribehook-app --release` → one `scribehook.exe` with the icon. Check that the manifest is embedded (`mt.exe -inputresource` or Explorer → Properties). `cargo clippy --workspace --all-targets -- -D warnings` clean. *(Done: 6.6 MB exe; manifest text `PerMonitorV2` + `asInvoker` found in the binary; FileDescription/ProductName "ScribeHook"; the extracted icon has a red centre and transparent corners.)*
+- [x] **Step 5:** Commits `Add desktop app crate with manifest, generated icon and a quirk probe`, `Spike note: re-check of UI quirks on eframe 0.38`, plus the review fixes.
 
 ---
 
@@ -277,7 +278,7 @@ pub enum MenuId { RecordStop, RetryAll, OpenQueueFolder, Settings, OpenLog, Rese
 pub fn menu_model(lang: Lang, phase: &RecPhaseView, q: &QueueSummary) -> Vec<MenuItemModel> // labels + enabled; "Queue (N pending, M errors)" submenu
 pub fn tooltip(lang: Lang, q: &QueueSummary) -> String              // "ScribeHook 1.0.0 – …", version from CARGO_PKG_VERSION, ≤ 127 chars
 ```
-The main pump (a 100 ms Win32 thread timer on the UI thread) compares the snapshot with what the tray shows and applies icon, tooltip and menu labels (rebuilding the menu only when the language or the structure changed). Menu and icon events go to the controller channel. Double-click on the tray icon → open the main window (§6.6).
+The tray glyph and the exe icon (`build.rs`) come from **one** drawing function in a small module that `build.rs` includes with `#[path]`, so the two never diverge; the tray states only change the colours (theme tokens). The main pump (a 100 ms Win32 thread timer on the UI thread) compares the snapshot with what the tray shows and applies icon, tooltip and menu labels (rebuilding the menu only when the language or the structure changed). Menu and icon events go to the controller channel. Double-click on the tray icon → open the main window (§6.6).
 - [ ] **Step 1:** Tests: `tray_state_priority_table` (each priority pair); `menu_labels_follow_language`; `language_switch_relabels_tray_menu` (model for En vs Pl differs on every item); `tooltip_contains_version_and_counts_and_fits_127`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `Add tray icon states and translated menu`.
@@ -423,7 +424,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 - Disk checks (§6.8a): at startup, before each recording (Task 7), every 30 s while recording (the recorder already guards every 5 s; the 30 s check updates the tray/warn state), every 5 min while the queue is not empty, for each volume that holds the work folder or the archive.
 - Failed reminder (§6.2): `retention::overdue_failed(jobs, now, failed_reminder_days)` → tray Warning + one notice per day.
-- Remove the `--probe` code from Task 1.
+- Remove the `--probe` code from Task 1 (`src/probe.rs` and the `--probe` branch in `main.rs`).
 - [ ] **Step 1:** Tests: `disk_checks_follow_schedule` (fake clock: the effects at 0, 30 s while live; 5 min with a pending queue; none while idle with an empty queue); `failed_reminder_once_per_day`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `Add periodic disk checks and the failed-job reminder`.
