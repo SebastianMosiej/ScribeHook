@@ -12,14 +12,14 @@ use scribehook_core::errors::{Stage, StageError};
 use scribehook_core::secrets::{SecretKey, SecretStore};
 use scribehook_core::settings::MainTab;
 use scribehook_core::sink::{build_sink, send_test};
-use scribehook_core::validate::{Problem, Severity};
+use scribehook_core::validate::Problem;
 
 use crate::i18n::{self, Lang, T};
 use crate::theme::Theme;
 use crate::ui::destination_list;
 use crate::ui::draft::{Draft, SecretField};
-use crate::ui::main_window::problem_tab;
 use crate::ui::secret_field::{StoredSecrets, secret_field};
+use crate::ui::widgets;
 
 /// Name of the thread that sends a test message.
 const TEST_THREAD: &str = "destination-test";
@@ -118,12 +118,13 @@ impl DestinationsTab {
     ) {
         self.poll_test();
         // Shown above everything: one of them may be that no destination is active.
-        for p in view.problems {
-            if problem_tab(p) == MainTab::Destinations {
-                let color = view.theme.problem_color(p.severity() == Severity::Error);
-                ui.colored_label(color, i18n::problem(view.lang, p));
-            }
-        }
+        widgets::tab_problems(
+            ui,
+            view.problems,
+            MainTab::Destinations,
+            view.lang,
+            view.theme,
+        );
         let selected = self
             .selected
             .clone()
@@ -261,18 +262,17 @@ impl DestinationsTab {
         });
         if self.confirm_delete.as_ref() == Some(id) {
             let waiting = view.waiting.get(id).copied().unwrap_or(0);
-            ui.label(i18n::confirm_delete_destination(lang, waiting));
-            ui.horizontal(|ui| {
-                if ui.button(i18n::t(lang, T::Yes)).clicked() {
+            let question = i18n::confirm_delete_destination(lang, waiting);
+            match widgets::confirm(ui, &question, lang) {
+                Some(true) => {
                     if destination_list::delete(draft, id).is_ok() {
                         self.selected = None;
                     }
                     self.confirm_delete = None;
                 }
-                if ui.button(i18n::t(lang, T::No)).clicked() {
-                    self.confirm_delete = None;
-                }
-            });
+                Some(false) => self.confirm_delete = None,
+                None => {}
+            }
         }
 
         ui.add_space(SECTION_GAP);

@@ -7,7 +7,7 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use eframe::egui;
 use scribehook_core::errors::Stage;
 use scribehook_core::secrets::SecretKey;
-use scribehook_core::settings::Quality;
+use scribehook_core::settings::{MainTab, Quality};
 use scribehook_core::validate::Problem;
 
 use crate::i18n::{self, Lang, T};
@@ -16,6 +16,7 @@ use crate::runtime::test_transcription::{TEST_SECONDS, TestError, TestEvent, Tes
 use crate::theme::Theme;
 use crate::ui::draft::Draft;
 use crate::ui::secret_field::{StoredSecrets, secret_field};
+use crate::ui::widgets;
 
 /// The quality choices, in selector order.
 const QUALITIES: [Quality; 3] = [Quality::Khz16, Quality::Khz24, Quality::Khz48];
@@ -41,6 +42,8 @@ enum TestState {
 
 /// What the tab uses besides its own state.
 pub struct TranscriptionView<'a> {
+    /// The draft's problems (this tab's are shown above the fields).
+    pub problems: &'a [Problem],
     /// To start and cancel the test.
     pub to_control: &'a Sender<ControlMsg>,
     /// UI language.
@@ -67,6 +70,7 @@ impl TranscriptionTab {
     ) {
         let lang = view.lang;
         self.poll_test(lang);
+        widgets::tab_problems(ui, view.problems, MainTab::Transcription, lang, view.theme);
         egui::Grid::new("transcription_fields")
             .num_columns(2)
             .show(ui, |ui| {

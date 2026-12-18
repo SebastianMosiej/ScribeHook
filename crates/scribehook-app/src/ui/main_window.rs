@@ -386,6 +386,7 @@ impl MainWindow {
                 }
                 MainTab::Transcription => {
                     let view = TranscriptionView {
+                        problems: &self.problems,
                         to_control,
                         lang,
                         theme,

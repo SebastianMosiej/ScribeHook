@@ -9,3 +9,4 @@ pub mod tab_destinations;
 pub mod tab_mics;
 pub mod tab_transcription;
 pub mod widget;
+pub mod widgets;
