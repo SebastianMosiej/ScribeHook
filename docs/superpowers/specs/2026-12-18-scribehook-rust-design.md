@@ -82,7 +82,15 @@ Traity `Transcriber` i `Sink` to punkty rozszerzeń pod przyszłe funkcje (lokal
 ## 6. Szczegóły
 
 ### 6.1 Nagrywanie
-- WASAPI shared-mode capture przez crate `wasapi` (bezpośredni dostęp do **stabilnego ID urządzenia**). Jeśli zapisane ID nie istnieje → fallback na domyślne urządzenie komunikacyjne + ostrzeżenie (powiadomienie), nagranie i tak startuje.
+- WASAPI shared-mode capture przez crate `wasapi` (bezpośredni dostęp do **stabilnego ID urządzenia**).
+- **Wybór mikrofonu – trzy grupy (wymóg użytkownika):**
+  - **Preferowane** – uporządkowana lista; używany jest pierwszy podłączony z listy.
+  - **Zablokowane** – nigdy nieużywane, także awaryjnie.
+  - **Neutralne** – wszystkie pozostałe, w tym urządzenia nowe/nieznane.
+  - Urządzenia zapamiętywane po ID (z ostatnią znaną nazwą, żeby niepodłączone były widoczne na liście w ustawieniach).
+  - Widget przy starcie nagrania pokazuje krótko nazwę użytego mikrofonu (np. „REC · USB Mic”).
+  - **OTWARTE (decyzja użytkownika):** gdy żaden preferowany nie jest podłączony – nagrywać z neutralnego z wyraźnym ostrzeżeniem, czy odmówić nagrania z komunikatem.
+  - Ustawienia: lista wszystkich znanych mikrofonów z poziomem na żywo, przyciskami ↑/↓ (kolejność preferowanych) i wyborem grupy.
 - **Klient audio otwierany przy starcie aplikacji i przy zmianie urządzenia, ale strumień startowany dopiero skrótem** (cel < 300 ms). Mikrofon nie jest aktywny między nagraniami (ikona prywatności Windows nie świeci stale). Jeśli pomiar w spike'u pokaże, że samo `Start()` jest wolne, decyzję wraca do użytkownika (patrz §9).
 - Konwersja do 16 kHz mono (resampling `rubato` lub prosty, decyzja wykonawcy) i **zapis WAV 16-bit przyrostowo na dysk w trakcie nagrania** (`hound`) – awaria aplikacji nie traci nagrania.
 - Po stopie: WAV → FLAC (`flacenc`). Błąd kodowania → wysyłamy WAV (ElevenLabs przyjmuje oba).
@@ -133,10 +141,16 @@ Payload (zgodny wstecznie z prototypem – pierwsze cztery pola bez zmian):
 - HTTPS wymuszony dla ElevenLabs; dla webhooka ostrzeżenie w ustawieniach przy `http://`.
 
 ### 6.6 Ustawienia i pierwsze uruchomienie
-- `%LOCALAPPDATA%\ScribeHook\settings.json` (nie-sekretne): skrót, ID mikrofonu, język, model, source, limity, retencja, autostart, pozycja widgetu, `schema_version` ustawień (migracje).
+- `%LOCALAPPDATA%\ScribeHook\settings.json` (nie-sekretne): skrót, grupy mikrofonów (ID + ostatnia nazwa), język, model, source, limity, retencja, flagi okna i startu, pozycja widgetu, `schema_version` ustawień (migracje).
 - Pierwsze uruchomienie lub błędna konfiguracja → otwiera się okno ustawień z **listą wszystkich problemów naraz** (wymóg użytkownika).
-- Okno ustawień: lista mikrofonów (nazwa, zapis po ID) + **wskaźnik poziomu na żywo**, pola sekretów (maskowane), skrót (pole „naciśnij kombinację” – lub tekst, decyzja wykonawcy), język, „Test ElevenLabs” (krótkie nagranie testowe → pokazuje transkrypcję), „Test webhooka” (wysyła payload z `"test": true`), autostart (HKCU `Run`).
+- Okno ustawień: lista mikrofonów w trzech grupach (§6.1) + **wskaźnik poziomu na żywo**, pola sekretów (maskowane), skrót (pole „naciśnij kombinację” – lub tekst, decyzja wykonawcy), język, „Test ElevenLabs” (krótkie nagranie testowe → pokazuje transkrypcję), „Test webhooka” (wysyła payload z `"test": true`), flagi okna i startu (poniżej).
 - Ustawienia działają bez restartu aplikacji.
+- **Flagi okna i startu (wymóg użytkownika, każda osobno włączana w ustawieniach):**
+  - **Start z Windows** – wpis w `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (bez uprawnień administratora); aplikacja przy włączaniu flagi zapisuje aktualną ścieżkę exe i poprawia ją przy starcie, jeśli plik przeniesiono.
+  - **Start zminimalizowany** – po uruchomieniu żadne okno się nie pokazuje, aplikacja od razu działa w trayu (skrót aktywny). Wyjątek: brakująca/błędna konfiguracja zawsze otwiera okno z listą problemów.
+  - **Zamknięcie okna = minimalizacja do traya** – przycisk ✕ chowa okno, aplikacja działa dalej; zakończenie tylko z menu traya „Wyjście”. Gdy flaga wyłączona, ✕ kończy aplikację (z potwierdzeniem, jeśli trwa nagrywanie lub kolejka nie jest pusta).
+  - Domyślnie przy pierwszym uruchomieniu: start z Windows – wyłączony (użytkownik włącza świadomie), start zminimalizowany – włączony, zamknięcie = minimalizacja – włączone.
+- Okno główne = okno ustawień z zakładką statusu (kolejka, ostatnie błędy); otwierane z traya lub dwuklikiem ikony.
 
 ### 6.7 Widget i tray
 - Widget: mały, bez ramki, zawsze na wierzchu, półprzezroczysty ciemny, prawy dolny róg obszaru roboczego (pozycja zapamiętywana po przeciągnięciu), **nigdy nie przejmuje fokusu**.
