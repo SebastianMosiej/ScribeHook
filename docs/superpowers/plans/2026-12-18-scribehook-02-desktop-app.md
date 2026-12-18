@@ -247,29 +247,54 @@ Rules (spec §6.1, §6.7, §6.8a):
 
 ### Task 8: Controller runtime + pipeline host (threads and channels) — 🔄 in progress on `feat/desktop`
 
-**Files:** Create `crates/scribehook-app/src/runtime/mod.rs`, `runtime/pipeline_host.rs`, `runtime/snapshot.rs`; Test `crates/scribehook-app/tests/pipeline_host.rs` (wiremock as in core `tests/pipeline.rs`)
+**Files:** Create `crates/scribehook-app/src/runtime/mod.rs` (`join_logged`), `runtime/pipeline_host.rs`, `runtime/control.rs` (the controller thread), `runtime/snapshot.rs`; Test `crates/scribehook-app/tests/pipeline_host.rs` (wiremock as in core `tests/pipeline.rs`), `tests/runtime.rs` (controller thread with a fake capture source and a pipeline channel)
 
 **Interfaces — Produces:**
 ```rust
-// snapshot.rs — the ONE structure the UI reads (Arc<RwLock<UiSnapshot>>); no transcript text in it
-pub struct JobRow { pub id: JobId, pub state: JobState, pub created_at: DateTime<Utc>, pub duration_ms: u64, pub failure: Option<FailureClass>, pub last_error: Option<StageError>, pub next_attempt_at: Option<DateTime<Utc>>, pub destination_id: DestinationId }
-pub struct UiSnapshot { pub lang: Lang, pub phase: RecPhaseView, pub queue: QueueSummary, pub jobs: Vec<JobRow>, pub disk: DiskStatus, pub problems: Vec<Problem>,
-                        pub devices: Vec<(DeviceInfo, MicGroup)>, pub missing_mic: Option<Vec<(DeviceInfo, MicGroup)>>, pub overdue_failed: usize, pub hotkey_error: Option<HotkeyIssue>, … }
+// snapshot.rs — the ONE structure the UI reads (Arc<RwLock<UiSnapshot>>), written only by the controller thread; no transcript text in it
+pub struct JobRow { id, state, created_at, duration_ms, failure, last_error, next_attempt_at, first_failure_at, destination_id }   // From<&Job>
+pub enum RecPhaseView { Idle /* also Checking */, Starting /* Preparing + Starting */, Recording { since: Instant, device_name: String } /* Live */, Finishing, Saved }
+pub struct UiSnapshot { pub phase: RecPhaseView, pub queue: QueueSummary, pub jobs: Vec<JobRow>, pub problems: Vec<Problem> }
+// Built so far. Later tasks add: lang (Task 9), hotkey_error (Task 11; the UI thread owns the hotkey, so it keeps that field itself or sends it
+// in), devices: Vec<(DeviceInfo, MicGroup)> (Task 12: stored by the controller thread when it answers ListDevices), missing_mic (Task 16),
+// disk + overdue_failed (Task 19, overdue from jobs' first_failure_at).
 // pipeline_host.rs — a tokio current-thread runtime on its own OS thread; owns the Worker
-pub enum PipelineCommand { Enqueue(Job), RetryFailed(Option<JobId>), DeleteFailed(Option<JobId>), Reconfigure { settings: Box<Settings>, api_key: String }, Relocate(PathBuf), ArchiveCleanup, Shutdown }
-pub struct PipelineHost; impl PipelineHost { pub fn spawn(deps: WorkerDeps, on_change: impl Fn(PipelineStatus) + Send + 'static) -> (Self, Sender<PipelineCommand>); }
-// loop: resume() once → requeue_config_failures() → run_once until None → sleep until min(next_due_at, next archive cleanup (24 h), next disk check (5 min if queue non-empty)) or a command
-// Reconfigure = worker.reconfigure(...) + requeue_config_failures() (§6.2 "saving settings resumes Failed/Config")
-// archive cleanup at startup, after each Delivered with archive on, and daily (§6.8a)
-// runtime/mod.rs — the controller thread: Controller + RecorderHandle + JobStore + DeviceWatcher; executes Effects IN ORDER; writes the snapshot; requests repaints
-// waits with recv_timeout(min(controller.next_deadline(), debouncer deadline, disk schedule) − now), then sends Tick with its own Instant::now()
-// (the widget's 250 ms repaint belongs to the UI, not the controller). Keeps no Settings copy: on CreateJob it reads controller.settings() and sends
-// Start { path: store.audio_path(job.id), quality, max_duration, block_bytes: block_threshold(&s.disk.block, s.quality, s.max_recording_min) }.
-// A settings save reaches the controller (SettingsApplied) and the pipeline (Reconfigure) from one place, in that order. Sends DeviceChanged once at startup.
+pub enum PipelineCommand { Enqueue(Job), RetryFailed(Option<JobId>), DeleteFailed(Option<JobId>),
+  Reconfigure { transcriber: Arc<dyn Transcriber>, archive: ArchiveSettings },   // the caller builds the transcriber: the API key never enters the host
+  Relocate { to: PathBuf, reply: crossbeam_channel::Sender<io::Result<()>> },    // sent only by the controller thread
+  ArchiveCleanup, Shutdown }
+pub struct PipelineStatus { pub summary: QueueSummary, pub jobs: Vec<JobRow>, pub store_root: PathBuf, pub events: Vec<WorkerEvent> }  // after every change
+pub struct HostDeps { pub worker: WorkerDeps, pub events: UnboundedReceiver<WorkerEvent>, pub archive: ArchiveSettings, pub max_wait: Duration /* MAX_WAIT = 60 s */ }
+impl PipelineHost { pub fn spawn(deps: HostDeps, on_change: impl Fn(PipelineStatus) + Send + 'static) -> Self;  // returns after resume + first status
+                    pub fn send(&self, c: PipelineCommand); pub fn sender(&self) -> UnboundedSender<PipelineCommand>; pub fn shutdown(self); }  // Drop shuts down too
+// loop: resume() once → requeue_config_failures() → archive cleanup → status → (spawn returns) → repeat: apply commands; run_once one job
+// (commands arriving meanwhile are queued; Shutdown and Relocate abort it — the job stays queued as last saved, so a delivery may repeat:
+// at-least-once); archive cleanup after a Delivered; if nothing was due sleep until min(next_due_at, next daily archive cleanup, max_wait) or a command.
+// Reconfigure = worker.reconfigure(...) + requeue_config_failures() (§6.2 "saving settings resumes Failed/Config"). Retry/Delete errors are log-only:
+// the next status shows the result. Relocate sends the status with the new root before the reply. Disk checks are not here (Task 19).
+// WorkerDeps.source is fixed for the host's life: a `source` change takes effect after a restart (Task 15 says so next to the field).
+// control.rs — the controller thread: Controller + RecorderHandle + JobStore + the debounced DeviceWatcher channel
+pub fn channel() -> (Sender<ControlMsg>, Receiver<ControlMsg>)   // create first: the host's on_change sends ControlMsg::Pipeline into it
+pub enum ControlMsg { Input(Input), Settings { settings: Box<Settings>, problems: Vec<Problem>, transcriber: Arc<dyn Transcriber>, archive: ArchiveSettings },
+                      Relocate { to: PathBuf, reply: Sender<io::Result<()>> }, Pipeline(PipelineStatus), Stop }   // no Debug: carries settings
+pub enum UiEvent { Effect(Effect), Queue(Vec<WorkerEvent>) }     // delivered ON the controller thread: the UI closure only queues it
+pub struct ControlDeps { settings, problems, store, recorder, device_changes, pipeline, clock, list_devices, free_bytes, snapshot, ui: Box<dyn Fn(UiEvent) + Send>, repaint }
+impl ControlThread { pub fn spawn(deps: ControlDeps, channel: (Sender<ControlMsg>, Receiver<ControlMsg>)) -> Self; pub fn send(&self, m: ControlMsg);
+                     pub fn sender(&self) -> Sender<ControlMsg>; pub fn join(self); }   // Drop sends Stop and joins; never join from the ui closure
+// Executes Effects IN ORDER (answers such as DevicesListed/FreeBytes are queued and handled after the current list); writes the snapshot; repaints.
+// Waits with crossbeam Select::ready_deadline(min(controller.next_deadline(), debouncer deadline, discard-removal retry 100 ms)) — Task 19 adds
+// the disk schedule as a fourth entry — then sends Tick with its own Instant::now() (the widget's 250 ms repaint belongs to the UI).
+// Keeps no Settings copy: on CreateJob it reads controller.settings() and sends Start { path: store.audio_path(job.id), quality, max_duration,
+// block_bytes: block_threshold(&s.disk.block, s.quality, s.max_recording_min) }; a failed JobStore::create is fed back as a failed start.
+// RemoveJob marks the job Discarded, then removes it, retrying while the recorder still holds the WAV (resume deletes a Discarded leftover).
+// ControlMsg::Settings: SettingsApplied to the controller, then Reconfigure to the pipeline (the one place a save is applied; Task 11 sends it).
+// ControlMsg::Relocate: refused (ResourceBusy) unless the phase is Idle/Saved; otherwise the pipeline moves the queue and the controller's
+// store points at the new root before the reply (Task 15 saves work_dir only after Ok). A failed free-space probe counts as plenty
+// (the recorder still guards the disk). Sends DeviceChanged once at startup. Start order: channel → PipelineHost::spawn → recorder/watcher → ControlThread::spawn.
 ```
-- [ ] **Step 1: Failing tests:** `host_delivers_enqueued_job_and_reports_summary`; `host_reconfigure_requeues_config_failures` (401 first → Failed/Config; Reconfigure with a fixed key → Delivered); `host_delete_failed_updates_summary`; `host_relocate_moves_pending_jobs_and_new_jobs_land_in_new_root` (the controller's own `JobStore` is retargeted from `Worker::store_root` after `Relocate`; a job created after the move lands in the new root); `host_shutdown_leaves_jobs_on_disk` (a pending job stays `Recorded` on disk, a new host resumes it); `host_wakes_for_retry_without_commands` (fake clock or short real backoff via an injectable schedule).
-- [ ] **Step 2–4:** FAIL → implement → PASS. The controller runtime is wired, but it is only tested end to end in Task 9 (thin glue: every decision is in the Task 7 state machine).
-- [ ] **Step 5:** Commit `Add controller runtime and pipeline host`.
+- [ ] **Step 1: Failing tests:** `host_delivers_enqueued_job_and_reports_summary`; `host_reconfigure_requeues_config_failures` (401 first → Failed/Config; Reconfigure with a fixed key → Delivered); `host_delete_failed_updates_summary`; `host_relocate_moves_pending_jobs_and_new_jobs_land_in_new_root` (a job created in the reported root after the move is processed there); `host_relocate_failure_is_reported_and_keeps_the_root`; `host_shutdown_keeps_the_job_and_a_new_host_resumes_it`; `host_wakes_for_retry_without_commands` (fake clock + 20 ms `max_wait`); `host_reports_its_state_at_startup`. `tests/runtime.rs`: `hotkey_records_and_enqueues_the_job`, `discard_removes_the_job_directory`, `pipeline_status_fills_the_snapshot_and_forwards_queue_events`, `relocate_moves_new_jobs_to_the_new_folder_before_answering`, `relocate_is_refused_while_recording`, `quit_when_idle_exits_and_ends_the_thread`.
+- [ ] **Step 2–4:** FAIL (both test files failed to compile before the modules existed; the review-fix tests were written with the fixes) → implement → PASS. End to end with the real UI in Task 9.
+- [ ] **Step 5:** Commits `Add the pipeline host: the worker on its own thread, driven by commands`, `Add the controller thread that executes the controller's effects`.
 
 ---
 
@@ -285,7 +310,7 @@ pub fn format(h: &HotKey) -> String                                         // c
 pub enum HotkeyIssue { Unparsable, InUse }                                  // shown with the problems list (translated in i18n)
 pub struct HotkeyBinding; impl HotkeyBinding { pub fn rebind(&mut self, s: &str) -> Result<(), HotkeyIssue>; } // unregister old, register new; on failure keep old
 ```
-Startup order (`main.rs`): single-instance check (Task 17 adds it, a no-op stub here) → `init_logging(default_log_dir())` → panic hook (Task 16) → `load_or_recover(settings_path())` (a recovered backup → `Notice::SettingsRecovered`) → `validate` → spawn pipeline host, recorder (`WasapiSource`), device watcher, controller → eframe with root hidden (Task 1 result: `with_visible(false)` or off-screen + hide on frame 1) → open settings if problems have errors (§6.6) or `!start_minimized`.
+Startup order (`main.rs`): single-instance check (Task 17 adds it, a no-op stub here) → `init_logging(default_log_dir())` → panic hook (Task 16) → `load_or_recover(settings_path())` (a recovered backup → `Notice::SettingsRecovered`) → `validate` → create the control `channel()`, spawn the pipeline host (its `on_change` sends `ControlMsg::Pipeline`; `spawn` returns after resume), the recorder (`WasapiSource`), the device watcher, then the controller thread (its `ui` closure queues `UiEvent`s for the UI thread and requests a repaint) → eframe with root hidden (Task 1 result: `with_visible(false)` or off-screen + hide on frame 1) → open settings if problems have errors (§6.6) or `!start_minimized`.
 Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting…" (busy), `● REC mm:ss` + mic name (recording; the time counts from `Live`), "Saved – processing" (success); buttons "Stop & send" / "Discard"; colors only from `Theme`; texts only from `i18n`; repaint every 250 ms while `Live` (timer), otherwise on change. The "●" is painted as a filled circle in `recording` color (the default font may lack the glyph); `T::WidgetRec` holds only "REC". The widget calls `widget::set_drag_allowed` every frame (true only over its background) and repaints on pointer movement; `HideWidget` uses `widget::hide`, which clears the flag. This task removes `#[allow(dead_code)]` from `mod i18n` and `mod theme`, calls `theme.apply(ctx)` once at startup and passes `theme.widget_alpha` to `prepare_widget` (a later theme switch re-applies both).
 - [ ] **Step 1:** Tests: `parse_format_roundtrip` (`Ctrl+Alt+R`, `Ctrl+Shift+F9`, `F13`); `parse_rejects_bare_letter_and_garbage`; `parse_is_case_and_space_insensitive` (`ctrl + alt + r`).
 - [ ] **Step 2–4:** FAIL → implement → PASS.
@@ -407,7 +432,7 @@ pub fn confirm_text(lang: Lang, action: ConfirmAction) -> String   // ConfirmAct
 ```rust
 pub enum Notice { Delivered, Failed(FailureClass), Retrying, DeviceLost, LimitReached, DiskBlockedStopped, DiskLow { archive_bytes: u64 }, FailedOverdue { n: usize }, RecordingInterrupted(AudioError), RecordingFailed(AudioError), ConfigIncomplete, SettingsRecovered, Panic }
 // the superset: impl From<controller::Notice> maps MicLost→DeviceLost, DiskFull→DiskBlockedStopped, RecordingInterrupted→RecordingInterrupted;
-// the runtime fills DiskLow's archive_bytes. Delivered/Failed/Retrying come from the pipeline's on_change, FailedOverdue and SettingsRecovered from
+// the runtime fills DiskLow's archive_bytes. Delivered/Failed/Retrying come from UiEvent::Queue (the pipeline's events, forwarded by the controller thread), FailedOverdue and SettingsRecovered from
 // housekeeping and startup. Every close path of the missing-mic window (Close, "Microphone settings", Esc, title-bar ✕) sends Input::MissingMicClosed,
 // or the hotkey only ever focuses that window.
 pub fn render(lang: Lang, n: &Notice) -> (String, String) // title, body — no transcript text, ever
@@ -442,7 +467,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 ### Task 18: Window position persistence
 
-**Files:** Modify `ui/widget.rs`, `ui/main_window.rs`, `ui/missing_mic.rs`, `runtime/mod.rs`; Test unit tests (reuse Task 6 helpers)
+**Files:** Modify `ui/widget.rs`, `ui/main_window.rs`, `ui/missing_mic.rs`, `runtime/control.rs`; Test unit tests (reuse Task 6 helpers)
 
 - Widget, main window (position + size + last tab) and missing-mic window: on show → `placement::restore` (physical pixels + monitor id, §6.7), applied with `placement::set_rect` before the first show (not eframe's logical `with_position`); the value saved is `placement::current_placement`. On move/resize end (the main pump polls `widget::take_move_ended()`; for the main and missing-mic windows it compares `placement::window_rect` with the last value each tick) → `Debouncer` → write into `Settings::windows` and save (through the same save path as the settings window, so a dirty draft is never overwritten: placement saves touch only `windows` and `main_tab` of the **saved** settings, and the draft rebases).
 - Also save on exit. Tray "Reset widget position" → remove `WIN_WIDGET` and move the widget to `widget_default`.
@@ -454,7 +479,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 ### Task 19: Background checks and housekeeping
 
-**Files:** Modify `runtime/mod.rs`, `runtime/pipeline_host.rs`; Test `tests/controller.rs`, `tests/pipeline_host.rs`
+**Files:** Create `runtime/disk.rs`; Modify `runtime/control.rs`, `runtime/snapshot.rs`; Test unit tests in `runtime/disk.rs`, `tests/runtime.rs`
 
 - Disk checks (§6.8a): at startup, before each recording (Task 7), every 30 s while recording (the recorder already guards every 5 s; the 30 s check updates the tray/warn state), every 5 min while the queue is not empty, for each volume that holds the work folder or the archive. The schedule is a pure `DiskSchedule::next(now, recording, queue_nonempty)` in `runtime/disk.rs`; periodic results go straight to `UiSnapshot.disk` and the tray warn state, never through `Input::FreeBytes` (the controller ignores it outside `Checking`). A `Block` while recording is only displayed: the recorder already ends the recording. `DiskLow` toasts from periodic checks are rate-limited (once per day).
 - Failed reminder (§6.2): `retention::overdue_failed(jobs, now, failed_reminder_days)` → tray Warning + one notice per day.
