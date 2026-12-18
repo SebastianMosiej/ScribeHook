@@ -293,7 +293,7 @@ Request: multipart fields `model_id`, `file_format` (`pcm_s16le_16` for RawPcm16
 
 ---
 
-### Task 9: Destination sink (HTTP adapter + factory) — 🔄 in progress on `feat/core`
+### Task 9: Destination sink (HTTP adapter + factory) — ✅ done: `e67e262`, `862a623` on `feat/core`
 
 **Files:** Create `src/sink/mod.rs`, `src/sink/http.rs`; Test `tests/sink.rs`
 
@@ -306,10 +306,13 @@ pub fn build_sink(d: &Destination, secrets: &dyn SecretStore) -> Result<Arc<dyn 
 // carried from Task 7 review: add `payload::test_payload(source:&str, now: DateTime<FixedOffset>) -> Payload` (test: Some(true), fresh v7 id, placeholder text) — the ONE test-payload builder used by `destinations test` (Task 15) and Plan 2's Test button; an empty HMAC secret → Config
 #[async_trait] pub trait SinkResolver: Send + Sync { async fn sink_for(&self, id:&DestinationId) -> Result<Arc<dyn Sink>, StageError>; } // unknown id → Config
 pub struct SettingsSinkResolver; // reads the current Settings + SecretStore and calls build_sink
+// added in review: SettingsSinkResolver::new(settings_path: PathBuf, secrets: Arc<dyn SecretStore>) — pass settings::settings_path(); loads settings fresh per call;
+// Hmac with no/empty secret = unsigned (signature optional per spec); HeaderToken secret required + validated once (validate_auth); reserved/hop-by-hop header names refused;
+// crate-private http_client::build (connect 15 s, redirects never followed) shared with ElevenLabs; StageError::config(stage, detail)
 ```
 Body = `encode(d.payload_format, p)`. Headers: `Content-Type: application/json; charset=utf-8`, `Idempotency-Key: <payload.id>`; auth headers from ONE match on `AuthMode`: `Hmac` with secret → `X-ScribeHook-Timestamp` + `X-ScribeHook-Signature: sign(...)` over the exact bytes sent; `HeaderToken{header}` → `<header>: <secret>`; `None` → nothing. Timeouts: connect 15 s, total 30 s. Redirects: disabled, so a POST is never silently turned into a GET; a 3xx is `Config` (Task 5 table: the URL needs fixing). Success = any 2xx. Never log the URL beyond its host.
-- [ ] **Step 1:** Tests (wiremock): `posts_json_with_idempotency_key`; `signature_matches_body` (recompute with `sign` from received body + timestamp header); `no_signature_headers_without_secret`; `header_token_sent`; `status_mapping` (204→Ok, 404→Config, 503→Retryable, 301→Config); `factory_missing_url_is_config`; `resolver_unknown_destination_is_config`; `make_and_zapier_presets_send_identical_body`.
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add HTTP destination sink with preset-driven auth and a single factory`.
+- [x] **Step 1:** Tests (wiremock): `posts_json_with_idempotency_key`; `signature_matches_body` (recompute with `sign` from received body + timestamp header); `no_signature_headers_without_secret`; `header_token_sent`; `status_mapping` (204→Ok, 404→Config, 503→Retryable, 301→Config); `factory_missing_url_is_config`; `resolver_unknown_destination_is_config`; `make_and_zapier_presets_send_identical_body`.
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add HTTP destination sink with preset-driven auth and a single factory`.
 
 ---
 
