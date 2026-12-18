@@ -67,6 +67,14 @@ impl Catalog for En {
             T::SaveCleanupFailed => {
                 "The settings were saved, but a removed secret is still in Windows Credential Manager"
             }
+            T::MicsHint => "Recording uses the first connected preferred microphone, from the top",
+            T::MicPrefer => "Prefer",
+            T::MicMakeNeutral => "Make neutral",
+            T::MicBlock => "Block",
+            T::MicUnblock => "Unblock",
+            T::MoveUp => "Up",
+            T::MoveDown => "Down",
+            T::MicDisconnected => "not connected",
             T::SettingsUnreadable => {
                 "The settings file could not be read, so it is not overwritten; fix or remove it and restart"
             }

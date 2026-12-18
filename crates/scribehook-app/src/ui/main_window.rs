@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui::{self, RichText};
 use scribehook_core::paths::RealFsProbe;
-use scribehook_core::pipeline::QueueSummary;
 use scribehook_core::secrets::SecretStore;
 use scribehook_core::settings::{MainTab, Settings};
 use scribehook_core::validate::{Problem, Severity, validate};
@@ -18,8 +17,10 @@ use scribehook_core::validate::{Problem, Severity, validate};
 use crate::debounce::Debouncer;
 use crate::hotkey::HotkeyIssue;
 use crate::i18n::{self, Lang, T};
+use crate::runtime::snapshot::UiSnapshot;
 use crate::theme::Theme;
 use crate::ui::draft::{Draft, DraftSecretView, SecretEdits};
+use crate::ui::tab_mics::MicsTab;
 
 /// Name of the live-validation thread.
 const VALIDATE_THREAD: &str = "validate";
@@ -108,6 +109,18 @@ pub fn banner(lang: Lang, problems: &[Problem], hotkey: Option<HotkeyIssue>) -> 
     items
 }
 
+/// What the window shows besides its own state.
+pub struct WindowView<'a> {
+    /// UI language.
+    pub lang: Lang,
+    /// Colors.
+    pub theme: &'a Theme,
+    /// Why the shortcut does not work, if it does not.
+    pub hotkey: Option<HotkeyIssue>,
+    /// The runtime's state (queue, devices, jobs).
+    pub snapshot: &'a UiSnapshot,
+}
+
 /// What the window asks the app to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowAction {
@@ -142,7 +155,9 @@ pub struct MainWindow {
     results: Receiver<(u64, Vec<Problem>)>,
     /// Id of the newest request sent.
     last_request: u64,
-    /// Id of the request problems answers (0: none yet, they belong to the saved
+    /// The Microphones tab (its level monitor).
+    mics: MicsTab,
+    /// Id of the request `problems` answers (0: none yet, they belong to the saved
     /// settings).
     answered: u64,
 }
@@ -190,6 +205,7 @@ impl MainWindow {
             results,
             last_request: 0,
             answered: 0,
+            mics: MicsTab::default(),
         }
     }
 
@@ -201,7 +217,12 @@ impl MainWindow {
             .then_some(self.problems.as_slice())
     }
 
-    /// Shows problems (of the settings just saved).
+    /// The window was hidden: stop what only runs while it is seen (level meters).
+    pub fn on_hide(&mut self) {
+        self.mics.stop();
+    }
+
+    /// Shows `problems` (of the settings just saved).
     pub fn set_problems(&mut self, problems: Vec<Problem>) {
         self.problems = problems;
         self.answered = self.last_request;
@@ -236,14 +257,13 @@ impl MainWindow {
     }
 
     /// Draws the window; returns what the app must do.
-    pub fn draw(
-        &mut self,
-        ui: &mut egui::Ui,
-        lang: Lang,
-        theme: &Theme,
-        hotkey: Option<HotkeyIssue>,
-        queue: QueueSummary,
-    ) -> Option<WindowAction> {
+    pub fn draw(&mut self, ui: &mut egui::Ui, view: WindowView<'_>) -> Option<WindowAction> {
+        let WindowView {
+            lang,
+            theme,
+            hotkey,
+            snapshot,
+        } = view;
         let mut action = None;
         egui::Panel::left("main_tabs")
             .resizable(false)
@@ -302,9 +322,23 @@ impl MainWindow {
         });
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading(tab_label(lang, self.tab));
-            // Tab contents are not built yet; Status shows the queue meanwhile.
-            if self.tab == MainTab::Status {
-                ui.label(i18n::queue_summary(lang, queue.pending, queue.failed));
+            if self.tab != MainTab::Microphones {
+                self.mics.stop();
+            }
+            match self.tab {
+                MainTab::Status => {
+                    let q = snapshot.queue;
+                    ui.label(i18n::queue_summary(lang, q.pending, q.failed));
+                }
+                MainTab::Microphones => {
+                    self.mics
+                        .draw(ui, &mut self.draft, &snapshot.devices, lang, theme);
+                }
+                // Not built yet.
+                MainTab::Transcription
+                | MainTab::Destinations
+                | MainTab::Storage
+                | MainTab::General => {}
             }
         });
         // After the panels, so this frame's edits are seen now.

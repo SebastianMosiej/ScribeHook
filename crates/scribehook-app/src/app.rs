@@ -42,7 +42,7 @@ use crate::runtime::snapshot::{RecPhaseView, UiSnapshot};
 use crate::theme::Theme;
 use crate::tray::{self, MenuId, Tray};
 use crate::ui::draft::{self, ApplyError};
-use crate::ui::main_window::{MainWindow, WindowAction};
+use crate::ui::main_window::{MainWindow, WindowAction, WindowView};
 use crate::ui::widget;
 use crate::win::main_pump::MainPump;
 use crate::win::{self, Hwnd, placement, widget as win_widget};
@@ -238,6 +238,10 @@ struct App {
     show_root: bool,
     /// Until when startup waits for eframe's one show of the root; `None` once settled.
     root_settle_until: Option<Instant>,
+    /// The root window's handle once found.
+    root_hwnd: Option<Hwnd>,
+    /// The root window was visible in the previous pass.
+    root_shown: bool,
     /// The main window (drawn in the root viewport).
     main: MainWindow,
     secrets: Arc<dyn SecretStore>,
@@ -335,6 +339,8 @@ impl App {
             widget_pending_show: false,
             show_root,
             root_settle_until: Some(Instant::now() + ROOT_SETTLE),
+            root_hwnd: None,
+            root_shown: false,
             main,
             secrets: s.secrets,
             settings_path: s.settings_path,
@@ -378,6 +384,16 @@ impl App {
         win_widget::prepare_widget(h, self.theme.widget_alpha);
         place_widget_default(h);
         self.widget = Some(h);
+    }
+
+    /// Notices the main window being hidden (by Windows or by the app) and stops what
+    /// only runs while it is seen.
+    fn track_root_visibility(&mut self) {
+        let shown = self.root().is_some_and(win::is_visible);
+        if self.root_shown && !shown {
+            self.main.on_hide();
+        }
+        self.root_shown = shown;
     }
 
     /// Shows the main window in front, on `tab` (`None`: the tab it was on).
@@ -493,8 +509,12 @@ impl App {
         );
     }
 
-    fn root(&self) -> Option<Hwnd> {
-        win::find_own_window(ROOT_TITLE)
+    /// The root window, found once (finding it walks every top-level window).
+    fn root(&mut self) -> Option<Hwnd> {
+        if self.root_hwnd.is_none() {
+            self.root_hwnd = win::find_own_window(ROOT_TITLE);
+        }
+        self.root_hwnd
     }
 
     /// Shows the widget, or as soon as its window exists.
@@ -666,6 +686,7 @@ impl eframe::App for App {
             self.show_widget(ctx);
         }
         self.settle_root(ctx);
+        self.track_root_visibility();
         // For now closing the window quits (there is no tray to reopen it from yet).
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -681,10 +702,17 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let queue = self.snapshot.read().map(|s| s.queue).unwrap_or_default();
-        let action = self
-            .main
-            .draw(ui, self.lang, &self.theme, self.hotkey_error, queue);
+        // A copy, so the controller thread is never kept waiting by a frame.
+        let snapshot = self.snapshot.read().map(|s| s.clone()).unwrap_or_default();
+        let action = self.main.draw(
+            ui,
+            WindowView {
+                lang: self.lang,
+                theme: &self.theme,
+                hotkey: self.hotkey_error,
+                snapshot: &snapshot,
+            },
+        );
         if action == Some(WindowAction::Save) {
             let ctx = ui.ctx().clone();
             self.save_settings(&ctx);

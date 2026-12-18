@@ -67,6 +67,16 @@ impl Catalog for Pl {
             T::SaveCleanupFailed => {
                 "Ustawienia zapisano, ale usunięty sekret nadal jest w Menedżerze poświadczeń Windows"
             }
+            T::MicsHint => {
+                "Nagrywanie używa pierwszego podłączonego preferowanego mikrofonu, licząc od góry"
+            }
+            T::MicPrefer => "Preferuj",
+            T::MicMakeNeutral => "Ustaw jako neutralny",
+            T::MicBlock => "Zablokuj",
+            T::MicUnblock => "Odblokuj",
+            T::MoveUp => "W górę",
+            T::MoveDown => "W dół",
+            T::MicDisconnected => "niepodłączony",
             T::SettingsUnreadable => {
                 "Nie udało się odczytać pliku ustawień, więc nie zostanie nadpisany; napraw lub usuń go i uruchom ponownie"
             }

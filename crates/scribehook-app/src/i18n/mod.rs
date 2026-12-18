@@ -84,6 +84,8 @@ keys! {
     // Main window
     GoTo, UnsavedChanges, SaveFailedSecret, SaveFailedFile, SaveCleanupFailed,
     SettingsUnreadable,
+    // Microphones tab
+    MicsHint, MicPrefer, MicMakeNeutral, MicBlock, MicUnblock, MoveUp, MoveDown, MicDisconnected,
 }
 
 /// Everything one language provides. A new key or core code is added to every language
