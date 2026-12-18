@@ -1,5 +1,6 @@
 //! Persistent user settings: model, defaults, migrations and atomic storage.
 
+use crate::destination::{Destination, DestinationId, DestinationKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -136,6 +137,18 @@ pub struct Settings {
     pub notify_on_success: bool,
     pub ui_language: UiLanguage,
     pub windows: BTreeMap<String, WindowPlacement>,
+    #[serde(default = "default_destinations")]
+    pub destinations: Vec<Destination>,
+    #[serde(default = "DestinationId::default_id")]
+    pub active_destination: DestinationId,
+}
+
+fn default_destinations() -> Vec<Destination> {
+    vec![Destination::from_preset(
+        DestinationId::default_id(),
+        DestinationKind::Generic,
+        "Default",
+    )]
 }
 
 impl Default for Settings {
@@ -160,6 +173,8 @@ impl Default for Settings {
             notify_on_success: false,
             ui_language: UiLanguage::default(),
             windows: BTreeMap::new(),
+            destinations: default_destinations(),
+            active_destination: DestinationId::default_id(),
         }
     }
 }

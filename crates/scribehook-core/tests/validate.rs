@@ -1,3 +1,4 @@
+use scribehook_core::destination::{AuthMode, Destination, DestinationId, DestinationKind};
 use scribehook_core::paths::{FsProbe, default_archive_dir, default_work_dir};
 use scribehook_core::secrets::{MemoryStore, SecretError, SecretKey, SecretStore};
 use scribehook_core::settings::{BlockMode, MicEntry, MicGroup, Settings};
@@ -27,21 +28,25 @@ impl FsProbe for FakeFs {
 struct FailingStore;
 
 impl SecretStore for FailingStore {
-    fn get(&self, _k: SecretKey) -> Result<Option<String>, SecretError> {
+    fn get(&self, _k: &SecretKey) -> Result<Option<String>, SecretError> {
         Err(SecretError::Store("platform_failure"))
     }
-    fn put(&self, _k: SecretKey, _v: &str) -> Result<(), SecretError> {
+    fn put(&self, _k: &SecretKey, _v: &str) -> Result<(), SecretError> {
         Err(SecretError::Store("platform_failure"))
     }
-    fn delete(&self, _k: SecretKey) -> Result<(), SecretError> {
+    fn delete(&self, _k: &SecretKey) -> Result<(), SecretError> {
         Err(SecretError::Store("platform_failure"))
     }
 }
 
+fn url_key() -> SecretKey {
+    SecretKey::DestinationUrl(DestinationId::default_id())
+}
+
 fn store(url: &str) -> MemoryStore {
     let m = MemoryStore::new();
-    m.put(SecretKey::ElevenLabsApiKey, "key").unwrap();
-    m.put(SecretKey::WebhookUrl, url).unwrap();
+    m.put(&SecretKey::ElevenLabsApiKey, "key").unwrap();
+    m.put(&url_key(), url).unwrap();
     m
 }
 
@@ -87,8 +92,8 @@ fn complete_config_has_no_problems() {
 #[test]
 fn whitespace_only_secret_counts_as_missing() {
     let m = MemoryStore::new();
-    m.put(SecretKey::ElevenLabsApiKey, "  \t").unwrap();
-    m.put(SecretKey::WebhookUrl, " \n").unwrap();
+    m.put(&SecretKey::ElevenLabsApiKey, "  \t").unwrap();
+    m.put(&url_key(), " \n").unwrap();
     let p = validate(&good_settings(), &m, &FakeFs::default());
     assert_eq!(p, vec![Problem::ApiKeyMissing, Problem::WebhookUrlMissing]);
 }
@@ -230,6 +235,7 @@ fn severity_table_is_pinned() {
     use Problem::*;
     let warnings = [
         WebhookUrlInsecureHttp,
+        DestinationUrlUnexpectedHost,
         WorkDirCloudSynced,
         ArchiveDirNetwork,
         ArchiveDirCloudSynced,
@@ -238,8 +244,11 @@ fn severity_table_is_pinned() {
     let errors = [
         SecretStoreUnavailable,
         ApiKeyMissing,
+        ActiveDestinationMissing,
+        DuplicateDestinationId,
         WebhookUrlMissing,
         WebhookUrlInvalid,
+        DestinationSecretMissing,
         NoPreferredMicrophone,
         MaxRecordingZero,
         WorkDirNotWritable,
@@ -263,7 +272,7 @@ fn problems_never_contain_secrets() {
         "http://user:hunter2@example.com/hook",
     ] {
         let m = store(url);
-        m.put(SecretKey::ElevenLabsApiKey, "hunter2").unwrap();
+        m.put(&SecretKey::ElevenLabsApiKey, "hunter2").unwrap();
         let mut s = Settings::default();
         s.disk.warn_bytes = 1;
         let p = validate(&s, &m, &FakeFs::default());
@@ -297,6 +306,23 @@ fn serialized_codes_are_stable() {
         serde_json::to_string(&Problem::WarnNotAboveBlock { warn: 1, block: 2 }).unwrap(),
         r#"{"WarnNotAboveBlock":{"warn":1,"block":2}}"#
     );
+    for (p, s) in [
+        (
+            Problem::ActiveDestinationMissing,
+            "ActiveDestinationMissing",
+        ),
+        (Problem::DuplicateDestinationId, "DuplicateDestinationId"),
+        (
+            Problem::DestinationUrlUnexpectedHost,
+            "DestinationUrlUnexpectedHost",
+        ),
+        (
+            Problem::DestinationSecretMissing,
+            "DestinationSecretMissing",
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&p).unwrap(), format!("\"{s}\""));
+    }
     assert_eq!(
         serde_json::to_string(&Severity::Error).unwrap(),
         "\"Error\""
@@ -318,4 +344,97 @@ fn webhook_url_edge_cases() {
         let p = validate(&good_settings(), &store(url), &FakeFs::default());
         assert_eq!(p, expected.into_iter().collect::<Vec<_>>(), "{url:?}");
     }
+}
+
+fn with_dest(kind: DestinationKind, id: &str) -> Settings {
+    let id = DestinationId::new(id).unwrap();
+    let mut s = good_settings();
+    s.destinations = vec![Destination::from_preset(id.clone(), kind, "D")];
+    s.active_destination = id;
+    s
+}
+
+fn store_for(id: &str, url: &str) -> MemoryStore {
+    let m = MemoryStore::new();
+    m.put(&SecretKey::ElevenLabsApiKey, "key").unwrap();
+    m.put(
+        &SecretKey::DestinationUrl(DestinationId::new(id).unwrap()),
+        url,
+    )
+    .unwrap();
+    m
+}
+
+#[test]
+fn missing_active_destination_is_error() {
+    let mut s = good_settings();
+    s.active_destination = DestinationId::new("gone").unwrap();
+    let p = validate(&s, &store(HTTPS), &FakeFs::default());
+    assert_eq!(p, vec![Problem::ActiveDestinationMissing]);
+    assert_eq!(p[0].severity(), Severity::Error);
+    // URL checks are skipped, even with no URL stored.
+    let p = validate(&s, &MemoryStore::new(), &FakeFs::default());
+    assert_eq!(
+        p,
+        vec![Problem::ApiKeyMissing, Problem::ActiveDestinationMissing]
+    );
+}
+
+#[test]
+fn duplicate_destination_ids_are_error() {
+    let mut s = good_settings();
+    let d = s.destinations[0].clone();
+    s.destinations.push(d);
+    let p = validate(&s, &store(HTTPS), &FakeFs::default());
+    assert_eq!(p, vec![Problem::DuplicateDestinationId]);
+    assert_eq!(p[0].severity(), Severity::Error);
+}
+
+#[test]
+fn zapier_kind_with_make_url_warns() {
+    let s = with_dest(DestinationKind::Zapier, "zap-1");
+    let m = store_for("zap-1", "https://hook.eu2.make.com/abc");
+    let p = validate(&s, &m, &FakeFs::default());
+    assert_eq!(p, vec![Problem::DestinationUrlUnexpectedHost]);
+    assert_eq!(p[0].severity(), Severity::Warning);
+    let m = store_for("zap-1", "https://hooks.zapier.com/hooks/catch/1/2");
+    assert!(validate(&s, &m, &FakeFs::default()).is_empty());
+    // Invalid URLs do not also warn about the host.
+    let m = store_for("zap-1", "not a url");
+    assert_eq!(
+        validate(&s, &m, &FakeFs::default()),
+        vec![Problem::WebhookUrlInvalid]
+    );
+}
+
+#[test]
+fn header_token_without_secret_is_error() {
+    let mut s = with_dest(DestinationKind::Make, "make-1");
+    s.destinations[0].auth = AuthMode::HeaderToken {
+        header: "x-make-apikey".into(),
+    };
+    let m = store_for("make-1", "https://hook.eu2.make.com/abc");
+    let p = validate(&s, &m, &FakeFs::default());
+    assert_eq!(p, vec![Problem::DestinationSecretMissing]);
+    assert_eq!(p[0].severity(), Severity::Error);
+    let key = SecretKey::DestinationSecret(DestinationId::new("make-1").unwrap());
+    m.put(&key, "  ").unwrap();
+    assert_eq!(
+        validate(&s, &m, &FakeFs::default()),
+        vec![Problem::DestinationSecretMissing]
+    );
+    m.put(&key, "tok").unwrap();
+    assert!(validate(&s, &m, &FakeFs::default()).is_empty());
+    // Hmac and None never require a secret.
+    s.destinations[0].auth = AuthMode::Hmac;
+    m.delete(&key).unwrap();
+    assert!(validate(&s, &m, &FakeFs::default()).is_empty());
+}
+
+#[test]
+fn url_secret_is_per_active_destination() {
+    // A URL stored only under another destination does not satisfy the active one.
+    let s = with_dest(DestinationKind::Generic, "other");
+    let p = validate(&s, &store(HTTPS), &FakeFs::default());
+    assert_eq!(p, vec![Problem::WebhookUrlMissing]);
 }

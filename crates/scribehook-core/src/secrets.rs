@@ -5,24 +5,25 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::destination::DestinationId;
 use keyring_core::{CredentialStore, Entry, Error as KrError};
 
 const SERVICE: &str = "ScribeHook";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SecretKey {
     ElevenLabsApiKey,
-    WebhookUrl,
-    HmacSecret,
+    DestinationUrl(DestinationId),
+    DestinationSecret(DestinationId),
 }
 
 impl SecretKey {
     /// Credential account name.
-    pub fn account(self) -> &'static str {
+    pub fn account(&self) -> String {
         match self {
-            SecretKey::ElevenLabsApiKey => "elevenlabs_api_key",
-            SecretKey::WebhookUrl => "webhook_url",
-            SecretKey::HmacSecret => "hmac_secret",
+            SecretKey::ElevenLabsApiKey => "elevenlabs_api_key".to_owned(),
+            SecretKey::DestinationUrl(id) => format!("destination:{}:url", id.as_str()),
+            SecretKey::DestinationSecret(id) => format!("destination:{}:secret", id.as_str()),
         }
     }
 }
@@ -36,11 +37,11 @@ pub enum SecretError {
 
 pub trait SecretStore: Send + Sync {
     /// `Ok(None)` when the entry does not exist.
-    fn get(&self, k: SecretKey) -> Result<Option<String>, SecretError>;
+    fn get(&self, k: &SecretKey) -> Result<Option<String>, SecretError>;
     /// Write a non-empty value. Never called with an empty value; stores write unconditionally.
-    fn put(&self, k: SecretKey, v: &str) -> Result<(), SecretError>;
+    fn put(&self, k: &SecretKey, v: &str) -> Result<(), SecretError>;
     /// An empty value is equivalent to `delete`.
-    fn set(&self, k: SecretKey, v: &str) -> Result<(), SecretError> {
+    fn set(&self, k: &SecretKey, v: &str) -> Result<(), SecretError> {
         if v.is_empty() {
             self.delete(k)
         } else {
@@ -48,7 +49,7 @@ pub trait SecretStore: Send + Sync {
         }
     }
     /// Idempotent: deleting a missing entry succeeds.
-    fn delete(&self, k: SecretKey) -> Result<(), SecretError>;
+    fn delete(&self, k: &SecretKey) -> Result<(), SecretError>;
 }
 
 /// Windows Credential Manager store (generic credentials, local-machine persistence).
@@ -72,12 +73,12 @@ impl KeyringStore {
         }
     }
 
-    fn entry(&self, k: SecretKey) -> Result<Entry, SecretError> {
+    fn entry(&self, k: &SecretKey) -> Result<Entry, SecretError> {
         let store = self.store.as_ref().map_err(|e| *e)?;
         let target = target_name(&self.service, k);
         let mods = HashMap::from([("target", target.as_str()), ("persistence", "Local")]);
         store
-            .build(&self.service, k.account(), Some(&mods))
+            .build(&self.service, &k.account(), Some(&mods))
             .map_err(|e| SecretError::Store(error_code(&e)))
     }
 }
@@ -89,7 +90,7 @@ impl Default for KeyringStore {
 }
 
 /// Credential Manager target name. Changing it orphans stored secrets.
-fn target_name(service: &str, k: SecretKey) -> String {
+fn target_name(service: &str, k: &SecretKey) -> String {
     format!("{service}:{}", k.account())
 }
 
@@ -112,7 +113,7 @@ fn error_code(e: &KrError) -> &'static str {
 }
 
 impl SecretStore for KeyringStore {
-    fn get(&self, k: SecretKey) -> Result<Option<String>, SecretError> {
+    fn get(&self, k: &SecretKey) -> Result<Option<String>, SecretError> {
         match self.entry(k)?.get_password() {
             Ok(v) => Ok(Some(v)),
             Err(KrError::NoEntry) => Ok(None),
@@ -120,13 +121,13 @@ impl SecretStore for KeyringStore {
         }
     }
 
-    fn put(&self, k: SecretKey, v: &str) -> Result<(), SecretError> {
+    fn put(&self, k: &SecretKey, v: &str) -> Result<(), SecretError> {
         self.entry(k)?
             .set_password(v)
             .map_err(|e| SecretError::Store(error_code(&e)))
     }
 
-    fn delete(&self, k: SecretKey) -> Result<(), SecretError> {
+    fn delete(&self, k: &SecretKey) -> Result<(), SecretError> {
         match self.entry(k)?.delete_credential() {
             Ok(()) | Err(KrError::NoEntry) => Ok(()),
             Err(e) => Err(SecretError::Store(error_code(&e))),
@@ -151,17 +152,17 @@ impl MemoryStore {
 }
 
 impl SecretStore for MemoryStore {
-    fn get(&self, k: SecretKey) -> Result<Option<String>, SecretError> {
-        Ok(self.lock().get(&k).cloned())
+    fn get(&self, k: &SecretKey) -> Result<Option<String>, SecretError> {
+        Ok(self.lock().get(k).cloned())
     }
 
-    fn put(&self, k: SecretKey, v: &str) -> Result<(), SecretError> {
-        self.lock().insert(k, v.to_owned());
+    fn put(&self, k: &SecretKey, v: &str) -> Result<(), SecretError> {
+        self.lock().insert(k.clone(), v.to_owned());
         Ok(())
     }
 
-    fn delete(&self, k: SecretKey) -> Result<(), SecretError> {
-        self.lock().remove(&k);
+    fn delete(&self, k: &SecretKey) -> Result<(), SecretError> {
+        self.lock().remove(k);
         Ok(())
     }
 }
@@ -201,8 +202,11 @@ mod tests {
     #[test]
     fn target_name_is_stable() {
         assert_eq!(
-            target_name("ScribeHook", SecretKey::WebhookUrl),
-            "ScribeHook:webhook_url"
+            target_name(
+                "ScribeHook",
+                &SecretKey::DestinationUrl(DestinationId::default_id())
+            ),
+            "ScribeHook:destination:default:url"
         );
     }
 }

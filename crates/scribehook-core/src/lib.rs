@@ -1,3 +1,4 @@
+pub mod destination;
 pub mod disk;
 pub mod errors;
 pub mod paths;

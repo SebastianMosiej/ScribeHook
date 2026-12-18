@@ -1,5 +1,6 @@
 //! Settings validation: reports every problem at once, as codes (never text).
 
+use crate::destination::{AuthMode, host_matches};
 use crate::disk::block_threshold;
 use crate::paths::{FsProbe, default_archive_dir, default_work_dir};
 use crate::secrets::{SecretKey, SecretStore};
@@ -22,9 +23,17 @@ pub enum Problem {
     /// The secret store failed; reported once instead of "missing" secrets.
     SecretStoreUnavailable,
     ApiKeyMissing,
+    /// `active_destination` names no entry in `destinations`.
+    ActiveDestinationMissing,
+    /// Two destinations share an id.
+    DuplicateDestinationId,
+    /// The three `WebhookUrl*` problems refer to the active destination's URL.
     WebhookUrlMissing,
     WebhookUrlInvalid,
     WebhookUrlInsecureHttp,
+    DestinationUrlUnexpectedHost,
+    /// The active destination uses `HeaderToken` auth but has no secret.
+    DestinationSecretMissing,
     NoPreferredMicrophone,
     MaxRecordingZero,
     WorkDirNotWritable,
@@ -47,14 +56,18 @@ impl Problem {
         use Problem::*;
         match self {
             WebhookUrlInsecureHttp
+            | DestinationUrlUnexpectedHost
             | WorkDirCloudSynced
             | ArchiveDirNetwork
             | ArchiveDirCloudSynced
             | ArchiveUnbounded => Severity::Warning,
             SecretStoreUnavailable
             | ApiKeyMissing
+            | ActiveDestinationMissing
+            | DuplicateDestinationId
             | WebhookUrlMissing
             | WebhookUrlInvalid
+            | DestinationSecretMissing
             | NoPreferredMicrophone
             | MaxRecordingZero
             | WorkDirNotWritable
@@ -71,7 +84,7 @@ enum Secret {
     StoreError,
 }
 
-fn read_secret(store: &dyn SecretStore, k: SecretKey) -> Secret {
+fn read_secret(store: &dyn SecretStore, k: &SecretKey) -> Secret {
     match store.get(k) {
         Ok(Some(v)) if !v.trim().is_empty() => Secret::Present(v),
         Ok(_) => Secret::Missing,
@@ -99,28 +112,59 @@ fn check_dir(fs: &dyn FsProbe, dir: &Path, codes: [Problem; 3], out: &mut Vec<Pr
 }
 
 /// Returns all problems in [`Problem`] declaration order (empty = valid).
-/// `HmacSecret` is optional and therefore not validated.
+/// URL and secret checks apply only to the active destination. An `Hmac` secret
+/// is optional and therefore not validated.
 ///
 /// The caller must create the work and archive directories (`create_dir_all`)
 /// before validating: a missing directory reads as not writable.
 pub fn validate(s: &Settings, secrets: &dyn SecretStore, fs: &dyn FsProbe) -> Vec<Problem> {
     let mut out = Vec::new();
-    let api = read_secret(secrets, SecretKey::ElevenLabsApiKey);
-    let url = read_secret(secrets, SecretKey::WebhookUrl);
-    if matches!(api, Secret::StoreError) || matches!(url, Secret::StoreError) {
+    let api = read_secret(secrets, &SecretKey::ElevenLabsApiKey);
+    let active = s.destinations.iter().find(|d| d.id == s.active_destination);
+    let url = active.map(|d| read_secret(secrets, &SecretKey::DestinationUrl(d.id.clone())));
+    let token_secret = active
+        .filter(|d| matches!(d.auth, AuthMode::HeaderToken { .. }))
+        .map(|d| read_secret(secrets, &SecretKey::DestinationSecret(d.id.clone())));
+    if [Some(&api), url.as_ref(), token_secret.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|r| matches!(r, Secret::StoreError))
+    {
         out.push(Problem::SecretStoreUnavailable);
     }
     if matches!(api, Secret::Missing) {
         out.push(Problem::ApiKeyMissing);
     }
-    match &url {
-        Secret::Missing => out.push(Problem::WebhookUrlMissing),
-        Secret::Present(u) => match url::Url::parse(u.trim()) {
-            Ok(parsed) if parsed.scheme() == "https" => {}
-            Ok(parsed) if parsed.scheme() == "http" => out.push(Problem::WebhookUrlInsecureHttp),
-            _ => out.push(Problem::WebhookUrlInvalid),
-        },
-        Secret::StoreError => {}
+    if active.is_none() {
+        out.push(Problem::ActiveDestinationMissing);
+    }
+    let duplicate = s
+        .destinations
+        .iter()
+        .enumerate()
+        .any(|(i, d)| s.destinations[..i].iter().any(|e| e.id == d.id));
+    if duplicate {
+        out.push(Problem::DuplicateDestinationId);
+    }
+    if let (Some(d), Some(url)) = (active, &url) {
+        match url {
+            Secret::Missing => out.push(Problem::WebhookUrlMissing),
+            Secret::Present(u) => match url::Url::parse(u.trim()) {
+                Ok(parsed) if parsed.scheme() == "https" || parsed.scheme() == "http" => {
+                    if parsed.scheme() == "http" {
+                        out.push(Problem::WebhookUrlInsecureHttp);
+                    }
+                    if !host_matches(d.kind, &parsed) {
+                        out.push(Problem::DestinationUrlUnexpectedHost);
+                    }
+                }
+                _ => out.push(Problem::WebhookUrlInvalid),
+            },
+            Secret::StoreError => {}
+        }
+    }
+    if matches!(token_secret, Some(Secret::Missing)) {
+        out.push(Problem::DestinationSecretMissing);
     }
     if !s.microphones.iter().any(|m| m.group == MicGroup::Preferred) {
         out.push(Problem::NoPreferredMicrophone);
