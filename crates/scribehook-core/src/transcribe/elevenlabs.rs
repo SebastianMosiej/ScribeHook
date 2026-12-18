@@ -28,15 +28,18 @@ pub struct ElevenLabsConfig {
     pub base_url: String,
     /// Secret. Never logged, never in errors; redacted in `Debug`.
     pub api_key: String,
+    /// ElevenLabs model id sent as `model_id` (e.g. `scribe_v1`).
     pub model_id: String,
     /// Language code; empty (or whitespace) lets the service auto-detect.
     pub language: String,
+    /// Ask the service to tag non-speech audio events such as laughter (`tag_audio_events`).
     pub tag_audio_events: bool,
 }
 
 impl ElevenLabsConfig {
-    /// THE mapping from [`Settings`] (plus the secret key) to a config. `base_url` is
-    /// left empty so the single default applies.
+    /// THE mapping from [`Settings`] (plus the secret key) to a config: `language` comes
+    /// from `transcription_language`, `model_id` and `tag_audio_events` are copied, and
+    /// `base_url` is left empty so the single default applies.
     pub fn from_settings(s: &Settings, api_key: String) -> Self {
         Self {
             base_url: String::new(),
@@ -153,10 +156,7 @@ struct Response {
     language_code: Option<String>,
 }
 
-/// Uploads the audio and returns the transcript. Errors are classified for the retry
-/// policy: `Retryable` (network, 408/429/5xx, unreadable file), `Config` (401/403/404,
-/// redirects, unusable client), `Content` (rejected payload, missing/invalid/empty audio,
-/// bad or empty response).
+/// See [`Transcriber::transcribe`] for the error contract.
 #[async_trait]
 impl Transcriber for ElevenLabs {
     async fn transcribe(&self, a: &AudioUpload) -> Result<Transcript, StageError> {
@@ -270,5 +270,7 @@ mod tests {
             request_timeout(60 * 60 * 1000),
             Duration::from_secs(2 * 3600 + 60)
         );
+        assert_eq!(request_timeout(90_999), Duration::from_millis(241_998));
+        assert_eq!(request_timeout(u64::MAX), Duration::from_millis(u64::MAX));
     }
 }

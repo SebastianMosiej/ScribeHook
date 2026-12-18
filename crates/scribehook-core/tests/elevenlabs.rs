@@ -217,11 +217,9 @@ async fn empty_audio_is_content_without_network() {
 #[tokio::test]
 async fn missing_file_is_content_without_network() {
     let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
     let e = client(&server, "")
-        .transcribe(&upload(
-            PathBuf::from("Z:/nope/audio.wav"),
-            UploadMode::WavFile,
-        ))
+        .transcribe(&upload(dir.path().join("missing.wav"), UploadMode::WavFile))
         .await
         .unwrap_err();
     assert_eq!(e.class, ErrorClass::Content);
