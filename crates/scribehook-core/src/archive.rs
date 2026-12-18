@@ -244,3 +244,40 @@ pub fn delete_entries(paths: &[PathBuf]) -> io::Result<()> {
     }
     first_err.map_or(Ok(()), Err)
 }
+
+/// Applies the archive limits (spec §6.8a): deletes every entry that
+/// [`retention::expired_archive_entries`](crate::retention::expired_archive_entries) selects
+/// and returns how many were selected. The one cleanup that the CLI and the app call.
+pub fn cleanup(
+    archive_root: &Path,
+    now: DateTime<Utc>,
+    max_days: u32,
+    max_entries: u32,
+) -> io::Result<usize> {
+    let entries = list_entries(archive_root)?;
+    let expired = crate::retention::expired_archive_entries(&entries, now, max_days, max_entries);
+    delete_entries(&expired)?;
+    Ok(expired.len())
+}
+
+/// Total size in bytes of the files in every well-formed archive entry (for the low-space
+/// notice, spec §6.8a). A missing root is 0; unreadable files are skipped.
+pub fn total_bytes(archive_root: &Path) -> io::Result<u64> {
+    Ok(list_entries(archive_root)?
+        .iter()
+        .map(|e| dir_bytes(&e.dir))
+        .sum())
+}
+
+fn dir_bytes(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.filter_map(Result::ok)
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_bytes(&e.path()),
+            Ok(_) => e.metadata().map_or(0, |m| m.len()),
+            Err(_) => 0,
+        })
+        .sum()
+}

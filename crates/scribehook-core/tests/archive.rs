@@ -1,6 +1,6 @@
 use chrono::{DateTime, TimeZone, Utc};
 use scribehook_core::archive::{
-    META_FILE, TRANSCRIPT_FILE, archive_job, delete_entries, list_entries,
+    META_FILE, TRANSCRIPT_FILE, archive_job, cleanup, delete_entries, list_entries, total_bytes,
 };
 use scribehook_core::destination::DestinationId;
 use scribehook_core::jobs::store::JobStore;
@@ -265,4 +265,43 @@ fn archive_conflict_with_foreign_dest_is_untouched() {
     assert!(src.join(AUDIO_FILE).is_file());
     assert!(!dest.join(TRANSCRIPT_FILE).exists());
     assert!(!dest.join(META_FILE).exists());
+}
+
+#[test]
+fn archive_cleanup_applies_both_limits() {
+    let (_t, store, root) = setup();
+    for text in ["a", "b", "c"] {
+        let (job, payload) = delivered_job(&store, text);
+        archive_job(&store, &job, &payload, &root).unwrap();
+    }
+    assert_eq!(
+        cleanup(&root, now(), 0, 0).unwrap(),
+        0,
+        "no limits keep all"
+    );
+    assert_eq!(cleanup(&root, now(), 0, 1).unwrap(), 2, "entry limit");
+    assert_eq!(list_entries(&root).unwrap().len(), 1);
+    let later = now() + chrono::Duration::days(31);
+    assert_eq!(cleanup(&root, later, 30, 0).unwrap(), 1, "day limit");
+    assert!(list_entries(&root).unwrap().is_empty());
+}
+
+#[test]
+fn archive_cleanup_of_missing_root_is_zero() {
+    let t = tempfile::tempdir().unwrap();
+    assert_eq!(cleanup(&t.path().join("none"), now(), 1, 1).unwrap(), 0);
+}
+
+#[test]
+fn archive_total_bytes_sums_entries() {
+    let (_t, store, root) = setup();
+    assert_eq!(total_bytes(&root).unwrap(), 0, "missing root");
+    let (job, payload) = delivered_job(&store, "hello");
+    let dest = archive_job(&store, &job, &payload, &root).unwrap();
+    let expected: u64 = std::fs::read_dir(&dest)
+        .unwrap()
+        .map(|e| e.unwrap().metadata().unwrap().len())
+        .sum();
+    assert!(expected > 0);
+    assert_eq!(total_bytes(&root).unwrap(), expected);
 }
