@@ -5,11 +5,11 @@
 mod probe;
 
 fn main() {
-    // Dev-only flag until Task 19. A release build has no console, so its output is
+    // Dev-only flag. A release build has no console, so its output is
     // only visible from a debug build.
     if std::env::args().any(|a| a == "--probe") {
         std::process::exit(probe::run());
     }
-    // The app itself is wired up in Plan 2 Task 9.
+    // The app itself is not wired up yet.
     std::process::exit(2);
 }

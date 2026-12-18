@@ -10,10 +10,13 @@ pub enum RecPhase {
     /// Nothing in progress; the widget is hidden.
     Idle,
     /// The hotkey was accepted: free space and devices are being checked. The widget is
-    /// not shown yet (a refusal opens a window instead).
+    /// not shown yet for a new note (a refusal opens a window instead).
     Checking { stop_requested: bool },
-    /// The device is being opened; the widget shows "Starting…".
-    Preparing { stop_requested: bool },
+    /// `device` is being opened; the widget shows "Starting…".
+    Preparing {
+        stop_requested: bool,
+        device: String,
+    },
     /// The job exists and `Start` was sent; waiting for the first audio.
     Starting { stop_requested: bool },
     /// Recording; the widget counts from `since` (the first audio).
@@ -25,13 +28,26 @@ pub enum RecPhase {
 }
 
 impl RecPhase {
-    /// Before the first audio, with a stop remembered or not.
+    /// Before the first audio: the remembered stop.
     pub(super) fn stop_requested_mut(&mut self) -> Option<&mut bool> {
         match self {
             RecPhase::Checking { stop_requested }
-            | RecPhase::Preparing { stop_requested }
+            | RecPhase::Preparing { stop_requested, .. }
             | RecPhase::Starting { stop_requested } => Some(stop_requested),
             _ => None,
         }
+    }
+
+    /// No recording is being set up or made (a new one may start).
+    pub fn is_idle_or_saved(&self) -> bool {
+        matches!(self, RecPhase::Idle | RecPhase::Saved { .. })
+    }
+
+    /// A job exists for the current recording: `Starting`, `Live` or `Finishing`.
+    pub fn has_job(&self) -> bool {
+        matches!(
+            self,
+            RecPhase::Starting { .. } | RecPhase::Live { .. } | RecPhase::Finishing
+        )
     }
 }

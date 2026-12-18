@@ -1,11 +1,15 @@
 //! The app controller (spec §6.1, §6.7, §6.8a): a pure state machine. It turns inputs
 //! (hotkey, widget buttons, recorder events, answers to its own requests) into effects
-//! that the runtime executes. No I/O, no clock, no threads: every test drives it directly.
+//! that the runtime executes in order. No I/O, no clock, no threads: every test drives it
+//! directly.
 //!
 //! The hotkey flow: `Hotkey` → [`Effect::CheckFreeSpace`] → `FreeBytes` →
-//! [`Effect::ListDevices`] → `DevicesListed` → (`Prepare` → `Prepared` →)
-//! [`Effect::CreateJob`] (the runtime creates the job and sends `Start`) → `Live` → … →
-//! an ending → [`Effect::CompleteJob`] → "Saved" for 1.5 s → hidden.
+//! [`Effect::ListDevices`] → `DevicesListed` → [`Effect::ShowWidget`] → `Prepare` →
+//! `Prepared` (skipped when that device is already prepared) → [`Effect::CreateJob`] (the
+//! runtime creates the job and sends `Start`) → `Live` → … → an ending →
+//! [`Effect::CompleteJob`] → "Saved – processing" for [`SAVED_SHOWN`] → hidden. A refusal
+//! (settings errors, no free space, no preferred microphone) opens a window instead and
+//! returns to idle.
 
 mod state;
 
@@ -16,6 +20,7 @@ use scribehook_core::audio::{AudioError, DeviceInfo, Selection, select_device};
 use scribehook_core::disk::{DiskStatus, block_threshold, evaluate};
 use scribehook_core::settings::{MainTab, MicGroup, Settings};
 use scribehook_core::validate::{Problem, has_errors};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// How long "Saved – processing" stays on the widget (§6.7).
@@ -27,6 +32,7 @@ pub const QUIT_GUARD: Duration = Duration::from_secs(5);
 /// Something that happened.
 #[derive(Debug, Clone)]
 pub enum Input {
+    /// The global hotkey was pressed.
     Hotkey,
     /// The widget's "Stop & send".
     WidgetStop,
@@ -34,6 +40,7 @@ pub enum Input {
     WidgetDiscard,
     /// The tray's "Quit" (or closing the window when it quits).
     Quit,
+    /// An event from the recorder thread.
     Recorder(RecorderEvent),
     /// The device set changed (debounced by the runtime). Also sent once at startup, so
     /// the preferred device is prepared before the first hotkey.
@@ -41,16 +48,17 @@ pub enum Input {
     /// Answer to [`Effect::ListDevices`].
     DevicesListed(Vec<DeviceInfo>),
     /// Answer to [`Effect::CheckFreeSpace`]: free bytes on the work folder's volume.
+    /// Ignored unless a hotkey check is waiting for it (periodic checks go elsewhere).
     FreeBytes(u64),
     /// Saved settings changed, with their validation result.
     SettingsApplied(Box<Settings>, Vec<Problem>),
-    /// The missing-microphone window was closed.
+    /// The missing-microphone window was closed (on every close path).
     MissingMicClosed,
-    /// Time passed (the runtime ticks while a deadline is pending, at least every 250 ms).
+    /// Time passed: the runtime sends it when [`Controller::next_deadline`] is reached.
     Tick,
 }
 
-/// A user-facing event; the UI translates it (i18n).
+/// A user-facing event from the recording flow; the UI translates it (i18n).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
     /// The hotkey was pressed but settings have errors; the status tab is opened.
@@ -74,18 +82,21 @@ pub enum Notice {
 pub enum Effect {
     /// Show the widget without activating it (never a focus-taking show).
     ShowWidget,
+    /// Hide the widget.
     HideWidget,
+    /// Redraw the widget from the current phase.
     RepaintWidget,
+    /// Send this command to the recorder.
     Recorder(RecorderCommand),
-    /// Create the job (`JobStore::create`), then send `Start` into its WAV path.
-    CreateJob {
-        device_name: String,
-    },
+    /// Create the job (`JobStore::create`), then send `Start` into its WAV path with the
+    /// quality, limit and block threshold from [`Controller::settings`].
+    CreateJob { device_name: String },
     /// Apply the ending to the current job (`complete_recording`) and enqueue the result.
     CompleteJob(RecorderEvent),
     /// Remove the current job's directory (discard or a failed start; the recorder emits
     /// no event on `Discard`).
     RemoveJob,
+    /// Open the missing-microphone window with the connected devices and their groups.
     ShowMissingMic {
         connected: Vec<(DeviceInfo, MicGroup)>,
     },
@@ -93,9 +104,9 @@ pub enum Effect {
     FocusMissingMic,
     /// Show the "not enough free space" window.
     ShowDiskBlocked,
-    OpenSettings {
-        tab: MainTab,
-    },
+    /// Open the main window on `tab`.
+    OpenSettings { tab: MainTab },
+    /// Tell the user (toast).
     Notify(Notice),
     /// List the capture devices; answer with [`Input::DevicesListed`].
     ListDevices,
@@ -111,10 +122,11 @@ pub struct Controller {
     phase: RecPhase,
     settings: Settings,
     problems: Vec<Problem>,
-    /// The device the recorder has prepared successfully.
+    /// The device the recorder has prepared, as far as the controller knows.
     prepared: Option<String>,
-    /// A `Prepare` sent and not answered yet.
-    pending_prepare: Option<String>,
+    /// Every `Prepare` sent and not answered yet, oldest first. The recorder answers
+    /// them in order with `Prepared` or `Error`.
+    in_flight: VecDeque<String>,
     widget_visible: bool,
     missing_mic_open: bool,
     /// A device change during a recording, handled when the controller is idle again.
@@ -125,13 +137,14 @@ pub struct Controller {
 }
 
 impl Controller {
+    /// Starts idle with the saved settings and their validation result.
     pub fn new(settings: Settings, problems: Vec<Problem>) -> Self {
         Self {
             phase: RecPhase::Idle,
             settings,
             problems,
             prepared: None,
-            pending_prepare: None,
+            in_flight: VecDeque::new(),
             widget_visible: false,
             missing_mic_open: false,
             device_change_pending: false,
@@ -140,8 +153,15 @@ impl Controller {
         }
     }
 
+    /// The current phase; the widget is drawn from it.
     pub fn phase(&self) -> &RecPhase {
         &self.phase
+    }
+
+    /// The settings the controller acts on (the runtime reads `Start`'s parameters here,
+    /// so there is one copy).
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     /// The earliest moment a [`Input::Tick`] changes something, for the runtime's wait.
@@ -165,7 +185,7 @@ impl Controller {
         match input {
             Input::Hotkey => self.on_hotkey(&mut out),
             Input::WidgetStop => {
-                if !matches!(self.phase, RecPhase::Idle | RecPhase::Saved { .. }) {
+                if !self.phase.is_idle_or_saved() {
                     self.request_stop(&mut out);
                 }
             }
@@ -196,25 +216,28 @@ impl Controller {
     }
 
     fn on_hotkey(&mut self, out: &mut Vec<Effect>) {
+        if !self.phase.is_idle_or_saved() {
+            self.request_stop(out);
+            return;
+        }
         if self.missing_mic_open {
             out.push(Effect::FocusMissingMic);
             return;
         }
-        match self.phase {
-            RecPhase::Idle | RecPhase::Saved { .. } => {
-                if has_errors(&self.problems) {
-                    out.push(Effect::OpenSettings {
-                        tab: MainTab::Status,
-                    });
-                    out.push(Effect::Notify(Notice::ConfigIncomplete));
-                    return;
-                }
-                self.phase = RecPhase::Checking {
-                    stop_requested: false,
-                };
-                out.push(Effect::CheckFreeSpace);
-            }
-            _ => self.request_stop(out),
+        if has_errors(&self.problems) {
+            out.push(Effect::OpenSettings {
+                tab: MainTab::Status,
+            });
+            out.push(Effect::Notify(Notice::ConfigIncomplete));
+            return;
+        }
+        self.phase = RecPhase::Checking {
+            stop_requested: false,
+        };
+        out.push(Effect::CheckFreeSpace);
+        if self.widget_visible {
+            // "Saved" is still shown; the next note starts at once (§6.7).
+            out.push(Effect::RepaintWidget);
         }
     }
 
@@ -223,9 +246,14 @@ impl Controller {
         if let Some(stop) = self.phase.stop_requested_mut() {
             *stop = true;
         } else if matches!(self.phase, RecPhase::Live { .. }) {
-            out.push(Effect::Recorder(RecorderCommand::Stop));
-            self.phase = RecPhase::Finishing;
+            self.send_stop(out);
         }
+    }
+
+    fn send_stop(&mut self, out: &mut Vec<Effect>) {
+        out.push(Effect::Recorder(RecorderCommand::Stop));
+        self.phase = RecPhase::Finishing;
+        out.push(Effect::RepaintWidget);
     }
 
     fn on_free_bytes(&mut self, free: u64, out: &mut Vec<Effect>) {
@@ -248,6 +276,12 @@ impl Controller {
     }
 
     fn on_devices(&mut self, devices: &[DeviceInfo], out: &mut Vec<Effect>) {
+        // A prepared device that is gone must be prepared again when it comes back.
+        if let Some(id) = &self.prepared
+            && !devices.iter().any(|d| &d.id == id)
+        {
+            self.prepared = None;
+        }
         let selection = select_device(&self.settings.microphones, devices);
         match (&self.phase, selection) {
             (RecPhase::Checking { .. }, Selection::NoPreferred { connected }) => {
@@ -260,49 +294,65 @@ impl Controller {
                     out.push(Effect::ShowWidget);
                     self.widget_visible = true;
                 }
-                if self.prepared.as_deref() == Some(&d.id) {
-                    out.push(Effect::CreateJob {
-                        device_name: d.name,
-                    });
-                    self.phase = RecPhase::Starting { stop_requested };
+                if self.prepared.as_deref() == Some(&d.id) && self.in_flight.is_empty() {
+                    self.start_job(d.name, stop_requested, out);
                 } else {
-                    self.prepare(d.id, out);
-                    self.phase = RecPhase::Preparing { stop_requested };
+                    self.prepare(&d.id, out);
+                    self.phase = RecPhase::Preparing {
+                        stop_requested,
+                        device: d.id,
+                    };
                 }
             }
             (RecPhase::Idle, Selection::Use(d)) if self.prepared.as_deref() != Some(&d.id) => {
-                self.prepare(d.id, out);
+                self.prepare(&d.id, out);
             }
             _ => {}
         }
     }
 
-    /// Sends `Prepare` unless the same one is already on its way.
-    fn prepare(&mut self, device_id: String, out: &mut Vec<Effect>) {
-        if self.pending_prepare.as_deref() == Some(&device_id) {
+    /// Sends `Prepare` unless the newest one in flight is for the same device.
+    fn prepare(&mut self, device_id: &str, out: &mut Vec<Effect>) {
+        if self.in_flight.back().map(String::as_str) == Some(device_id) {
             return;
         }
         self.prepared = None;
-        self.pending_prepare = Some(device_id.clone());
-        out.push(Effect::Recorder(RecorderCommand::Prepare { device_id }));
+        self.in_flight.push_back(device_id.to_owned());
+        out.push(Effect::Recorder(RecorderCommand::Prepare {
+            device_id: device_id.to_owned(),
+        }));
+    }
+
+    fn start_job(&mut self, device_name: String, stop_requested: bool, out: &mut Vec<Effect>) {
+        out.push(Effect::CreateJob { device_name });
+        self.phase = RecPhase::Starting { stop_requested };
     }
 
     fn on_recorder(&mut self, now: Instant, ev: RecorderEvent, out: &mut Vec<Effect>) {
         match ev {
             RecorderEvent::Prepared { device_name } => {
-                if let Some(id) = self.pending_prepare.take() {
-                    self.prepared = Some(id);
+                let Some(id) = self.in_flight.pop_front() else {
+                    return;
+                };
+                // Only the newest Prepare decides what the recorder holds.
+                if self.in_flight.is_empty() {
+                    self.prepared = Some(id.clone());
                 }
-                if let RecPhase::Preparing { stop_requested } = self.phase {
-                    out.push(Effect::CreateJob { device_name });
-                    self.phase = RecPhase::Starting { stop_requested };
+                if let RecPhase::Preparing {
+                    stop_requested,
+                    device,
+                } = &self.phase
+                    && *device == id
+                    && self.in_flight.is_empty()
+                {
+                    let stop_requested = *stop_requested;
+                    self.start_job(device_name, stop_requested, out);
                 }
             }
             RecorderEvent::Live { device_name } => {
                 if let RecPhase::Starting { stop_requested } = self.phase {
                     if stop_requested {
-                        out.push(Effect::Recorder(RecorderCommand::Stop));
-                        self.phase = RecPhase::Finishing;
+                        self.send_stop(out);
                     } else {
                         self.phase = RecPhase::Live {
                             since: now,
@@ -317,37 +367,31 @@ impl Controller {
         }
     }
 
-    fn recording(&self) -> bool {
-        matches!(
-            self.phase,
-            RecPhase::Starting { .. } | RecPhase::Live { .. } | RecPhase::Finishing
-        )
-    }
-
-    /// An ending that keeps audio (`Stopped`, `DeviceLost`, `LimitReached`, `DiskBlocked`,
-    /// `Interrupted`). A zero duration is handled by `complete_recording` (it removes the
-    /// job), so every ending completes the job.
+    /// An ending (`Stopped`, `DeviceLost`, `LimitReached`, `DiskBlocked`, `Interrupted`).
+    /// Every ending completes the job: `complete_recording` removes it when nothing was
+    /// kept (`duration_ms == 0`), and then the widget hides instead of showing "Saved".
     fn on_ending(&mut self, now: Instant, ev: RecorderEvent, out: &mut Vec<Effect>) {
-        if !self.recording() {
+        if !self.phase.has_job() {
             return;
         }
-        let (notice, needs_prepare) = match &ev {
-            RecorderEvent::DeviceLost { .. } => (Some(Notice::MicLost), true),
-            RecorderEvent::LimitReached { .. } => (Some(Notice::LimitReached), false),
-            RecorderEvent::DiskBlocked { .. } => (Some(Notice::DiskFull), false),
-            RecorderEvent::Interrupted { error, .. } => {
-                // A WAV write or finish failure leaves the device usable; a read failure
-                // needs a new Prepare (recorder contract).
-                let write = matches!(
-                    error,
-                    AudioError::Io {
-                        op: "wav_write" | "wav_finish",
-                        ..
-                    }
-                );
-                (Some(Notice::RecordingInterrupted(error.clone())), !write)
+        let (notice, kept, needs_prepare) = match &ev {
+            RecorderEvent::Stopped { duration_ms } => (None, *duration_ms > 0, false),
+            RecorderEvent::DeviceLost { duration_ms } => {
+                (Some(Notice::MicLost), *duration_ms > 0, true)
             }
-            _ => (None, false),
+            RecorderEvent::LimitReached { duration_ms } => {
+                (Some(Notice::LimitReached), *duration_ms > 0, false)
+            }
+            RecorderEvent::DiskBlocked { duration_ms } => {
+                (Some(Notice::DiskFull), *duration_ms > 0, false)
+            }
+            RecorderEvent::Interrupted { duration_ms, error } => (
+                Some(Notice::RecordingInterrupted(error.clone())),
+                *duration_ms > 0,
+                // A read failure needs a new Prepare; a WAV write failure does not.
+                !error.is_wav_write_failure(),
+            ),
+            _ => return,
         };
         if needs_prepare {
             self.prepared = None;
@@ -358,36 +402,37 @@ impl Controller {
         }
         if self.quit_deadline.is_some() {
             self.exit(out);
-        } else {
+        } else if kept {
             self.phase = RecPhase::Saved {
                 until: now + SAVED_SHOWN,
             };
             out.push(Effect::RepaintWidget);
+        } else {
+            self.go_idle(out);
         }
     }
 
     fn on_error(&mut self, e: AudioError, out: &mut Vec<Effect>) {
-        match self.phase {
-            RecPhase::Preparing { .. } => {
-                self.prepared = None;
-                self.pending_prepare = None;
-                out.push(Effect::Notify(Notice::RecordingFailed(e)));
-                self.leave_or_exit(out);
+        // A plain Error answers the oldest Prepare in flight, or a failed Start; either
+        // way the device is no longer trusted.
+        let answered = self.in_flight.pop_front();
+        self.prepared = None;
+        match &self.phase {
+            RecPhase::Preparing { device, .. } => {
+                if answered.as_ref() == Some(device) {
+                    out.push(Effect::Notify(Notice::RecordingFailed(e)));
+                    self.leave_or_exit(out);
+                }
             }
-            _ if self.recording() => {
-                // A failed Start leaves no WAV; the job directory goes. Prepare again next
-                // time rather than trust the device.
-                self.prepared = None;
+            RecPhase::Starting { .. } if answered.is_none() => {
+                // A failed Start leaves no WAV; the job directory goes.
                 out.push(Effect::RemoveJob);
                 out.push(Effect::Notify(Notice::RecordingFailed(e)));
                 self.leave_or_exit(out);
             }
-            _ => {
-                // A background Prepare (device change) failed.
-                if self.pending_prepare.take().is_some() {
-                    self.prepared = None;
-                }
-            }
+            // Audio may already be on disk while Live or Finishing: never remove it here;
+            // the ending event decides.
+            _ => {}
         }
     }
 
@@ -407,18 +452,11 @@ impl Controller {
         if self.quit_deadline.is_some() {
             return;
         }
-        match self.phase {
-            RecPhase::Live { .. } => {
-                out.push(Effect::Recorder(RecorderCommand::Stop));
-                self.phase = RecPhase::Finishing;
-                self.quit_deadline = Some(now + QUIT_GUARD);
-            }
-            RecPhase::Starting { .. } => {
-                self.request_stop(out);
-                self.quit_deadline = Some(now + QUIT_GUARD);
-            }
-            RecPhase::Finishing => self.quit_deadline = Some(now + QUIT_GUARD),
-            _ => self.exit(out),
+        if self.phase.has_job() {
+            self.request_stop(out);
+            self.quit_deadline = Some(now + QUIT_GUARD);
+        } else {
+            self.exit(out);
         }
     }
 
@@ -443,6 +481,8 @@ impl Controller {
         }
     }
 
+    /// Enters `Idle`: hides the widget if shown and handles a device change that came in
+    /// while busy.
     fn go_idle(&mut self, out: &mut Vec<Effect>) {
         self.phase = RecPhase::Idle;
         if self.widget_visible {

@@ -1,4 +1,4 @@
-use scribehook_app::controller::{Controller, Effect, Input, Notice, RecPhase};
+use scribehook_app::controller::{Controller, Effect, Input, Notice, RecPhase, SAVED_SHOWN};
 use scribehook_core::audio::recorder::{RecorderCommand, RecorderEvent};
 use scribehook_core::audio::{AudioError, DeviceInfo};
 use scribehook_core::settings::{BlockMode, MainTab, MicEntry, MicGroup, Settings};
@@ -126,7 +126,10 @@ fn second_recording_reuses_the_prepared_device() {
         Input::Recorder(RecorderEvent::Stopped { duration_ms: 900 }),
     );
     // Hotkey right away, while "Saved" is still shown: no new Prepare, no second ShowWidget.
-    assert_eq!(c.handle(t, Input::Hotkey), vec![Effect::CheckFreeSpace]);
+    assert_eq!(
+        c.handle(t, Input::Hotkey),
+        vec![Effect::CheckFreeSpace, Effect::RepaintWidget]
+    );
     c.handle(t, Input::FreeBytes(PLENTY));
     assert_eq!(
         c.handle(t, Input::DevicesListed(vec![mic()])),
@@ -140,7 +143,10 @@ fn hotkey_live_stops() {
     let mut c = live_ctl(t);
     assert_eq!(
         c.handle(t, Input::Hotkey),
-        vec![Effect::Recorder(RecorderCommand::Stop)]
+        vec![
+            Effect::Recorder(RecorderCommand::Stop),
+            Effect::RepaintWidget
+        ]
     );
     assert_eq!(c.phase(), &RecPhase::Finishing);
     let ev = RecorderEvent::Stopped { duration_ms: 1200 };
@@ -159,7 +165,10 @@ fn widget_stop_acts_like_the_hotkey_while_recording_only() {
     let mut c = live_ctl(t);
     assert_eq!(
         c.handle(t, Input::WidgetStop),
-        vec![Effect::Recorder(RecorderCommand::Stop)]
+        vec![
+            Effect::Recorder(RecorderCommand::Stop),
+            Effect::RepaintWidget
+        ]
     );
 }
 
@@ -185,7 +194,10 @@ fn double_hotkey_during_start_creates_one_job() {
     // The first packet arrives: the recording stops at once and keeps that audio.
     assert_eq!(
         c.handle(t, live()),
-        vec![Effect::Recorder(RecorderCommand::Stop)]
+        vec![
+            Effect::Recorder(RecorderCommand::Stop),
+            Effect::RepaintWidget
+        ]
     );
     assert_eq!(c.phase(), &RecPhase::Finishing);
 }
@@ -381,7 +393,7 @@ fn prepare_error_notifies_without_a_job() {
 }
 
 #[test]
-fn saved_state_hides_after_1500ms() {
+fn saved_hides_after_saved_shown() {
     let t = Instant::now();
     let mut c = live_ctl(t);
     c.handle(t, Input::Hotkey);
@@ -390,11 +402,11 @@ fn saved_state_hides_after_1500ms() {
         Input::Recorder(RecorderEvent::Stopped { duration_ms: 900 }),
     );
     assert!(
-        c.handle(t + Duration::from_millis(1499), Input::Tick)
+        c.handle(t + SAVED_SHOWN - Duration::from_millis(1), Input::Tick)
             .is_empty()
     );
     assert_eq!(
-        c.handle(t + Duration::from_millis(1500), Input::Tick),
+        c.handle(t + SAVED_SHOWN, Input::Tick),
         vec![Effect::HideWidget]
     );
     assert_eq!(c.phase(), &RecPhase::Idle);
@@ -406,7 +418,10 @@ fn quit_while_live_stops_and_keeps_audio() {
     let mut c = live_ctl(t);
     assert_eq!(
         c.handle(t, Input::Quit),
-        vec![Effect::Recorder(RecorderCommand::Stop)]
+        vec![
+            Effect::Recorder(RecorderCommand::Stop),
+            Effect::RepaintWidget
+        ]
     );
     let ev = RecorderEvent::Stopped { duration_ms: 700 };
     assert_eq!(
@@ -525,4 +540,130 @@ fn widget_is_never_shown_with_focus() {
     let mut c = ctl();
     let all = start_flow(&mut c, t);
     assert_eq!(count(&all, |e| *e == Effect::ShowWidget), 1);
+}
+
+#[test]
+fn stale_prepare_answer_is_not_credited_to_another_device() {
+    let t = Instant::now();
+    let mut c = ctl();
+    // A background Prepare for mic-1 is in flight…
+    c.handle(t, Input::DeviceChanged);
+    assert_eq!(
+        c.handle(t, Input::DevicesListed(vec![mic()])),
+        vec![prepare("mic-1")]
+    );
+    // …when the settings put mic-2 first and the hotkey selects it.
+    let mut s = settings();
+    s.microphones.insert(
+        0,
+        MicEntry {
+            id: "mic-2".into(),
+            last_name: "Webcam".into(),
+            group: MicGroup::Preferred,
+        },
+    );
+    c.handle(t, Input::SettingsApplied(Box::new(s), Vec::new()));
+    c.handle(t, Input::Hotkey);
+    c.handle(t, Input::FreeBytes(PLENTY));
+    assert_eq!(
+        c.handle(t, Input::DevicesListed(vec![mic(), other()])),
+        vec![Effect::ShowWidget, prepare("mic-2")]
+    );
+    // mic-1's answer arrives first: no job yet.
+    assert!(c.handle(t, prepared()).is_empty());
+    assert!(matches!(c.phase(), RecPhase::Preparing { .. }));
+    // mic-2's answer starts the job on mic-2.
+    assert_eq!(
+        c.handle(
+            t,
+            Input::Recorder(RecorderEvent::Prepared {
+                device_name: "Webcam".into()
+            })
+        ),
+        vec![Effect::CreateJob {
+            device_name: "Webcam".into()
+        }]
+    );
+}
+
+#[test]
+fn stale_prepare_error_does_not_abort_the_current_attempt() {
+    let t = Instant::now();
+    let mut c = ctl();
+    c.handle(t, Input::DeviceChanged);
+    c.handle(t, Input::DevicesListed(vec![mic()])); // Prepare mic-1 in flight
+    c.handle(
+        t,
+        Input::Recorder(RecorderEvent::Error(AudioError::DeviceNotFound)),
+    );
+    // That failure is forgotten; the hotkey prepares again and records.
+    let out = start_flow(&mut c, t);
+    assert!(out.contains(&prepare("mic-1")), "{out:?}");
+    assert_eq!(c.handle(t, prepared()), vec![create()]);
+}
+
+#[test]
+fn failed_start_after_discard_forces_a_new_prepare() {
+    let t = Instant::now();
+    let mut c = ctl();
+    start_flow(&mut c, t);
+    c.handle(t, prepared()); // Starting
+    c.handle(t, Input::WidgetDiscard);
+    assert!(
+        c.handle(
+            t,
+            Input::Recorder(RecorderEvent::Error(AudioError::MicNotResponding))
+        )
+        .is_empty()
+    );
+    let out = start_flow(&mut c, t);
+    assert!(out.contains(&prepare("mic-1")), "{out:?}");
+}
+
+#[test]
+fn unplugged_prepared_device_is_prepared_again() {
+    let t = Instant::now();
+    let mut c = ctl();
+    c.handle(t, Input::DeviceChanged);
+    c.handle(t, Input::DevicesListed(vec![mic()]));
+    c.handle(t, prepared());
+    // Unplugged: nothing preferred is connected.
+    assert!(c.handle(t, Input::DevicesListed(vec![other()])).is_empty());
+    // Plugged back in: prepared again.
+    assert_eq!(
+        c.handle(t, Input::DevicesListed(vec![mic()])),
+        vec![prepare("mic-1")]
+    );
+}
+
+#[test]
+fn error_while_live_never_removes_the_job() {
+    let t = Instant::now();
+    let mut c = live_ctl(t);
+    assert!(
+        c.handle(
+            t,
+            Input::Recorder(RecorderEvent::Error(AudioError::NotPrepared))
+        )
+        .is_empty()
+    );
+    assert!(matches!(c.phase(), RecPhase::Live { .. }));
+}
+
+#[test]
+fn zero_length_ending_hides_instead_of_showing_saved() {
+    let t = Instant::now();
+    let mut c = live_ctl(t);
+    let ev = RecorderEvent::Stopped { duration_ms: 0 };
+    assert_eq!(
+        c.handle(t, Input::Recorder(ev.clone())),
+        vec![Effect::CompleteJob(ev), Effect::HideWidget]
+    );
+    assert_eq!(c.phase(), &RecPhase::Idle);
+}
+
+#[test]
+fn settings_are_readable_for_the_start_command() {
+    let c = ctl();
+    assert_eq!(c.settings().microphones[0].id, "mic-1");
 }
