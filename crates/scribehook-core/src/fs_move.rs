@@ -33,10 +33,12 @@ fn aside_path(src: &Path) -> PathBuf {
 }
 
 fn copy_then_remove(src: &Path, dst: &Path) -> io::Result<()> {
-    ensure_absent(dst)?;
+    // Created first and outside the cleanup scope: if another party made `dst` meanwhile
+    // this fails (AlreadyExists) and we never delete a dir we did not create.
+    std::fs::create_dir(dst)?;
     let aside = aside_path(src);
     // From here on `dst` is created by this call, so cleanup only deletes our own copy.
-    let result = copy_tree(src, dst)
+    let result = copy_children(src, dst)
         .and_then(|()| verify_tree(src, dst))
         .and_then(|()| clear_stale_aside(&aside))
         .and_then(|()| std::fs::rename(src, &aside));
@@ -60,6 +62,10 @@ fn clear_stale_aside(aside: &Path) -> io::Result<()> {
 
 fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
     std::fs::create_dir(dst)?;
+    copy_children(src, dst)
+}
+
+fn copy_children(src: &Path, dst: &Path) -> io::Result<()> {
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let to = dst.join(entry.file_name());
@@ -171,6 +177,22 @@ mod tests {
         assert!(!src.exists());
         assert!(!aside_path(&src).exists());
         assert!(dst.join("a").is_file());
+    }
+
+    #[test]
+    fn copy_path_does_not_remove_dst_it_did_not_create() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        let dst = t.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a"), "x").unwrap();
+        // Simulates another party creating dst after the up-front existence check.
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("keep"), "k").unwrap();
+        let e = copy_then_remove(&src, &dst).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(dst.join("keep")).unwrap(), b"k");
+        assert!(src.join("a").is_file());
     }
 
     #[test]
