@@ -255,9 +255,9 @@ Rules (spec §6.1, §6.7, §6.8a):
 pub struct JobRow { id, state, created_at, duration_ms, failure, last_error, next_attempt_at, first_failure_at, destination_id }   // From<&Job>
 pub enum RecPhaseView { Idle /* also Checking */, Starting /* Preparing + Starting */, Recording { since: Instant, device_name: String } /* Live */, Finishing, Saved }
 pub struct UiSnapshot { pub phase: RecPhaseView, pub queue: QueueSummary, pub jobs: Vec<JobRow>, pub problems: Vec<Problem> }
-// Built so far. Later tasks add: lang (Task 9), hotkey_error (Task 11; the UI thread owns the hotkey, so it keeps that field itself or sends it
-// in), devices: Vec<(DeviceInfo, MicGroup)> (Task 12: stored by the controller thread when it answers ListDevices), missing_mic (Task 16),
-// disk + overdue_failed (Task 19, overdue from jobs' first_failure_at).
+// lang and hotkey_error stay on the UI thread (App.lang, App.hotkey_error): the widget, tray and notices render there and the controller needs
+// neither. Later tasks add: devices: Vec<(DeviceInfo, MicGroup)> (Task 12: stored by the controller thread when it answers ListDevices),
+// missing_mic (Task 16), disk + overdue_failed (Task 19, overdue from jobs' first_failure_at). RecPhaseView::is_active() = Starting | Recording.
 // pipeline_host.rs — a tokio current-thread runtime on its own OS thread; owns the Worker
 pub enum PipelineCommand { Enqueue(Job), RetryFailed(Option<JobId>), DeleteFailed(Option<JobId>),
   Reconfigure { transcriber: Arc<dyn Transcriber>, archive: ArchiveSettings },   // the caller builds the transcriber: the API key never enters the host
@@ -307,14 +307,17 @@ impl ControlThread { pub fn spawn(deps: ControlDeps, channel: (Sender<ControlMsg
 // hotkey.rs
 pub fn parse(s: &str) -> Result<global_hotkey::hotkey::HotKey, HotkeyIssue>   // "Ctrl+Alt+R"; modifiers required except F13–F24
 pub fn format(h: &HotKey) -> String                                         // canonical, roundtrips with parse
-pub enum HotkeyIssue { Unparsable, InUse }                                  // shown with the problems list (translated in i18n)
-pub struct HotkeyBinding; impl HotkeyBinding { pub fn rebind(&mut self, s: &str) -> Result<(), HotkeyIssue>; } // unregister old, register new; on failure keep old
+pub enum HotkeyIssue { Unparsable, InUse, Unavailable }                     // shown with the problems list (i18n::hotkey_issue)
+pub struct HotkeyBinding; impl HotkeyBinding { pub fn new() -> Result<Self, HotkeyIssue> /* Unavailable */; pub fn rebind(&mut self, s: &str) -> Result<(), HotkeyIssue>;
+  pub fn current(&self) -> Option<HotKey>; pub fn current_id(&self) -> Arc<AtomicU32>; }   // rebind registers the new one first, then releases the old; the press handler compares ids
+// A shortcut needs Ctrl, Alt or Win (Shift alone would steal a capital letter in every program); F13–F24 may stand alone. Modifiers come before the key.
+// app.rs: pub fn transcriber(&Settings, &dyn SecretStore) -> Arc<dyn Transcriber> (reused by Task 11); ROOT_TITLE and widget::TITLE are internal lookup titles (win::find_own_window).
 ```
-Startup order (`main.rs`): single-instance check (Task 17 adds it, a no-op stub here) → `init_logging(default_log_dir())` → panic hook (Task 16) → `load_or_recover(settings_path())` (a recovered backup → `Notice::SettingsRecovered`) → `validate` → create the control `channel()`, spawn the pipeline host (its `on_change` sends `ControlMsg::Pipeline`; `spawn` returns after resume), the recorder (`WasapiSource`), the device watcher, then the controller thread (its `ui` closure queues `UiEvent`s for the UI thread and requests a repaint) → eframe with root hidden (Task 1 result: `with_visible(false)` or off-screen + hide on frame 1) → open settings if problems have errors (§6.6) or `!start_minimized`.
-Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting…" (busy), `● REC mm:ss` + mic name (recording; the time counts from `Live`), "Saved – processing" (success); buttons "Stop & send" / "Discard"; colors only from `Theme`; texts only from `i18n`; repaint every 250 ms while `Live` (timer), otherwise on change. The "●" is painted as a filled circle in `recording` color (the default font may lack the glyph); `T::WidgetRec` holds only "REC". The widget calls `widget::set_drag_allowed` every frame (true only over its background) and repaints on pointer movement; `HideWidget` uses `widget::hide`, which clears the flag. This task removes `#[allow(dead_code)]` from `mod i18n` and `mod theme`, calls `theme.apply(ctx)` once at startup and passes `theme.widget_alpha` to `prepare_widget` (a later theme switch re-applies both).
-- [ ] **Step 1:** Tests: `parse_format_roundtrip` (`Ctrl+Alt+R`, `Ctrl+Shift+F9`, `F13`); `parse_rejects_bare_letter_and_garbage`; `parse_is_case_and_space_insensitive` (`ctrl + alt + r`).
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** Manual: with settings made by `scribehook-dev` **against the app root** (not recommended in general; for this check set the key, destination and preferred mic in the app's own root with `--data-root %LOCALAPPDATA%\ScribeHook --secret-service ScribeHook`), press the hotkey in Notepad → widget, speak, hotkey → delivered to the local webhook (python one-shot server from `docs/manual-checks.md`). Notepad keeps focus.
+Startup order as built (`app::run`, then `App::new` in eframe's creation callback on the UI thread): `init_logging(default_log_dir())` (a failure only means no file log) → `load_or_recover(settings_path())` (a recovered backup and an unreadable file are only logged, the JSON error by line and column; `Notice::SettingsRecovered` comes with Task 16 and the "do not save over a file that failed to load" guard with Task 11) → `KeyringStore` → `validate` → open the `JobStore` twice on the work dir (an unusable one falls back to the default work dir; exit code 1 only if that fails too) → Task 17 adds the single-instance check at the very top and Task 16 the panic hook after logging. Planned order, kept in substance: `validate` → create the control `channel()`, spawn the pipeline host (its `on_change` sends `ControlMsg::Pipeline`; `spawn` returns after resume), the recorder (`WasapiSource`), the device watcher, then the controller thread (its `ui` closure queues `UiEvent`s for the UI thread and requests a repaint) → eframe with root hidden (Task 1 result: `with_visible(false)` or off-screen + hide on frame 1) → open settings if problems have errors (§6.6) or `!start_minimized`. As built: in `App::new` — `Theme::apply`, language, `HotkeyBinding::new` + `rebind` + `set_event_handler`, `DeviceWatcher`, `spawn_recorder(WasapiSource)`, then `ControlThread::spawn`. The root is kept or hidden once eframe has shown it (`settle_root`: by the window's state, up to 3 s, never by counting passes); it stays shown when problems have errors, the shortcut cannot be used, or `!start_minimized`. Until Task 11 the root only lists the queue, the shortcut issue and the problems; until Task 17 its ✕ sends `Input::Quit` (no tray to reopen it yet). Effects without their own window yet (`ShowMissingMic`, `FocusMissingMic`, `ShowDiskBlocked`, `Notify`) are logged by variant name only; `UiEvent::Queue` is ignored until Task 16. Known latency: `UiEvent`s are handled in `App::logic` of the hidden root, which eframe throttles to about 100 ms; the Task 10 pump keeps it running.
+Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting…" (busy), `● REC mm:ss` + mic name (recording; the time counts from `Live`), busy `● REC` while the recording is finished, "Saved – processing" (success); the buttons show while `is_active()`; buttons "Stop & send" / "Discard"; colors only from `Theme`; texts only from `i18n`; repaint every 250 ms while `Live` (timer), otherwise on change. The "●" is painted as a filled circle in `recording` color (the default font may lack the glyph); `T::WidgetRec` holds only "REC". The widget calls `widget::set_drag_allowed` every frame (true only over its background) and repaints on pointer movement; `HideWidget` uses `widget::hide`, which clears the flag. This task removes `#[allow(dead_code)]` from `mod i18n` and `mod theme`, calls `theme.apply(ctx)` once at startup and passes `theme.widget_alpha` to `prepare_widget` (a later theme switch re-applies both).
+- [ ] **Step 1:** Tests: `parse_format_roundtrip` (`Ctrl+Alt+R`, `Ctrl+Shift+F9`, `F13`, …); `parse_rejects_missing_modifier_and_malformed_text`; `parse_ignores_case_spaces_and_modifier_order` (`ctrl + alt + r`); (review) `shift_alone_is_not_enough`, `win_key_aliases_are_one_modifier`.
+- [ ] **Step 2–4:** FAIL (3 failed on stubs; `shift_alone_is_not_enough` failed before the stricter rule) → implement → PASS. The app itself was smoke-started (stays up, logs a clean start).
+- [ ] **Step 5:** Manual: with settings made by `scribehook-dev` **against the app root** (not recommended in general; for this check set the key, destination and preferred mic in the app's own root with `--data-root %LOCALAPPDATA%\ScribeHook --secret-service ScribeHook`), press the hotkey in Notepad → widget, speak, hotkey → delivered to the local webhook (python one-shot server from `docs/manual-checks.md`). Notepad keeps focus. If nothing happens while the main window is hidden, repeat with it open (the hidden-root throttle above).
 - [ ] **Step 6:** Commit `Wire hotkey, widget and controller into a working app` (hotkey module as its own commit first: `Add hotkey parsing and rebinding`).
 
 ---
@@ -322,6 +325,8 @@ Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting�
 ### Task 10: Tray icon and menu
 
 **Files:** Create `crates/scribehook-app/src/tray.rs`, `ui/main_pump.rs` (main-thread `SetTimer` callback); Test unit tests
+
+**From Task 9:** the pump (a 100 ms main-thread `SetTimer`) only calls `ctx.request_repaint()`; tray sync and UI actions run in `App::logic`. Tray-only actions (open log, reset widget, open folder) go through an app-local `UiAction` channel, not the controller. The tray is created in `App::new` and dropped in `App::quit` before `process::exit` (exit skips destructors and would leave a ghost icon).
 
 **Interfaces — Produces:**
 ```rust
@@ -343,6 +348,8 @@ The tray glyph and the exe icon (`build.rs`) come from **one** drawing function 
 ### Task 11: Main window shell — tabs, problem list, apply flow
 
 **Files:** Create `crates/scribehook-app/src/ui/main_window.rs`, `ui/draft.rs`; Test unit tests in `draft.rs`
+
+**From Task 9:** `App` gains `saved: Settings`, `secrets: Arc<dyn SecretStore>` and `settings_path` (cloned in `app::run` before they are moved). A save sends `ControlMsg::Settings` with `app::transcriber(..)`. The banner merges `App.hotkey_error`; `OpenSettings` carries its tab into the window; never save over a settings file that failed to load (`run` passes a `loaded` flag); a language change repaints the widget (its closure captures `lang` when it is declared).
 
 **Interfaces — Produces:**
 ```rust
@@ -426,6 +433,8 @@ pub fn confirm_text(lang: Lang, action: ConfirmAction) -> String   // ConfirmAct
 
 **Files:** Create `crates/scribehook-app/src/ui/missing_mic.rs`, `ui/disk_blocked.rs`, `notify.rs`, `panic.rs`; Test unit tests in `notify.rs`
 
+**From Task 9:** dialogs get fixed internal titles for `win::find_own_window` and draw their translated caption in egui; a small `WinSlot { title, hwnd }` (find once, forget on close) serves the widget and the dialogs. The panic hook needs a late-bound sender (`OnceLock`) set in `App::new`. `run` passes `recovered` into `Startup` for `Notice::SettingsRecovered`, and a fallback to the default working folder becomes a notice too.
+
 - **Missing microphone** (§6.1): its own deferred viewport, shown with `show_no_activate` when opened by the hotkey (the user is typing elsewhere). Text, connected devices with their group, buttons **"Microphone settings"** (`OpenSettings{Microphones}` + bring the main window to the front) and **"Close"**. One instance; the hotkey focuses it (Task 7). The position is remembered (`WIN_MISSING_MIC`).
 - **Disk blocked** (§6.8a): the same pattern; text with the free space and the block value, **"Open working folder"**, **"Close"**.
 - **Notifications** (§6.7): Windows toast through WinRT (`windows` crate: `ToastNotificationManager::CreateToastNotifierWithId`), with an AppUserModelID registered per user under `HKCU\Software\Classes\AppUserModelId\ScribeHook` (DisplayName + icon path). If toasts fail (old build, policy), use a tray balloon (`Shell_NotifyIconW` `NIF_INFO`) and log once. Success notices only when `notify_on_success`. The low-space notice includes the archive size and an "Open archive" action (§6.8a). The failed reminder appears once per day while `overdue_failed > 0` (§6.2).
@@ -449,6 +458,8 @@ pub fn should_show(n: &Notice, notify_on_success: bool) -> bool
 
 **Files:** Create `crates/scribehook-app/src/instance.rs`, `autostart.rs`; Modify `app.rs`; Test unit tests
 
+**From Task 9:** `acquire()` goes first in `app::run`, before `init_logging` (a second instance must not write the log). Replace the interim `close_requested` → `Input::Quit` in `App::logic` with the `close_to_tray` / `QuitWithWork` decision, and add the tray drop to `App::quit`.
+
 ```rust
 // instance.rs — §6.7
 pub enum Instance { First(InstanceGuard), Second }      // named mutex "Local\ScribeHook-<user SID hash>" (per user session)
@@ -469,6 +480,8 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 **Files:** Modify `ui/widget.rs`, `ui/main_window.rs`, `ui/missing_mic.rs`, `runtime/control.rs`; Test unit tests (reuse Task 6 helpers)
 
+**From Task 9:** `App::find_widget` is the restore point (`placement::restore` instead of `widget_default`, before the first show); poll `take_move_ended` from `App::logic`. `window_rect` reads `rcNormalPosition`, which is in workspace coordinates for windows without `WS_EX_TOOLWINDOW` (the main window): convert before `SetWindowPos`.
+
 - Widget, main window (position + size + last tab) and missing-mic window: on show → `placement::restore` (physical pixels + monitor id, §6.7), applied with `placement::set_rect` before the first show (not eframe's logical `with_position`); the value saved is `placement::current_placement`. On move/resize end (the main pump polls `widget::take_move_ended()`; for the main and missing-mic windows it compares `placement::window_rect` with the last value each tick) → `Debouncer` → write into `Settings::windows` and save (through the same save path as the settings window, so a dirty draft is never overwritten: placement saves touch only `windows` and `main_tab` of the **saved** settings, and the draft rebases).
 - Also save on exit. Tray "Reset widget position" → remove `WIN_WIDGET` and move the widget to `widget_default`.
 - [ ] **Step 1:** Tests: `placement_save_does_not_clobber_draft` (draft has an unsaved hotkey change; a placement save keeps both); `reset_widget_removes_saved_position`.
@@ -480,6 +493,8 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 ### Task 19: Background checks and housekeeping
 
 **Files:** Create `runtime/disk.rs`; Modify `runtime/control.rs`, `runtime/snapshot.rs`; Test unit tests in `runtime/disk.rs`, `tests/runtime.rs`
+
+**From Task 9:** remove `mod probe` and the `--probe` branch from `main.rs`.
 
 - Disk checks (§6.8a): at startup, before each recording (Task 7), every 30 s while recording (the recorder already guards every 5 s; the 30 s check updates the tray/warn state), every 5 min while the queue is not empty, for each volume that holds the work folder or the archive. The schedule is a pure `DiskSchedule::next(now, recording, queue_nonempty)` in `runtime/disk.rs`; periodic results go straight to `UiSnapshot.disk` and the tray warn state, never through `Input::FreeBytes` (the controller ignores it outside `Checking`). A `Block` while recording is only displayed: the recorder already ends the recording. `DiskLow` toasts from periodic checks are rate-limited (once per day).
 - Failed reminder (§6.2): `retention::overdue_failed(jobs, now, failed_reminder_days)` → tray Warning + one notice per day.
