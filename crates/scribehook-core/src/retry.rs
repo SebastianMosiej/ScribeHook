@@ -1,0 +1,30 @@
+//! Retry schedule and give-up rule.
+
+use chrono::{DateTime, Utc};
+use std::time::Duration;
+
+pub const BACKOFF: [Duration; 5] = [
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+    Duration::from_secs(600),
+    Duration::from_secs(1800),
+];
+/// Delay for every attempt beyond `BACKOFF`.
+pub const TAIL: Duration = Duration::from_secs(3600);
+pub const GIVE_UP_AFTER: Duration = Duration::from_secs(24 * 3600);
+
+/// Delay before retry number `attempt` (1-based; 0 behaves like 1).
+pub fn next_delay(attempt: u32) -> Duration {
+    let idx = attempt.saturating_sub(1) as usize;
+    BACKOFF.get(idx).copied().unwrap_or(TAIL)
+}
+
+/// True once `GIVE_UP_AFTER` of wall-clock time has passed since the first
+/// failure. A clock that went backwards is never exhausted.
+pub fn is_exhausted(first_failure_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    match (now - first_failure_at).to_std() {
+        Ok(elapsed) => elapsed >= GIVE_UP_AFTER,
+        Err(_) => false,
+    }
+}
