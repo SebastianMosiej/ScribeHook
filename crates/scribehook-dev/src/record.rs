@@ -3,13 +3,13 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::RecvTimeoutError;
 use scribehook_core::audio::capture::WasapiSource;
 use scribehook_core::audio::recorder::{RecorderCommand, RecorderEvent, spawn_recorder};
 use scribehook_core::audio::{Selection, list_input_devices, select_device};
 use scribehook_core::disk::{DiskStatus, block_threshold, evaluate, free_bytes};
-use scribehook_core::jobs::JobState;
+use scribehook_core::jobs::complete_recording;
 use scribehook_core::jobs::store::JobStore;
 
 use crate::commands::group_label;
@@ -65,7 +65,7 @@ pub fn record(ctx: &Ctx, seconds: u64) -> Result<ExitCode> {
     }
 
     let store = JobStore::open(&work_dir)?;
-    let mut job = store.create(
+    let job = store.create(
         chrono::Utc::now(),
         chrono::Local::now().fixed_offset(),
         s.quality,
@@ -83,38 +83,26 @@ pub fn record(ctx: &Ctx, seconds: u64) -> Result<ExitCode> {
     let mut deadline: Option<Instant> = None;
     let mut stop_sent = false;
     let ended = loop {
-        match handle.events().recv_timeout(POLL) {
+        let event = match handle.events().recv_timeout(POLL) {
             Ok(RecorderEvent::Live { .. }) => {
                 println!(
                     "live after {} ms; recording for {seconds} s",
                     started.elapsed().as_millis()
                 );
                 deadline = Some(Instant::now() + Duration::from_secs(seconds));
+                None
             }
-            Ok(RecorderEvent::Stopped { duration_ms }) => {
-                break Ok((duration_ms, "stopped".to_owned()));
-            }
-            Ok(RecorderEvent::DeviceLost { duration_ms }) => {
-                break Ok((duration_ms, "device-lost".to_owned()));
-            }
-            Ok(RecorderEvent::LimitReached { duration_ms }) => {
-                break Ok((duration_ms, "limit-reached".to_owned()));
-            }
-            Ok(RecorderEvent::DiskBlocked { duration_ms }) => {
-                break Ok((duration_ms, "disk-blocked".to_owned()));
-            }
-            Ok(RecorderEvent::Interrupted { duration_ms, error }) => {
-                break Ok((duration_ms, format!("interrupted ({error})")));
-            }
-            Ok(RecorderEvent::Error(e)) => break Err(e.to_string()),
-            Ok(RecorderEvent::Prepared { .. }) => {}
-            Err(RecvTimeoutError::Timeout) => {}
+            Ok(RecorderEvent::Prepared { .. }) | Err(RecvTimeoutError::Timeout) => None,
+            Ok(ending) => Some(ending),
             Err(RecvTimeoutError::Disconnected) => {
                 bail!(
                     "the recorder stopped unexpectedly; job {} left for `run`",
                     job.id
                 )
             }
+        };
+        if let Some(ending) = event {
+            break ending;
         }
         if !stop_sent && deadline.is_some_and(|d| Instant::now() >= d) {
             handle.send(RecorderCommand::Stop);
@@ -122,22 +110,31 @@ pub fn record(ctx: &Ctx, seconds: u64) -> Result<ExitCode> {
         }
     };
 
-    match ended {
-        Ok((duration_ms, how)) if duration_ms > 0 => {
-            job.state = JobState::Recorded;
-            job.duration_ms = duration_ms;
-            store.save(&job)?;
-            println!("{how}: {duration_ms} ms");
+    let id = job.id;
+    match complete_recording(&store, job, &ended)
+        .with_context(|| format!("could not finish job {id}; it is left for `run`"))?
+    {
+        Some(job) => {
+            println!("{}: {} ms", ending_label(&ended), job.duration_ms);
             println!("job {}", job.id);
             Ok(ExitCode::SUCCESS)
         }
-        Ok((_, how)) => {
-            store.remove(job.id)?;
-            bail!("{how} with no audio; nothing was kept")
-        }
-        Err(code) => {
-            store.remove(job.id)?;
-            bail!("recording failed: {code}")
-        }
+        None => match ended {
+            RecorderEvent::Error(e) => bail!("recording failed: {e}"),
+            other => bail!("{} with no audio; nothing was kept", ending_label(&other)),
+        },
+    }
+}
+
+/// Short label of a recorder ending, for the console.
+fn ending_label(ended: &RecorderEvent) -> String {
+    match ended {
+        RecorderEvent::Stopped { .. } => "stopped".to_owned(),
+        RecorderEvent::DeviceLost { .. } => "device-lost".to_owned(),
+        RecorderEvent::LimitReached { .. } => "limit-reached".to_owned(),
+        RecorderEvent::DiskBlocked { .. } => "disk-blocked".to_owned(),
+        RecorderEvent::Interrupted { error, .. } => format!("interrupted ({error})"),
+        RecorderEvent::Error(e) => format!("error ({e})"),
+        RecorderEvent::Prepared { .. } | RecorderEvent::Live { .. } => "running".to_owned(),
     }
 }

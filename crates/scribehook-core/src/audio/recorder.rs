@@ -2,7 +2,8 @@
 //! 16-bit mono WAV incrementally (downmix, then resample, then write).
 //!
 //! The recorder is file-level: it writes the WAV at `Start.path` and never creates or
-//! enqueues jobs; that belongs to the orchestrator and the CLI.
+//! enqueues jobs. The orchestrator does that, and hands every ending to
+//! [`crate::jobs::complete_recording`], which decides whether the audio is kept.
 
 use super::AudioError;
 use super::capture::{CaptureFormat, CaptureSource, ReadOutcome};

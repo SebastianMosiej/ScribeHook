@@ -1,6 +1,9 @@
 //! The durable job model: one directory per recording, described by `job.json`.
 
+mod recording;
 pub mod store;
+
+pub use recording::complete_recording;
 
 use crate::destination::DestinationId;
 use crate::errors::{ErrorClass, StageError};
