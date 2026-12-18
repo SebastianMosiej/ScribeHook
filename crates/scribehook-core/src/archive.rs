@@ -247,7 +247,11 @@ pub fn delete_entries(paths: &[PathBuf]) -> io::Result<()> {
 
 /// Applies the archive limits (spec §6.8a): deletes every entry that
 /// [`retention::expired_archive_entries`](crate::retention::expired_archive_entries) selects
-/// and returns how many were selected. The one cleanup that the CLI and the app call.
+/// and returns how many entries were deleted (0 for a missing root). Shared by the CLI and
+/// the app.
+///
+/// # Errors
+/// Listing or deleting failed; entries already deleted stay deleted.
 pub fn cleanup(
     archive_root: &Path,
     now: DateTime<Utc>,
@@ -261,7 +265,11 @@ pub fn cleanup(
 }
 
 /// Total size in bytes of the files in every well-formed archive entry (for the low-space
-/// notice, spec §6.8a). A missing root is 0; unreadable files are skipped.
+/// notice, spec §6.8a). A missing root is 0; unreadable files are skipped, and links are
+/// counted by their own size, never followed.
+///
+/// # Errors
+/// The archive root exists but cannot be listed.
 pub fn total_bytes(archive_root: &Path) -> io::Result<u64> {
     Ok(list_entries(archive_root)?
         .iter()

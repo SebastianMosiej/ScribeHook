@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use scribehook_core::clock::SystemClock;
-use scribehook_core::jobs::JobState;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::pipeline::{Worker, WorkerDeps, WorkerEvent};
 use scribehook_core::secrets::{SecretKey, SecretStore};
@@ -109,11 +108,9 @@ pub async fn run(ctx: &Ctx, retry_failed: bool) -> Result<ExitCode> {
     if stop.load(Ordering::SeqCst) {
         println!("interrupted; unfinished jobs stay queued");
     }
-    let count = |f: fn(JobState) -> bool| worker.jobs().iter().filter(|j| f(j.state)).count();
-    let pending = count(|st| matches!(st, JobState::Recorded | JobState::Transcribed));
-    let failed = count(|st| st == JobState::Failed);
-    println!("pending={pending} failed={failed}");
-    Ok(if failed > 0 {
+    let s = worker.summary();
+    println!("pending={} failed={}", s.pending, s.failed);
+    Ok(if s.failed > 0 {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

@@ -122,7 +122,8 @@ h.HTTPServer(('127.0.0.1', $port), H).handle_request()"
     Expected: both succeed without replugging, each prints its own job id.
 15. **Archive cleanup.** Produce several entries by repeating steps 7 (record, run) three
     or more times. Set `"max_entries": 1` under `archive` in `$root\settings.json`, then
-    `dev archive-cleanup`. Expected: `deleted N of M archive entries`; the oldest are gone.
+    `dev archive-cleanup`. Expected: `deleted N archive entries` (N = the entries over the
+    limit); the oldest are gone.
 16. **Logs.** Open the newest file in `$root\logs` (`scribehook.<YYYY-MM-DD>.log`, one per
     day, 14 kept). Expected: English text, no ANSI escapes, no API key, no full webhook URL
     (at most `scheme://host/…`), no transcript text.

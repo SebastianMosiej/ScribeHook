@@ -25,7 +25,7 @@ use crate::transcribe::{AudioUpload, Transcriber};
 use chrono::{DateTime, Utc};
 use std::collections::HashSet;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -220,7 +220,7 @@ impl Worker {
     }
 
     /// The directory that holds the job directories.
-    pub fn store_root(&self) -> &std::path::Path {
+    pub fn store_root(&self) -> &Path {
         self.deps.store.root()
     }
 
@@ -261,11 +261,17 @@ impl Worker {
     }
 
     /// Moves the whole queue (every job directory, Failed included) to `to` and continues
-    /// there (spec §6.8a, "the queue is moved only when idle"). The worker is idle between
-    /// its calls, because its owner serialises them; the caller must make sure no
-    /// recording is being written into the old root. On error nothing moved (see
-    /// [`JobStore::relocate`]).
-    pub fn relocate(&mut self, to: &std::path::Path) -> io::Result<()> {
+    /// there (spec §6.8a, "the queue is moved only when idle"). Unsaved job state is
+    /// saved first. The worker is idle between its calls, because its owner serialises
+    /// them. The caller must make sure that no recording is being written into the old
+    /// root, and must point any other `JobStore` it uses for new recordings at
+    /// [`store_root`](Self::store_root) afterwards.
+    ///
+    /// # Errors
+    /// The move failed; the jobs already moved were moved back (see
+    /// [`JobStore::relocate`] for the rare partial rollback) and the worker keeps the old
+    /// root.
+    pub fn relocate(&mut self, to: &Path) -> io::Result<()> {
         self.flush_dirty();
         self.deps.store.relocate(to)?;
         tracing::info!("job queue moved to a new working folder");
