@@ -141,7 +141,7 @@ Payload (zgodny wstecznie z prototypem – pierwsze cztery pola bez zmian):
 - HTTPS wymuszony dla ElevenLabs; dla webhooka ostrzeżenie w ustawieniach przy `http://`.
 
 ### 6.6 Ustawienia i pierwsze uruchomienie
-- `%LOCALAPPDATA%\ScribeHook\settings.json` (nie-sekretne): skrót, grupy mikrofonów (ID + ostatnia nazwa), język, model, source, limity, retencja, flagi okna i startu, pozycja widgetu, `schema_version` ustawień (migracje).
+- `%LOCALAPPDATA%\ScribeHook\settings.json` (nie-sekretne): skrót, grupy mikrofonów (ID + ostatnia nazwa), język, model, source, limity, retencja, flagi okna i startu, pozycje i rozmiary okien (widget, okno główne, okienko braku mikrofonu), `schema_version` ustawień (migracje).
 - Pierwsze uruchomienie lub błędna konfiguracja → otwiera się okno ustawień z **listą wszystkich problemów naraz** (wymóg użytkownika).
 - Okno ustawień: lista mikrofonów w trzech grupach (§6.1) + **wskaźnik poziomu na żywo**, pola sekretów (maskowane), skrót (pole „naciśnij kombinację” – lub tekst, decyzja wykonawcy), język, „Test ElevenLabs” (krótkie nagranie testowe → pokazuje transkrypcję), „Test webhooka” (wysyła payload z `"test": true`), flagi okna i startu (poniżej).
 - Ustawienia działają bez restartu aplikacji.
@@ -153,10 +153,11 @@ Payload (zgodny wstecznie z prototypem – pierwsze cztery pola bez zmian):
 - Okno główne = okno ustawień z zakładką statusu (kolejka, ostatnie błędy); otwierane z traya lub dwuklikiem ikony.
 
 ### 6.7 Widget i tray
-- Widget: mały, bez ramki, zawsze na wierzchu, półprzezroczysty ciemny, prawy dolny róg obszaru roboczego (pozycja zapamiętywana po przeciągnięciu), **nigdy nie przejmuje fokusu**.
+- Widget: mały, bez ramki, zawsze na wierzchu, półprzezroczysty ciemny, domyślnie prawy dolny róg obszaru roboczego, **nigdy nie przejmuje fokusu**.
   - „Uruchamianie…” (żółty) → `● REC 00:00` (czerwony, od momentu realnego zapisu) → po stopie: „Zapisano – przetwarzam” → znika po ~1,5 s.
   - Przyciski: **„Zatrzymaj i wyślij”** (= skrót), **„Odrzuć”** (stop, usunięcie, bez wysyłki).
 - **Zmiana względem prototypu (moja decyzja):** po stopie widget nie blokuje się na czas transkrypcji/wysyłki – praca idzie w tle przez kolejkę, a skrót od razu pozwala nagrać kolejną notatkę. Status przetwarzania: ikona traya (normalna / przetwarzanie / błąd) + powiadomienie Windows przy sukcesie (opcjonalne) i błędzie.
+- **Pozycje okien zapamiętywane między uruchomieniami (wymóg użytkownika):** widget, okno główne (pozycja + rozmiar + ostatnia zakładka) i okienko braku mikrofonu. Zapis do `settings.json` po zakończeniu przeciągania/zmiany rozmiaru (z opóźnieniem ~500 ms, nie przy każdym pikselu) oraz przy wyjściu. Przy odtwarzaniu: jeśli zapisana pozycja nie mieści się na żadnym obecnym monitorze (odłączony monitor, zmiana rozdzielczości/DPI), okno wraca do pozycji domyślnej na monitorze głównym; pozycje zapisywane w pikselach fizycznych razem z identyfikatorem monitora. Opcja w menu traya „Przywróć domyślną pozycję widgetu”.
 - Menu traya: Nagraj/Zatrzymaj · Kolejka (N oczekujących, M błędów) → Ponów wszystkie / Otwórz folder · Ustawienia · Otwórz log · Wyjście.
 - Pojedyncza instancja (named mutex); druga instancja otwiera ustawienia pierwszej lub po prostu kończy się.
 
