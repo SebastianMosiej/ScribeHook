@@ -706,7 +706,9 @@ A move within half a second of a killed process is lost by design (the save wait
   - **D15** Computer restart with a job in the queue (no network before) → delivered after start and network.
   - **D16** Themes and following Windows (see From Task 19a).
 - [ ] **Step 1:** Write both. **Step 2:** The user runs D1–D16. Record the results in the checklist (✅/❌ + notes); fix the failures in follow-up commits before Task 21's release step.
-- [ ] **Step 3:** Commit `Document the desktop app and its manual checks`.
+- [x] **Step 3:** Commit `Document the desktop app and its manual checks`.
+
+**As built (Task 20):** the review against the code found that the tray shows failed notes as red (`tray_state`: `failed > 0` ranks above the overdue warning), so overdue failed notes never turn the icon amber; amber means low disk space only. The docs say so; the overdue reminder is the notice. The `tray_state` test case with `overdue` and no failed notes cannot happen in practice. D7 splits a set-but-unplugged preferred microphone (missing-microphone window) from none set (Status tab); D7 and D15 gained mic-unplug and network-back checks (spec §7). Step 1 written: `1d18ef3`, review fixes in the next commit; Step 2 (the user's D1–D16 run) is open.
 
 ---
 
