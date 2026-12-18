@@ -392,7 +392,7 @@ A `LevelMonitor` (Task 3) runs only while this tab is visible and the window is 
 
 ---
 
-### Task 13: Destinations tab
+### Task 13: Destinations tab — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/ui/tab_destinations.rs`; Test unit tests
 
