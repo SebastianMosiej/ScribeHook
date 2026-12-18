@@ -137,18 +137,21 @@ Language is passed explicitly (no global). A change in settings swaps the `Lang`
 
 ---
 
-### Task 5: Theme tokens — 🔄 in progress on `feat/desktop`
+### Task 5: Theme tokens — ✅ done: `ef6e4c7`, `da1d9cd` on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/theme.rs`; Test unit tests
 
 **Interfaces — Produces:**
 ```rust
-pub struct Theme { pub background, surface, text, muted_text, accent, recording, busy, success, error, border: egui::Color32, pub widget_alpha: u8 } // §10.1 tokens
-impl Theme { pub fn default_dark() -> Self; pub fn apply(&self, ctx: &egui::Context); } // maps tokens onto egui::Visuals
+pub struct Theme { pub background, surface, text, muted_text, accent, recording, busy, success, warning, error, border: egui::Color32, pub widget_alpha: u8 } // §10.1 tokens;
+                                                       // warning (amber) is apart from busy (yellow) so the tray's Processing and Warning icons differ
+impl Theme { pub fn default_dark() -> Self; pub fn status_colors(&self) -> [Color32; 5]; pub fn visuals(&self) -> egui::Visuals;
+             pub fn apply(&self, ctx: &egui::Context); } // maps tokens onto egui::Visuals (shared by all viewports); selection text = background on accent
+pub const MIN_STATUS_DISTANCE: f32 = 60.0; pub fn srgb_distance(a: Color32, b: Color32) -> f32;
 pub fn contrast_ratio(a: Color32, b: Color32) -> f32 // WCAG relative luminance
 ```
-- [x] **Step 1:** Tests: `text_contrast_on_background_at_least_4_5`; `status_colors_pairwise_distinct` (recording/busy/success/error: pairwise sRGB distance above a threshold, and each with contrast ≥ 3 against `surface`); `widget_alpha_is_215` (spike quirk 6 value).
-- [x] **Step 2–4:** FAIL → implement → PASS. Add a clippy `disallowed-methods`/grep check to the CI task later: `Color32::from_rgb` appears only in `theme.rs`.
+- [x] **Step 1:** Tests: `text_colors_meet_wcag_aa_contrast` (text and muted text on background and surface, selection text on accent: ≥ 4.5); `status_colors_pairwise_distinct` (recording/busy/success/warning/error: pairwise sRGB distance above a threshold, and each with contrast ≥ 3 against `surface`); `default_widget_alpha_matches_spike_quirk_6` (215); `contrast_ratio_extremes`; `apply_sets_the_tokens`.
+- [x] **Step 2–4:** FAIL → implement → PASS. Add a grep check to the CI task later: `Color32::(from_|[A-Z]{3,})` appears under `crates/scribehook-app/src` only in `theme.rs` (`TRANSPARENT` allowed); `build.rs` keeps its own exe-icon brand colors (documented exemption).
 - [x] **Step 5:** Commit `Add semantic theme tokens with a default dark theme`.
 
 ---
@@ -265,7 +268,7 @@ pub enum HotkeyIssue { Unparsable, InUse }                                  // s
 pub struct HotkeyBinding; impl HotkeyBinding { pub fn rebind(&mut self, s: &str) -> Result<(), HotkeyIssue>; } // unregister old, register new; on failure keep old
 ```
 Startup order (`main.rs`): single-instance check (Task 17 adds it, a no-op stub here) → `init_logging(default_log_dir())` → panic hook (Task 16) → `load_or_recover(settings_path())` (a recovered backup → `Notice::SettingsRecovered`) → `validate` → spawn pipeline host, recorder (`WasapiSource`), device watcher, controller → eframe with root hidden (Task 1 result: `with_visible(false)` or off-screen + hide on frame 1) → open settings if problems have errors (§6.6) or `!start_minimized`.
-Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting…" (busy), `● REC mm:ss` + mic name (recording; the time counts from `Live`), "Saved – processing" (success); buttons "Stop & send" / "Discard"; colors only from `Theme`; texts only from `i18n`; repaint every 250 ms while `Live` (timer), otherwise on change. The "●" is painted as a filled circle in `recording` color (the default font may lack the glyph); `T::WidgetRec` holds only "REC". This task removes `#[allow(dead_code)]` from `mod i18n`.
+Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting…" (busy), `● REC mm:ss` + mic name (recording; the time counts from `Live`), "Saved – processing" (success); buttons "Stop & send" / "Discard"; colors only from `Theme`; texts only from `i18n`; repaint every 250 ms while `Live` (timer), otherwise on change. The "●" is painted as a filled circle in `recording` color (the default font may lack the glyph); `T::WidgetRec` holds only "REC". This task removes `#[allow(dead_code)]` from `mod i18n` and `mod theme`, calls `theme.apply(ctx)` once at startup and passes `theme.widget_alpha` to `prepare_widget` (a later theme switch re-applies both).
 - [ ] **Step 1:** Tests: `parse_format_roundtrip` (`Ctrl+Alt+R`, `Ctrl+Shift+F9`, `F13`); `parse_rejects_bare_letter_and_garbage`; `parse_is_case_and_space_insensitive` (`ctrl + alt + r`).
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Manual: with settings made by `scribehook-dev` **against the app root** (not recommended in general; for this check set the key, destination and preferred mic in the app's own root with `--data-root %LOCALAPPDATA%\ScribeHook --secret-service ScribeHook`), press the hotkey in Notepad → widget, speak, hotkey → delivered to the local webhook (python one-shot server from `docs/manual-checks.md`). Notepad keeps focus.
@@ -286,7 +289,7 @@ pub enum MenuId { RecordStop, RetryAll, OpenQueueFolder, Settings, OpenLog, Rese
 pub fn menu_model(lang: Lang, phase: &RecPhaseView, q: &QueueSummary) -> Vec<MenuItemModel> // labels + enabled; "Queue (N pending, M errors)" submenu
 pub fn tooltip(lang: Lang, q: &QueueSummary) -> String              // "ScribeHook 1.0.0 – …", version from CARGO_PKG_VERSION, ≤ 127 chars
 ```
-The tray glyph and the exe icon (`build.rs`) come from **one** drawing function in a small module that `build.rs` includes with `#[path]`, so the two never diverge; the tray states only change the colours (theme tokens). The main pump (a 100 ms Win32 thread timer on the UI thread) compares the snapshot with what the tray shows and applies icon, tooltip and menu labels (rebuilding the menu only when the language or the structure changed). Menu and icon events go to the controller channel. Double-click on the tray icon → open the main window (§6.6).
+The tray glyph and the exe icon (`build.rs`) come from **one** drawing function in a small module that `build.rs` includes with `#[path]`, so the two never diverge. The shared module takes plain `[u8; 4]` colors (a build script cannot use egui); `tray.rs` passes `Color32::to_array()` of the theme token per state: Recording = `recording`, Processing = `busy`, Warning = `warning`, Error = `error`, Normal = `muted_text`. The main pump (a 100 ms Win32 thread timer on the UI thread) compares the snapshot with what the tray shows and applies icon, tooltip and menu labels (rebuilding the menu only when the language or the structure changed). Menu and icon events go to the controller channel. Double-click on the tray icon → open the main window (§6.6).
 - [ ] **Step 1:** Tests: `tray_state_priority_table` (each priority pair); `menu_labels_follow_language`; `language_switch_relabels_tray_menu` (model for En vs Pl differs on every item); `tooltip_contains_version_and_counts_and_fits_127`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `Add tray icon states and translated menu`.
@@ -466,7 +469,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 **Files:** Create `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `CHANGELOG.md`, `LICENSE` (license is the user's choice: **ask before this task**), `.cargo/config.toml` (`[target.x86_64-pc-windows-msvc] rustflags = ["-C", "target-feature=+crt-static"]`); Modify root `Cargo.toml` (version)
 
-- `ci.yml` (push + pull_request, `windows-latest`): toolchain from `rust-toolchain.toml`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (hardware/Credential-Manager tests stay `#[ignore]`d); the "colors only in theme.rs" grep check from Task 5. Cache `~/.cargo` and `target` (`Swatinem/rust-cache`), and pin actions by version.
+- `ci.yml` (push + pull_request, `windows-latest`): toolchain from `rust-toolchain.toml`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (hardware/Credential-Manager tests stay `#[ignore]`d); the "colors only in theme.rs" grep check from Task 5 (`Color32::(from_|[A-Z]{3,})` outside `theme.rs`, `TRANSPARENT` allowed). Cache `~/.cargo` and `target` (`Swatinem/rust-cache`), and pin actions by version.
 - `release.yml` (tag `v*`): fail unless the tag equals `v` + the workspace version (read with `cargo metadata`); `cargo build --release -p scribehook-app --target x86_64-pc-windows-msvc`; package `ScribeHook-X.Y.Z-windows-x64.zip` (`scribehook.exe`, `README.md`, `LICENSE`, the CHANGELOG section of that version) + `.sha256`; create the GitHub Release with the CHANGELOG section as notes (`gh release create`). No secrets or personal settings in the package (§8a).
 - `CHANGELOG.md` (Keep a Changelog): `## [1.0.0]` summarising Plans 1–2.
 - [ ] **Step 1:** Add the workflows and `.cargo/config.toml`; push the branch; CI green.
