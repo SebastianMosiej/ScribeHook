@@ -6,12 +6,13 @@
 
 **Architecture:** Cargo workspace. `scribehook-core` is a library with no UI: it returns codes/enums, never user-facing sentences (UI translates them, spec §6.8b). The recorder runs on its own thread (WASAPI/COM); the pipeline worker is async (tokio) and processes a durable on-disk job queue FIFO. `scribehook-dev` is a CLI used for manual end-to-end checks. The desktop app (tray, hotkey, widget, settings, i18n) is **Plan 2**, written after Task 0 decides the UI stack.
 
-**Tech Stack:** Rust 2024 edition (cargo 1.91), tokio, reqwest (rustls, multipart, stream), serde/serde_json, chrono, uuid (v7), hmac + sha2 + hex, keyring (Windows Credential Manager backend), wasapi, rubato, hound, tracing + tracing-appender, windows (Win32 FFI), async-trait, crossbeam-channel, wiremock + tempfile (tests).
+**Tech Stack:** Rust 2024 edition (toolchain pinned to 1.100.1), tokio, reqwest (rustls, multipart, stream), serde/serde_json, chrono, uuid (v7), hmac + sha2 + hex, keyring (Windows Credential Manager backend), wasapi, rubato, hound, tracing + tracing-appender, windows (Win32 FFI), async-trait, crossbeam-channel, wiremock + tempfile (tests).
 
 **Spec:** `docs/superpowers/specs/2026-12-18-scribehook-rust-design.md`. Section numbers below (§x.y) refer to it.
 
 ## Global Constraints
 
+- Toolchain pinned: `rust-toolchain.toml` channel `1.100.1`, workspace `rust-version = "1.100"` (user updated rustup on 2026-12-18; spike's 1.91 limits no longer apply — use current crate versions).
 - Windows 10/11 x64 only. One `.exe` per binary, no external programs (no ffmpeg, no curl).
 - Secrets (`elevenlabs_api_key`, `webhook_url`, `hmac_secret`) only in Windows Credential Manager, service name `ScribeHook`; never in `settings.json`, logs or command lines.
 - Logs: never secrets, never transcript text; webhook URL logged as host only. Logs in English.
@@ -53,7 +54,7 @@
 ### Task 1: Workspace + settings model
 
 **Files:**
-- Create: `Cargo.toml` (workspace: `crates/scribehook-core`, `crates/scribehook-dev`), `rust-toolchain.toml` (stable), `crates/scribehook-core/Cargo.toml`, `src/lib.rs`, `src/settings.rs`
+- Create: `Cargo.toml` (workspace: `crates/scribehook-core`, `crates/scribehook-dev`; `resolver = "3"`; `[workspace.package] rust-version = "1.100"`, `edition = "2024"`; `exclude = ["spikes"]`), `rust-toolchain.toml` (`channel = "1.100.1"`, components clippy + rustfmt), `crates/scribehook-core/Cargo.toml`, `src/lib.rs`, `src/settings.rs`
 - Test: `crates/scribehook-core/tests/settings.rs`
 
 **Interfaces — Produces:**
