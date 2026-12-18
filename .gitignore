@@ -1,0 +1,20 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Lokalne dane i sekrety – nigdy w repo
+*.env
+.env*
+settings.local.json
+/.claude/settings.local.json
+
+# Nagrania / pliki robocze
+*.mp3
+*.wav
+*.flac
+
+# Edytory / system
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
