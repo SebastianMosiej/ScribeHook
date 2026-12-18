@@ -1,6 +1,7 @@
 //! Polish texts (spec §6.8b; wording of the widget and tray from §6.7).
 
 use super::{Catalog, ConfirmAction, Lang, T, format_bytes};
+use crate::notify::Notice;
 use scribehook_core::audio::AudioError;
 use scribehook_core::errors::{ErrorClass, Stage};
 use scribehook_core::jobs::{FailureClass, JobState};
@@ -210,6 +211,7 @@ impl Catalog for Pl {
             T::NoMicrophones => "Nie podłączono żadnego mikrofonu.",
             T::MicrophoneSettings => "Ustawienia mikrofonów",
             T::DiskBlockedTitle => "Za mało wolnego miejsca",
+            T::OpenArchive => "Otwórz archiwum",
             T::SecretSaved => "Zapisano; wpisz, aby zastąpić",
             T::SecretNotSet => "Nie ustawiono",
             T::SecretWillBeRemoved => "Zostanie usunięte po zapisaniu",
@@ -403,6 +405,82 @@ impl Catalog for Pl {
             Plural::Many => "notatek",
         };
         format!("{n} {noun}, {size}")
+    }
+
+    fn notice(&self, n: &Notice) -> (String, String) {
+        let (title, body): (&str, String) = match n {
+            Notice::Delivered => ("Notatka dostarczona", "Notatka dotarła do celu.".into()),
+            Notice::Failed(class) => (
+                "Notatka niedostarczona",
+                format!(
+                    "{}. Nagranie zostaje zachowane; szczegóły w zakładce Stan.",
+                    self.failure(*class)
+                ),
+            ),
+            Notice::ArchiveFailed => (
+                "Notatka nie trafiła do archiwum",
+                "Notatka została dostarczona, ale nie udało się przenieść jej do archiwum. Zostaje w folderze roboczym; kolejna próba nastąpi później.".into(),
+            ),
+            Notice::DeviceLost => (
+                "Odłączono mikrofon",
+                "Nagrywanie zatrzymane. Nagrany fragment zostaje zachowany i zostanie wysłany.".into(),
+            ),
+            Notice::LimitReached => (
+                "Osiągnięto limit nagrania",
+                "Nagrywanie zatrzymane. Notatka zostanie wysłana.".into(),
+            ),
+            Notice::DiskBlockedStopped => (
+                "Za mało wolnego miejsca",
+                "Nagrywanie zatrzymane, aby dysk się nie zapełnił. Nagrany fragment zostaje zachowany i zostanie wysłany.".into(),
+            ),
+            Notice::DiskLow { archive_bytes: 0 } => (
+                "Mało miejsca na dysku",
+                "Na dysku folderu roboczego kończy się wolne miejsce. Nagrywanie nadal działa.".into(),
+            ),
+            Notice::DiskLow { archive_bytes } => (
+                "Mało miejsca na dysku",
+                format!(
+                    "Na dysku folderu roboczego kończy się wolne miejsce. Nagrywanie nadal działa. Archiwum zajmuje {}.",
+                    super::format_bytes(Lang::Pl, *archive_bytes)
+                ),
+            ),
+            Notice::FailedOverdue { n } => {
+                let (title, body) = match plural(*n) {
+                    Plural::One => ("Nagranie czeka", "nagranie nie zostało dostarczone i nadal czeka"),
+                    Plural::Few => ("Nagrania czekają", "nagrania nie zostały dostarczone i nadal czekają"),
+                    Plural::Many => ("Nagrania czekają", "nagrań nie zostało dostarczonych i nadal czeka"),
+                };
+                (title, format!("{n} {body}. Szczegóły w zakładce Stan."))
+            }
+            Notice::RecordingInterrupted(e) => (
+                "Nagrywanie przerwane",
+                format!(
+                    "{} Nagrany fragment zostaje zachowany i zostanie wysłany.",
+                    self.audio_error(e)
+                ),
+            ),
+            Notice::RecordingFailed(e) => (
+                "Nagrywanie nie rozpoczęło się",
+                format!("{} Nic nie zostało nagrane.", self.audio_error(e)),
+            ),
+            Notice::ConfigIncomplete => (
+                "Ustawienia wymagają uwagi",
+                "Nic nie zostało nagrane. Okno ustawień pokazuje, co poprawić.".into(),
+            ),
+            Notice::SettingsRecovered => (
+                "Przywrócono ustawienia",
+                "Plik ustawień był uszkodzony; użyto ostatniej kopii zapasowej. Sprawdź ustawienia.".into(),
+            ),
+            Notice::WorkDirFallback => (
+                "Folder roboczy niedostępny",
+                "Wybranego folderu roboczego nie można użyć, więc na razie używany jest domyślny. Szczegóły w zakładce Pliki.".into(),
+            ),
+            Notice::Panic => (
+                "ScribeHook zatrzymał się",
+                "Błąd wewnętrzny zamknął aplikację. Nagrania zostają zachowane i zostaną wysłane przy następnym uruchomieniu.".into(),
+            ),
+        };
+        (title.into(), body)
     }
 
     fn disk_blocked(&self, free: &str, block: &str) -> String {

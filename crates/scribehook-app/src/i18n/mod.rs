@@ -9,6 +9,7 @@
 mod en;
 mod pl;
 
+use crate::notify::Notice;
 use scribehook_core::audio::AudioError;
 use scribehook_core::errors::{ErrorClass, Stage, StageError};
 use scribehook_core::jobs::{FailureClass, JobState};
@@ -112,6 +113,8 @@ keys! {
     // Dialog windows
     MissingMicTitle, MissingMicBody, ConnectedMicrophones, NoMicrophones, MicrophoneSettings,
     DiskBlockedTitle,
+    // Notifications
+    OpenArchive,
     // Secret fields
     SecretSaved, SecretNotSet, SecretWillBeRemoved, SecretRemove, SecretKeep,
 }
@@ -147,6 +150,8 @@ pub trait Catalog {
     fn archive_summary(&self, n: usize, size: &str) -> String;
     /// Recording did not start: only `free` is left, it needs `block`.
     fn disk_blocked(&self, free: &str, block: &str) -> String;
+    /// The title and body of a notification.
+    fn notice(&self, n: &Notice) -> (String, String);
 }
 
 /// An action that is confirmed first (spec §6.2a: every deletion, and quitting with work
@@ -285,6 +290,11 @@ pub fn confirm_text(lang: Lang, action: ConfirmAction) -> String {
 /// "`n` notes, `size`" for the archive.
 pub fn archive_summary(lang: Lang, n: usize, bytes: u64) -> String {
     catalog(lang).archive_summary(n, &format_bytes(lang, bytes))
+}
+
+/// The title and body of notification `n`.
+pub fn notice(lang: Lang, n: &Notice) -> (String, String) {
+    catalog(lang).notice(n)
 }
 
 /// Why recording did not start: `free` bytes are left, it needs `block`.

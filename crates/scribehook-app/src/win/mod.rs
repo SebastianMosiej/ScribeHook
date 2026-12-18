@@ -7,6 +7,7 @@
 
 pub mod main_pump;
 pub mod placement;
+pub mod toast;
 pub mod widget;
 
 use windows::Win32::Foundation::{HWND, LPARAM};

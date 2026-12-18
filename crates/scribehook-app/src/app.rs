@@ -39,6 +39,7 @@ use tray_icon::{MouseButton, TrayIconEvent};
 use crate::controller::{Effect, Input};
 use crate::hotkey::{HotkeyBinding, HotkeyIssue};
 use crate::i18n::{self, Lang, T};
+use crate::notify::{self, Notice, Notifier};
 use crate::runtime::control::{self, ControlDeps, ControlMsg, ControlThread, UiEvent};
 use crate::runtime::pipeline_host::{HostDeps, MAX_WAIT, PipelineCommand, PipelineHost};
 use crate::runtime::snapshot::{RecPhaseView, UiSnapshot};
@@ -188,10 +189,13 @@ pub fn run() -> i32 {
     // A file that exists but cannot be read must never be overwritten by a save (a JSON
     // error is safe: `load_or_recover` moved that file aside).
     let mut save_allowed = true;
+    // Told once the notifier runs.
+    let mut notices = Vec::new();
     let settings = match load_or_recover(&path) {
         Ok((s, recovered)) => {
             if recovered.is_some() {
                 tracing::warn!("settings were recovered from a backup");
+                notices.push(Notice::SettingsRecovered);
             }
             s
         }
@@ -220,6 +224,7 @@ pub fn run() -> i32 {
         |dir: &Path| Ok::<_, std::io::Error>((JobStore::open(dir)?, JobStore::open(dir)?));
     let stores = open_both(&settings.effective_work_dir()).or_else(|e| {
         tracing::error!(kind = ?e.kind(), "working folder unusable; trying the default one");
+        notices.push(Notice::WorkDirFallback);
         open_both(&default_work_dir())
     });
     let (store, store_again) = match stores {
@@ -277,6 +282,7 @@ pub fn run() -> i32 {
                     pipeline,
                     control_channel,
                     log_guard,
+                    notices,
                 },
             )))
         }),
@@ -305,6 +311,9 @@ struct Startup {
     pipeline: PipelineHost,
     control_channel: (Sender<ControlMsg>, Receiver<ControlMsg>),
     log_guard: Option<LogGuard>,
+    /// What happened before the window system existed (recovered settings, a fallback
+    /// working folder), shown as notices once it does.
+    notices: Vec<Notice>,
 }
 
 /// The UI thread's state. `lang` and `hotkey_error` live here, not in the snapshot: the
@@ -323,6 +332,8 @@ struct App {
     _watcher: Option<DeviceWatcher>,
     /// `None` if the shell refused the icon (the app still works by hotkey).
     tray: Option<Tray>,
+    /// Shows notifications (`None`: its thread did not start; notices are only logged).
+    notifier: Option<Notifier>,
     /// Tray commands handled on this thread (folders, windows, retry).
     tray_actions: Receiver<MenuId>,
     /// Keeps `logic` running while every window is hidden.
@@ -388,6 +399,9 @@ impl App {
             .ok();
 
         let (tray, tray_actions) = start_tray(ctx, &theme, lang, &to_control);
+        let notifier = Notifier::spawn(tray.as_ref().and_then(Tray::balloon_target))
+            .inspect_err(|e| tracing::error!(kind = ?e.kind(), "notifications unavailable"))
+            .ok();
 
         let main = MainWindow::new(
             s.settings.clone(),
@@ -427,7 +441,7 @@ impl App {
             },
             s.control_channel,
         );
-        Self {
+        let app = Self {
             lang,
             theme,
             snapshot,
@@ -439,6 +453,7 @@ impl App {
             hotkey_error,
             _watcher: watcher,
             tray,
+            notifier,
             tray_actions,
             _pump: MainPump::start(ctx),
             log_guard: s.log_guard,
@@ -456,6 +471,22 @@ impl App {
             unsaved_move: false,
             missing_mic: None,
             disk_blocked: None,
+        };
+        for n in s.notices {
+            app.notify(n);
+        }
+        app
+    }
+
+    /// Shows `n` as a notification, if the user wants this kind.
+    fn notify(&self, n: Notice) {
+        let base = self.main.draft.base();
+        if !notify::should_show(&n, base.notify_on_success) {
+            return;
+        }
+        match &self.notifier {
+            Some(notifier) => notifier.show(n, self.lang, base.archive.root()),
+            None => tracing::info!(notice = notice_name(&n), "notification not shown"),
         }
     }
 
@@ -844,13 +875,17 @@ impl App {
                 self.disk_blocked = Some(Dialog::new((free, block)));
                 ctx.request_repaint();
             }
+            UiEvent::Effect(Effect::Notify(n)) => self.notify(n.into()),
             UiEvent::Effect(Effect::Exit) => self.quit(),
-            // These get their own windows and notifications later; until then only their
-            // kind is logged (never a payload).
+            // The controller thread's own work: the UI never receives it.
             UiEvent::Effect(other) => {
-                tracing::info!(effect = %effect_name(&other), "not shown yet");
+                tracing::warn!(effect = %effect_name(&other), "effect not for the UI");
             }
-            UiEvent::Queue(_) => {}
+            UiEvent::Queue(events) => {
+                for n in events.iter().filter_map(Notice::from_worker) {
+                    self.notify(n);
+                }
+            }
         }
     }
 
@@ -932,6 +967,26 @@ fn start_tray(
     .inspect_err(|e| tracing::error!(error = ?e, "tray icon unavailable"))
     .ok();
     (tray, rx)
+}
+
+/// The notice's variant name only, for the log.
+fn notice_name(n: &Notice) -> &'static str {
+    match n {
+        Notice::Delivered => "Delivered",
+        Notice::Failed(_) => "Failed",
+        Notice::ArchiveFailed => "ArchiveFailed",
+        Notice::DeviceLost => "DeviceLost",
+        Notice::LimitReached => "LimitReached",
+        Notice::DiskBlockedStopped => "DiskBlockedStopped",
+        Notice::DiskLow { .. } => "DiskLow",
+        Notice::FailedOverdue { .. } => "FailedOverdue",
+        Notice::RecordingInterrupted(_) => "RecordingInterrupted",
+        Notice::RecordingFailed(_) => "RecordingFailed",
+        Notice::ConfigIncomplete => "ConfigIncomplete",
+        Notice::SettingsRecovered => "SettingsRecovered",
+        Notice::WorkDirFallback => "WorkDirFallback",
+        Notice::Panic => "Panic",
+    }
 }
 
 /// The effect's variant name only: payloads (devices, notices) are not logged.

@@ -7,6 +7,7 @@ pub mod debounce;
 mod glyph;
 pub mod hotkey;
 pub mod i18n;
+pub mod notify;
 pub mod runtime;
 pub mod theme;
 pub mod tray;

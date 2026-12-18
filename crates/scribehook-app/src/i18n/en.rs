@@ -1,6 +1,7 @@
 //! English texts (spec §6.8b; wording of the widget and tray from §6.7).
 
 use super::{Catalog, ConfirmAction, Lang, T, format_bytes};
+use crate::notify::Notice;
 use scribehook_core::audio::AudioError;
 use scribehook_core::errors::{ErrorClass, Stage};
 use scribehook_core::jobs::{FailureClass, JobState};
@@ -190,6 +191,7 @@ impl Catalog for En {
             T::NoMicrophones => "No microphone is connected.",
             T::MicrophoneSettings => "Microphone settings",
             T::DiskBlockedTitle => "Not enough free space",
+            T::OpenArchive => "Open archive",
             T::SecretSaved => "Saved; type to replace",
             T::SecretNotSet => "Not set",
             T::SecretWillBeRemoved => "Removed when you save",
@@ -369,6 +371,79 @@ impl Catalog for En {
     fn archive_summary(&self, n: usize, size: &str) -> String {
         let noun = if n == 1 { "note" } else { "notes" };
         format!("{n} {noun}, {size}")
+    }
+
+    fn notice(&self, n: &Notice) -> (String, String) {
+        let (title, body): (&str, String) = match n {
+            Notice::Delivered => ("Note delivered", "The note reached its destination.".into()),
+            Notice::Failed(class) => (
+                "Note not delivered",
+                format!(
+                    "{}. The recording is kept; see the Status tab.",
+                    self.failure(*class)
+                ),
+            ),
+            Notice::ArchiveFailed => (
+                "Note not archived",
+                "The note was delivered but could not be moved to the archive. It stays in the working folder and is tried again later.".into(),
+            ),
+            Notice::DeviceLost => (
+                "Microphone disconnected",
+                "Recording stopped. What was recorded is kept and will be sent.".into(),
+            ),
+            Notice::LimitReached => (
+                "Recording limit reached",
+                "Recording stopped. The note will be sent.".into(),
+            ),
+            Notice::DiskBlockedStopped => (
+                "Not enough free space",
+                "Recording stopped to keep the disk from filling up. What was recorded is kept and will be sent.".into(),
+            ),
+            Notice::DiskLow { archive_bytes: 0 } => (
+                "Low disk space",
+                "Free space on the drive of the working folder is running low. Recording still works.".into(),
+            ),
+            Notice::DiskLow { archive_bytes } => (
+                "Low disk space",
+                format!(
+                    "Free space on the drive of the working folder is running low. Recording still works. The archive holds {}.",
+                    super::format_bytes(Lang::En, *archive_bytes)
+                ),
+            ),
+            Notice::FailedOverdue { n: 1 } => (
+                "A recording is waiting",
+                "1 recording could not be delivered and is still waiting. See the Status tab.".into(),
+            ),
+            Notice::FailedOverdue { n } => (
+                "Recordings are waiting",
+                format!("{n} recordings could not be delivered and are still waiting. See the Status tab."),
+            ),
+            Notice::RecordingInterrupted(e) => (
+                "Recording interrupted",
+                format!("{} What was recorded is kept and will be sent.", self.audio_error(e)),
+            ),
+            Notice::RecordingFailed(e) => (
+                "Recording did not start",
+                format!("{} Nothing was recorded.", self.audio_error(e)),
+            ),
+            Notice::ConfigIncomplete => (
+                "Settings need attention",
+                "Nothing was recorded. The settings window shows what to fix.".into(),
+            ),
+            Notice::SettingsRecovered => (
+                "Settings restored",
+                "The settings file was damaged; the last backup was used. Check your settings.".into(),
+            ),
+            Notice::WorkDirFallback => (
+                "Working folder unavailable",
+                "The chosen working folder cannot be used, so the default one is used for now. See the Storage tab.".into(),
+            ),
+            Notice::Panic => (
+                "ScribeHook stopped",
+                "An internal error closed the app. Your recordings are kept and will be sent at the next start.".into(),
+            ),
+        };
+        (title.into(), body)
     }
 
     fn disk_blocked(&self, free: &str, block: &str) -> String {

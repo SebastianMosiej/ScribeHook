@@ -11,6 +11,8 @@ use tray_icon::menu::{
 };
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
+use crate::win::toast::BalloonTarget;
+
 use crate::glyph;
 use crate::i18n::{self, Lang, T};
 use crate::runtime::snapshot::RecPhaseView;
@@ -236,6 +238,11 @@ impl Tray {
             shown_colors: colors,
             shown_tooltip: tooltip,
         })
+    }
+
+    /// Where notices go as balloons when toasts fail (`None`: the shell lost the icon).
+    pub fn balloon_target(&self) -> Option<BalloonTarget> {
+        BalloonTarget::find(self.icon.window_handle() as isize)
     }
 
     /// Shows `model`, `state` and `tooltip` in `theme`'s colors, changing only what differs
