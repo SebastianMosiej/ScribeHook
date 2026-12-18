@@ -109,6 +109,9 @@ keys! {
     DeleteAllFailed, ArchiveHeading, ArchiveOff, ArchiveEmpty, ArchiveLoading,
     ArchiveUnreadable, ArchiveDeleteFailed, ColDelivered, ClearArchive, Refresh, Newer, Older,
     OpenLog, OpenWorkFolder, Open,
+    // Dialog windows
+    MissingMicTitle, MissingMicBody, ConnectedMicrophones, NoMicrophones, MicrophoneSettings,
+    DiskBlockedTitle,
     // Secret fields
     SecretSaved, SecretNotSet, SecretWillBeRemoved, SecretRemove, SecretKeep,
 }
@@ -142,6 +145,8 @@ pub trait Catalog {
     fn confirm(&self, action: ConfirmAction) -> String;
     /// "`n` notes, `size`" for the archive.
     fn archive_summary(&self, n: usize, size: &str) -> String;
+    /// Recording did not start: only `free` is left, it needs `block`.
+    fn disk_blocked(&self, free: &str, block: &str) -> String;
 }
 
 /// An action that is confirmed first (spec §6.2a: every deletion, and quitting with work
@@ -280,6 +285,11 @@ pub fn confirm_text(lang: Lang, action: ConfirmAction) -> String {
 /// "`n` notes, `size`" for the archive.
 pub fn archive_summary(lang: Lang, n: usize, bytes: u64) -> String {
     catalog(lang).archive_summary(n, &format_bytes(lang, bytes))
+}
+
+/// Why recording did not start: `free` bytes are left, it needs `block`.
+pub fn disk_blocked(lang: Lang, free: u64, block: u64) -> String {
+    catalog(lang).disk_blocked(&format_bytes(lang, free), &format_bytes(lang, block))
 }
 
 /// "Queue (N pending, M errors)".

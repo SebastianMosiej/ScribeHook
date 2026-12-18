@@ -257,13 +257,31 @@ fn no_preferred_shows_missing_mic_and_second_hotkey_focuses_it() {
 }
 
 #[test]
+fn missing_mic_dialog_closes_when_a_preferred_mic_appears() {
+    let t = Instant::now();
+    let mut c = ctl();
+    c.handle(t, Input::Hotkey);
+    c.handle(t, Input::FreeBytes(PLENTY));
+    c.handle(t, Input::DevicesListed(vec![other()]));
+    // The user marks a microphone as preferred and saves; the devices are listed again.
+    c.handle(t, Input::SettingsApplied(Box::new(settings()), Vec::new()));
+    let effects = c.handle(t, Input::DevicesListed(vec![mic(), other()]));
+    assert!(effects.contains(&Effect::CloseMissingMic), "{effects:?}");
+    // The hotkey records again instead of focusing a window that is gone.
+    assert_eq!(c.handle(t, Input::Hotkey), vec![Effect::CheckFreeSpace]);
+}
+
+#[test]
 fn disk_block_refuses_and_warn_records_with_notice() {
     let t = Instant::now();
     let mut c = ctl();
     c.handle(t, Input::Hotkey);
     assert_eq!(
         c.handle(t, Input::FreeBytes(100_000_000)),
-        vec![Effect::ShowDiskBlocked]
+        vec![Effect::ShowDiskBlocked {
+            free: 100_000_000,
+            block: 500_000_000
+        }]
     );
     assert_eq!(c.phase(), &RecPhase::Idle);
     c.handle(t, Input::Hotkey);

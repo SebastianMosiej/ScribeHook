@@ -108,8 +108,10 @@ pub enum Effect {
     },
     /// Bring the open missing-microphone window to the front (never a second one).
     FocusMissingMic,
-    /// Show the "not enough free space" window.
-    ShowDiskBlocked,
+    /// Close the missing-microphone window: a preferred microphone is connected now.
+    CloseMissingMic,
+    /// Show the "not enough free space" window with the free space and the block value.
+    ShowDiskBlocked { free: u64, block: u64 },
     /// Open the main window on `tab`.
     OpenSettings { tab: MainTab },
     /// Tell the user (toast).
@@ -323,7 +325,7 @@ impl Controller {
         let block = block_threshold(&s.disk.block, s.quality, s.max_recording_min);
         match evaluate(free, s.disk.warn_bytes, block) {
             DiskStatus::Block => {
-                out.push(Effect::ShowDiskBlocked);
+                out.push(Effect::ShowDiskBlocked { free, block });
                 self.go_idle(out);
             }
             DiskStatus::Warn => {
@@ -342,6 +344,11 @@ impl Controller {
             self.prepared = None;
         }
         let selection = select_device(&self.settings.microphones, devices);
+        // The window asked for a preferred microphone; one is here, so it has done its job.
+        if self.missing_mic_open && matches!(selection, Selection::Use(_)) {
+            self.missing_mic_open = false;
+            out.push(Effect::CloseMissingMic);
+        }
         match (&self.phase, selection) {
             (RecPhase::Checking { .. }, Selection::NoPreferred { connected }) => {
                 out.push(Effect::ShowMissingMic { connected });

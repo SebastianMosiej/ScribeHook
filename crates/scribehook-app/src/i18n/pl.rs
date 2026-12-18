@@ -202,6 +202,14 @@ impl Catalog for Pl {
             T::OpenLog => "Otwórz log",
             T::OpenWorkFolder => "Otwórz folder roboczy",
             T::Open => "Otwórz",
+            T::MissingMicTitle => "Brak preferowanego mikrofonu",
+            T::MissingMicBody => {
+                "Żaden z preferowanych mikrofonów nie jest podłączony, więc nic nie zostało nagrane. Podłącz jeden z nich albo oznacz podłączony mikrofon jako preferowany."
+            }
+            T::ConnectedMicrophones => "Podłączone mikrofony",
+            T::NoMicrophones => "Nie podłączono żadnego mikrofonu.",
+            T::MicrophoneSettings => "Ustawienia mikrofonów",
+            T::DiskBlockedTitle => "Za mało wolnego miejsca",
             T::SecretSaved => "Zapisano; wpisz, aby zastąpić",
             T::SecretNotSet => "Nie ustawiono",
             T::SecretWillBeRemoved => "Zostanie usunięte po zapisaniu",
@@ -395,6 +403,12 @@ impl Catalog for Pl {
             Plural::Many => "notatek",
         };
         format!("{n} {noun}, {size}")
+    }
+
+    fn disk_blocked(&self, free: &str, block: &str) -> String {
+        format!(
+            "Na dysku folderu roboczego zostało tylko {free} wolnego miejsca; nagrywanie wymaga co najmniej {block}. Nic nie zostało nagrane i nic nie jest usuwane, aby zrobić miejsce: zwolnij miejsce albo wybierz inny folder roboczy."
+        )
     }
 
     fn decimal_separator(&self) -> char {

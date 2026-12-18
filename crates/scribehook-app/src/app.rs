@@ -16,9 +16,9 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use eframe::egui;
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use scribehook_core::audio::capture::WasapiSource;
-use scribehook_core::audio::list_input_devices;
 use scribehook_core::audio::recorder::spawn_recorder;
 use scribehook_core::audio::watch::DeviceWatcher;
+use scribehook_core::audio::{DeviceInfo, list_input_devices};
 use scribehook_core::clock::SystemClock;
 use scribehook_core::disk::{self, DiskStatus};
 use scribehook_core::jobs::store::JobStore;
@@ -26,7 +26,9 @@ use scribehook_core::logging::init_logging;
 use scribehook_core::paths::{FsProbe, RealFsProbe, default_log_dir, default_work_dir};
 use scribehook_core::pipeline::{QueueSummary, WorkerDeps};
 use scribehook_core::secrets::{KeyringStore, SecretKey, SecretStore};
-use scribehook_core::settings::{MainTab, Settings, SettingsError, load_or_recover, settings_path};
+use scribehook_core::settings::{
+    MainTab, MicGroup, Settings, SettingsError, load_or_recover, settings_path,
+};
 use scribehook_core::sink::SettingsSinkResolver;
 use scribehook_core::transcribe::Transcriber;
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
@@ -42,8 +44,10 @@ use crate::runtime::pipeline_host::{HostDeps, MAX_WAIT, PipelineCommand, Pipelin
 use crate::runtime::snapshot::{RecPhaseView, UiSnapshot};
 use crate::theme::Theme;
 use crate::tray::{self, MenuId, Tray};
+use crate::ui::disk_blocked::{self, DiskBlockedAction};
 use crate::ui::draft::{self, ApplyError};
 use crate::ui::main_window::{MainWindow, MoveState, WindowAction, WindowView};
+use crate::ui::missing_mic::{self, MissingMicAction};
 use crate::ui::tab_status::StatusAction;
 use crate::ui::widget;
 use crate::win::main_pump::MainPump;
@@ -94,6 +98,66 @@ impl Relocation {
 /// The widget's egui viewport.
 fn widget_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("scribehook-widget")
+}
+
+/// The missing-microphone window's egui viewport.
+fn missing_mic_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("scribehook-missing-mic")
+}
+
+/// The disk-blocked window's egui viewport.
+fn disk_blocked_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("scribehook-disk-blocked")
+}
+
+/// A dialog window and what it shows; declared every pass while it is open (a viewport
+/// that is not declared is closed by egui).
+struct Dialog<C> {
+    /// What the window shows.
+    content: C,
+    /// Its window, once found.
+    hwnd: Option<Hwnd>,
+    /// Bring it to the front on the next pass (the hotkey asked for it again).
+    focus: bool,
+}
+
+impl<C> Dialog<C> {
+    fn new(content: C) -> Self {
+        Self {
+            content,
+            hwnd: None,
+            focus: false,
+        }
+    }
+
+    /// Finds the window once and shows it without taking focus (the user may be typing
+    /// elsewhere); later brings it to the front when asked.
+    fn place(&mut self, ctx: &egui::Context, title: &str) {
+        if self.hwnd.is_none() {
+            self.hwnd = win::find_own_window(title);
+            match self.hwnd {
+                Some(h) => win::show_no_activate(h),
+                // The window is created during this pass: look again in the next one.
+                None => ctx.request_repaint(),
+            }
+        }
+        if self.focus
+            && let Some(h) = self.hwnd
+        {
+            win::bring_to_front(h);
+            self.focus = false;
+        }
+    }
+}
+
+/// The builder of a dialog viewport: hidden until the app shows it, not activated.
+fn dialog_builder(title: &str, size: [f32; 2]) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size(size)
+        .with_resizable(false)
+        .with_active(false)
+        .with_visible(false)
 }
 
 /// Builds the transcriber from the settings and the stored API key (an empty key fails
@@ -287,6 +351,10 @@ struct App {
     /// The queue moved but the settings were not written: the window keeps the change
     /// unsaved until a save succeeds (a Revert then moves the queue back).
     unsaved_move: bool,
+    /// The missing-microphone window, while open: the connected devices and their groups.
+    missing_mic: Option<Dialog<Vec<(DeviceInfo, MicGroup)>>>,
+    /// The disk-blocked window, while open: free space and the block value.
+    disk_blocked: Option<Dialog<(u64, u64)>>,
 }
 
 impl App {
@@ -386,6 +454,8 @@ impl App {
             save_allowed: s.save_allowed,
             relocation: None,
             unsaved_move: false,
+            missing_mic: None,
+            disk_blocked: None,
         }
     }
 
@@ -636,6 +706,52 @@ impl App {
         }
     }
 
+    /// Draws the open dialog windows and runs what the user chose in them.
+    fn draw_dialogs(&mut self, ctx: &egui::Context) {
+        let (lang, theme) = (self.lang, self.theme);
+        if let Some(d) = &self.missing_mic {
+            let builder = dialog_builder(missing_mic::TITLE, missing_mic::SIZE);
+            let action = ctx.show_viewport_immediate(missing_mic_id(), builder, |ui, _| {
+                missing_mic::draw(ui, &d.content, lang, &theme)
+            });
+            match action {
+                Some(MissingMicAction::OpenSettings) => {
+                    self.close_missing_mic();
+                    self.open_main_window(Some(MainTab::Microphones));
+                }
+                Some(MissingMicAction::Close) => self.close_missing_mic(),
+                None => {}
+            }
+        }
+        if let Some(d) = &mut self.missing_mic {
+            d.place(ctx, missing_mic::TITLE);
+        }
+        if let Some(d) = &self.disk_blocked {
+            let (free, block) = d.content;
+            let builder = dialog_builder(disk_blocked::TITLE, disk_blocked::SIZE);
+            let action = ctx.show_viewport_immediate(disk_blocked_id(), builder, |ui, _| {
+                disk_blocked::draw(ui, free, block, lang)
+            });
+            match action {
+                Some(DiskBlockedAction::OpenFolder) => self.on_tray_action(MenuId::OpenQueueFolder),
+                Some(DiskBlockedAction::Close) => self.disk_blocked = None,
+                None => {}
+            }
+        }
+        if let Some(d) = &mut self.disk_blocked {
+            d.place(ctx, disk_blocked::TITLE);
+        }
+    }
+
+    /// Closes the missing-microphone window and tells the controller (every close path
+    /// does, or the hotkey would only ever focus a window that is gone).
+    fn close_missing_mic(&mut self) {
+        self.missing_mic = None;
+        let _ = self
+            .to_control
+            .send(ControlMsg::Input(Input::MissingMicClosed));
+    }
+
     /// Shows the current phase and queue in the tray (only what changed is touched).
     fn sync_tray(&mut self) {
         let Some(tray) = self.tray.as_mut() else {
@@ -712,6 +828,22 @@ impl App {
             }
             UiEvent::Effect(Effect::RepaintWidget) => ctx.request_repaint_of(widget_id()),
             UiEvent::Effect(Effect::OpenSettings { tab }) => self.open_main_window(Some(tab)),
+            UiEvent::Effect(Effect::ShowMissingMic { connected }) => {
+                self.missing_mic = Some(Dialog::new(connected));
+                ctx.request_repaint();
+            }
+            UiEvent::Effect(Effect::FocusMissingMic) => {
+                if let Some(d) = &mut self.missing_mic {
+                    d.focus = true;
+                    ctx.request_repaint();
+                }
+            }
+            // The controller already counts it as closed.
+            UiEvent::Effect(Effect::CloseMissingMic) => self.missing_mic = None,
+            UiEvent::Effect(Effect::ShowDiskBlocked { free, block }) => {
+                self.disk_blocked = Some(Dialog::new((free, block)));
+                ctx.request_repaint();
+            }
             UiEvent::Effect(Effect::Exit) => self.quit(),
             // These get their own windows and notifications later; until then only their
             // kind is logged (never a payload).
@@ -814,7 +946,8 @@ fn effect_name(e: &Effect) -> &'static str {
         Effect::RemoveJob => "RemoveJob",
         Effect::ShowMissingMic { .. } => "ShowMissingMic",
         Effect::FocusMissingMic => "FocusMissingMic",
-        Effect::ShowDiskBlocked => "ShowDiskBlocked",
+        Effect::CloseMissingMic => "CloseMissingMic",
+        Effect::ShowDiskBlocked { .. } => "ShowDiskBlocked",
         Effect::OpenSettings { .. } => "OpenSettings",
         Effect::Notify(_) => "Notify",
         Effect::ListDevices => "ListDevices",
@@ -898,5 +1031,7 @@ impl eframe::App for App {
             Some(WindowAction::Status(a)) => self.on_status_action(a),
             None => {}
         }
+        let ctx = ui.ctx().clone();
+        self.draw_dialogs(&ctx);
     }
 }

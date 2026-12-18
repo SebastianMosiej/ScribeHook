@@ -182,6 +182,14 @@ impl Catalog for En {
             T::OpenLog => "Open log",
             T::OpenWorkFolder => "Open working folder",
             T::Open => "Open",
+            T::MissingMicTitle => "No preferred microphone",
+            T::MissingMicBody => {
+                "None of your preferred microphones is connected, so nothing was recorded. Connect one, or mark a connected microphone as preferred."
+            }
+            T::ConnectedMicrophones => "Connected microphones",
+            T::NoMicrophones => "No microphone is connected.",
+            T::MicrophoneSettings => "Microphone settings",
+            T::DiskBlockedTitle => "Not enough free space",
             T::SecretSaved => "Saved; type to replace",
             T::SecretNotSet => "Not set",
             T::SecretWillBeRemoved => "Removed when you save",
@@ -361,6 +369,12 @@ impl Catalog for En {
     fn archive_summary(&self, n: usize, size: &str) -> String {
         let noun = if n == 1 { "note" } else { "notes" };
         format!("{n} {noun}, {size}")
+    }
+
+    fn disk_blocked(&self, free: &str, block: &str) -> String {
+        format!(
+            "Only {free} is free on the drive of the working folder; recording needs at least {block}. Nothing was recorded and nothing is deleted to make room: free up space or choose another working folder."
+        )
     }
 
     fn decimal_separator(&self) -> char {
