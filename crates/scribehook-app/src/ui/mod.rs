@@ -2,4 +2,5 @@
 
 pub mod draft;
 pub mod main_window;
+pub mod mic_list;
 pub mod widget;
