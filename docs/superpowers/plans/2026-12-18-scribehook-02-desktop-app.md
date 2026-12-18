@@ -486,7 +486,7 @@ pub fn should_show(n: &Notice, notify_on_success: bool) -> bool
 
 ---
 
-### Task 17: Single instance, autostart, close and quit semantics
+### Task 17: Single instance, autostart, close and quit semantics — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/instance.rs`, `autostart.rs`; Modify `app.rs`; Test unit tests
 
