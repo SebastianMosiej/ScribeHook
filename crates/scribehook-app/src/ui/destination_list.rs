@@ -24,15 +24,17 @@ pub fn next_free_id(
     (1u32..)
         .filter_map(|n| DestinationId::new(&format!("{}-{n}", kind.as_str())))
         .find(|id| !existing.iter().any(|d| d.id == *id) && !reserved(id))
-        .expect("the ids are unbounded")
+        // Only reached if every u32 suffix were taken.
+        .expect("a free id exists")
 }
 
 /// `id` still has secrets: stored ones, or edits pending in the draft (a deletion that
 /// has not been saved yet). Reusing it would hand them to a new destination. A store that
 /// cannot be read counts as holding them.
 fn has_secrets(draft: &Draft, store: &dyn SecretStore, id: &DestinationId) -> bool {
-    let pending = draft.secrets.urls.contains_key(id) || draft.secrets.auth.contains_key(id);
-    let stored = |k: SecretKey| store.get(&k).map_or(true, |v| v.is_some());
+    let edited = |f: Option<&SecretField>| f.is_some_and(|f| *f != SecretField::Unchanged);
+    let pending = edited(draft.secrets.urls.get(id)) || edited(draft.secrets.auth.get(id));
+    let stored = |k: SecretKey| !store.get(&k).is_ok_and(|v| v.is_none());
     pending
         || stored(SecretKey::DestinationUrl(id.clone()))
         || stored(SecretKey::DestinationSecret(id.clone()))
@@ -99,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn next_free_id_skips_taken() {
+    fn next_free_id_skips_taken_and_reserved_ids() {
         let existing = [dest("make-1", DestinationKind::Make)];
         assert_eq!(
             next_free_id(DestinationKind::Make, &existing, |_| false),
@@ -117,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn add_from_preset_uses_preset_auth() {
+    fn add_uses_the_kind_presets_and_keeps_the_active_destination() {
         let store = MemoryStore::new();
         let mut d = draft_with(&[]);
         let make = add(&mut d, DestinationKind::Make, "  Team board  ", &store);
@@ -152,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_active_refused() {
+    fn deleting_the_active_destination_is_refused() {
         let mut d = draft_with(&[]);
         let active = d.settings.active_destination.clone();
         assert_eq!(delete(&mut d, &active), Err(DeleteRefused::Active));
