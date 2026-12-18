@@ -1,0 +1,491 @@
+//! The Status tab (§6.2a, §6.6): the queue with its errors and next attempts, Retry and
+//! Delete for failed recordings, and the archive (newest first, paged) with Delete and
+//! Clear. Every deletion is confirmed, a bulk one with its count.
+//!
+//! The archive is read on a short-lived helper thread when the tab is opened (it is not in
+//! the snapshot: it can be large), and again after a deletion or on Refresh. It is not
+//! read through the pipeline host, which may be busy with an upload for minutes.
+
+use std::io;
+use std::path::PathBuf;
+
+use chrono::{DateTime, Local, Utc};
+use crossbeam_channel::{Receiver, TryRecvError};
+use eframe::egui;
+use scribehook_core::archive;
+use scribehook_core::jobs::{JobId, JobState};
+use scribehook_core::pipeline::QueueSummary;
+use scribehook_core::retention::ArchiveEntry;
+
+use crate::i18n::{self, ConfirmAction, Lang, T};
+use crate::runtime::snapshot::JobRow;
+use crate::theme::Theme;
+use crate::ui::widgets;
+use crate::win;
+
+/// Name of the archive helper thread.
+const ARCHIVE_THREAD: &str = "archive";
+/// Archived notes per page.
+const PAGE: usize = 20;
+/// How times are shown (local time).
+const TIME_FORMAT: &str = "%Y-%m-%d %H:%M";
+/// Space between sections.
+const SECTION_GAP: f32 = 12.0;
+
+/// What the tab shows besides its own state.
+pub struct StatusView<'a> {
+    /// Every job the pipeline holds.
+    pub jobs: &'a [JobRow],
+    /// Queue counts.
+    pub queue: QueueSummary,
+    /// The saved archive folder; `None` when the archive is off.
+    pub archive_root: Option<PathBuf>,
+    /// UI language.
+    pub lang: Lang,
+    /// Colors.
+    pub theme: &'a Theme,
+}
+
+/// What the tab asks the app to do (the pipeline and the folders are the app's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusAction {
+    /// Retry one failed recording, or every one for `None`.
+    Retry(Option<JobId>),
+    /// Delete one failed recording, or every one for `None` (already confirmed).
+    DeleteFailed(Option<JobId>),
+    /// Open the folder that holds the queue.
+    OpenQueueFolder,
+    /// Open the log folder.
+    OpenLog,
+}
+
+/// The archive as last read.
+struct ArchiveListing {
+    /// Newest first.
+    entries: Vec<ArchiveEntry>,
+    /// Their total size.
+    bytes: u64,
+}
+
+/// What one helper-thread run reports.
+struct ArchiveOutcome {
+    /// The archive after the run.
+    listing: Result<ArchiveListing, io::ErrorKind>,
+    /// A requested deletion failed (some notes may remain).
+    delete_failed: bool,
+}
+
+/// Where the archive view stands.
+enum ArchiveState {
+    /// The helper thread is reading (or deleting, then reading).
+    Loading(Receiver<ArchiveOutcome>),
+    /// The last outcome.
+    Ready(ArchiveOutcome),
+}
+
+/// A confirmation on screen.
+enum Pending {
+    /// One failed recording.
+    DeleteOne(JobId),
+    /// Every failed recording; the count shown.
+    DeleteFailed(usize),
+    /// One archived note.
+    DeleteArchived(PathBuf),
+    /// Every archived note listed.
+    ClearArchive(Vec<PathBuf>),
+}
+
+impl Pending {
+    /// The question asked.
+    fn action(&self) -> ConfirmAction {
+        match self {
+            Pending::DeleteOne(_) => ConfirmAction::DeleteOne,
+            Pending::DeleteFailed(n) => ConfirmAction::DeleteFailed { n: *n },
+            Pending::DeleteArchived(_) => ConfirmAction::DeleteArchived,
+            Pending::ClearArchive(dirs) => ConfirmAction::ClearArchive { n: dirs.len() },
+        }
+    }
+
+    /// Whether it belongs to the archive section (else to the queue's).
+    fn is_archive(&self) -> bool {
+        matches!(self, Pending::DeleteArchived(_) | Pending::ClearArchive(_))
+    }
+}
+
+/// The tab's state.
+#[derive(Default)]
+pub struct StatusTab {
+    /// The archive view and the folder it belongs to; `None` until the tab is shown.
+    archive: Option<(PathBuf, ArchiveState)>,
+    /// The archive page shown (0 = newest).
+    page: usize,
+    /// The confirmation on screen.
+    pending: Option<Pending>,
+}
+
+impl StatusTab {
+    /// The tab was left (or the window hidden): the archive is read again next time, and
+    /// an open confirmation is dropped.
+    pub fn leave(&mut self) {
+        self.archive = None;
+        self.pending = None;
+        self.page = 0;
+    }
+
+    /// Draws the tab.
+    pub fn draw(&mut self, ui: &mut egui::Ui, view: StatusView<'_>) -> Option<StatusAction> {
+        let lang = view.lang;
+        self.poll_archive();
+        let ctx = ui.ctx().clone();
+        match (&view.archive_root, &self.archive) {
+            (None, _) => self.archive = None,
+            (Some(root), Some((read, _))) if root == read => {}
+            (Some(root), _) => {
+                self.page = 0;
+                self.archive = Some((root.clone(), read_archive(root.clone(), Vec::new(), &ctx)));
+            }
+        }
+        let mut action = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button(i18n::t(lang, T::OpenWorkFolder)).clicked() {
+                    action = Some(StatusAction::OpenQueueFolder);
+                }
+                if ui.button(i18n::t(lang, T::OpenLog)).clicked() {
+                    action = Some(StatusAction::OpenLog);
+                }
+            });
+            ui.add_space(SECTION_GAP);
+            if let Some(a) = self.draw_queue(ui, &view) {
+                action = Some(a);
+            }
+            ui.add_space(SECTION_GAP);
+            self.draw_archive(ui, &view);
+        });
+        action
+    }
+
+    /// The queue: counts, bulk buttons, one row per job.
+    fn draw_queue(&mut self, ui: &mut egui::Ui, view: &StatusView<'_>) -> Option<StatusAction> {
+        let (lang, theme) = (view.lang, view.theme);
+        let mut action = None;
+        ui.strong(i18n::t(lang, T::QueueHeading));
+        ui.label(i18n::queue_summary(
+            lang,
+            view.queue.pending,
+            view.queue.failed,
+        ));
+        let failed = view
+            .jobs
+            .iter()
+            .filter(|j| j.state == JobState::Failed)
+            .count();
+        ui.horizontal(|ui| {
+            let retry = egui::Button::new(i18n::t(lang, T::RetryAll));
+            if ui.add_enabled(failed > 0, retry).clicked() {
+                action = Some(StatusAction::Retry(None));
+            }
+            let delete =
+                egui::Button::new(format!("{} ({failed})", i18n::t(lang, T::DeleteAllFailed)));
+            if ui.add_enabled(failed > 0, delete).clicked() {
+                self.pending = Some(Pending::DeleteFailed(failed));
+            }
+        });
+        if let Some(p) = self.pending.as_ref().filter(|p| !p.is_archive()) {
+            let question = i18n::confirm_text(lang, p.action());
+            match widgets::confirm(ui, &question, lang) {
+                Some(true) => {
+                    action = match p {
+                        Pending::DeleteOne(id) => Some(StatusAction::DeleteFailed(Some(*id))),
+                        _ => Some(StatusAction::DeleteFailed(None)),
+                    };
+                    self.pending = None;
+                }
+                Some(false) => self.pending = None,
+                None => {}
+            }
+        }
+        if view.jobs.is_empty() {
+            ui.label(egui::RichText::new(i18n::t(lang, T::QueueEmpty)).color(theme.muted_text));
+            return action;
+        }
+        egui::Grid::new("status_queue")
+            .num_columns(6)
+            .striped(true)
+            .show(ui, |ui| {
+                for h in [
+                    T::ColRecorded,
+                    T::ColLength,
+                    T::ColState,
+                    T::ColProblem,
+                    T::ColNextAttempt,
+                ] {
+                    ui.strong(i18n::t(lang, h));
+                }
+                ui.label("");
+                ui.end_row();
+                for job in view.jobs {
+                    ui.label(local_time(job.created_at));
+                    ui.label(i18n::format_duration(job.duration_ms / 1000));
+                    let failed = job.state == JobState::Failed;
+                    let state = i18n::job_state(lang, job.state);
+                    if failed {
+                        ui.colored_label(theme.error, state);
+                    } else {
+                        ui.label(state);
+                    }
+                    ui.label(problem_text(lang, job));
+                    let next = job.next_attempt_at.filter(|_| !failed).map(local_time);
+                    ui.label(next.unwrap_or_default());
+                    ui.horizontal(|ui| {
+                        if failed && ui.button(i18n::t(lang, T::Retry)).clicked() {
+                            action = Some(StatusAction::Retry(Some(job.id)));
+                        }
+                        if failed && ui.button(i18n::t(lang, T::Delete)).clicked() {
+                            self.pending = Some(Pending::DeleteOne(job.id));
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        action
+    }
+
+    /// The archive: size, Refresh and Clear, one page of notes.
+    fn draw_archive(&mut self, ui: &mut egui::Ui, view: &StatusView<'_>) {
+        let (lang, theme) = (view.lang, view.theme);
+        ui.strong(i18n::t(lang, T::ArchiveHeading));
+        let Some((root, state)) = &self.archive else {
+            ui.label(egui::RichText::new(i18n::t(lang, T::ArchiveOff)).color(theme.muted_text));
+            return;
+        };
+        let root = root.clone();
+        let outcome = match state {
+            ArchiveState::Loading(_) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(i18n::t(lang, T::ArchiveLoading));
+                });
+                return;
+            }
+            ArchiveState::Ready(outcome) => outcome,
+        };
+        if outcome.delete_failed {
+            ui.colored_label(theme.error, i18n::t(lang, T::ArchiveDeleteFailed));
+        }
+        let listing = match &outcome.listing {
+            Ok(listing) => listing,
+            Err(_) => {
+                ui.colored_label(theme.error, i18n::t(lang, T::ArchiveUnreadable));
+                if ui.button(i18n::t(lang, T::Refresh)).clicked() {
+                    self.reload(root, Vec::new(), ui.ctx());
+                }
+                return;
+            }
+        };
+        let entries = &listing.entries;
+        let mut reload = false;
+        let mut pending = None;
+        ui.horizontal(|ui| {
+            ui.label(i18n::archive_summary(lang, entries.len(), listing.bytes));
+            reload = ui.button(i18n::t(lang, T::Refresh)).clicked();
+            let clear = egui::Button::new(format!(
+                "{} ({})",
+                i18n::t(lang, T::ClearArchive),
+                entries.len()
+            ));
+            if ui.add_enabled(!entries.is_empty(), clear).clicked() {
+                let dirs = entries.iter().map(|e| e.dir.clone()).collect();
+                pending = Some(Pending::ClearArchive(dirs));
+            }
+        });
+        let pages = entries.len().div_ceil(PAGE).max(1);
+        let page = self.page.min(pages - 1);
+        let mut delete = None;
+        if entries.is_empty() {
+            ui.label(egui::RichText::new(i18n::t(lang, T::ArchiveEmpty)).color(theme.muted_text));
+        } else {
+            egui::Grid::new("status_archive")
+                .num_columns(2)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong(i18n::t(lang, T::ColDelivered));
+                    ui.label("");
+                    ui.end_row();
+                    for e in entries.iter().skip(page * PAGE).take(PAGE) {
+                        ui.label(local_time(e.delivered_at));
+                        ui.horizontal(|ui| {
+                            if ui.button(i18n::t(lang, T::Open)).clicked() {
+                                win::open_folder(&e.dir);
+                            }
+                            if ui.button(i18n::t(lang, T::Delete)).clicked() {
+                                delete = Some(Pending::DeleteArchived(e.dir.clone()));
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(page > 0, egui::Button::new(i18n::t(lang, T::Newer)))
+                    .clicked()
+                {
+                    self.page = page - 1;
+                }
+                ui.label(format!("{} / {pages}", page + 1));
+                let older = egui::Button::new(i18n::t(lang, T::Older));
+                if ui.add_enabled(page + 1 < pages, older).clicked() {
+                    self.page = page + 1;
+                }
+            });
+        }
+        if let Some(p) = pending.or(delete) {
+            self.pending = Some(p);
+        }
+        if reload {
+            self.reload(root.clone(), Vec::new(), ui.ctx());
+        }
+        if let Some(p) = self.pending.as_ref().filter(|p| p.is_archive()) {
+            let question = i18n::confirm_text(lang, p.action());
+            match widgets::confirm(ui, &question, lang) {
+                Some(true) => {
+                    let dirs = match self.pending.take() {
+                        Some(Pending::DeleteArchived(dir)) => vec![dir],
+                        Some(Pending::ClearArchive(dirs)) => dirs,
+                        _ => Vec::new(),
+                    };
+                    self.reload(root, dirs, ui.ctx());
+                }
+                Some(false) => self.pending = None,
+                None => {}
+            }
+        }
+    }
+
+    /// Reads the archive again, deleting `delete` first.
+    fn reload(&mut self, root: PathBuf, delete: Vec<PathBuf>, ctx: &egui::Context) {
+        let state = read_archive(root.clone(), delete, ctx);
+        self.archive = Some((root, state));
+    }
+
+    /// Takes in a finished read. A helper thread that ended without an answer (it could
+    /// not start) counts as an unreadable archive.
+    fn poll_archive(&mut self) {
+        let Some((_, state)) = &mut self.archive else {
+            return;
+        };
+        let ArchiveState::Loading(rx) = state else {
+            return;
+        };
+        let outcome = match rx.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => ArchiveOutcome {
+                listing: Err(io::ErrorKind::Other),
+                delete_failed: false,
+            },
+        };
+        *state = ArchiveState::Ready(outcome);
+    }
+}
+
+/// Deletes `delete` (paths from an earlier listing) and lists the archive at `root` on a
+/// helper thread; asks `ctx` for a repaint when done.
+fn read_archive(root: PathBuf, delete: Vec<PathBuf>, ctx: &egui::Context) -> ArchiveState {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let ctx = ctx.clone();
+    let spawned = std::thread::Builder::new()
+        .name(ARCHIVE_THREAD.into())
+        .spawn(move || {
+            let delete_failed = !delete.is_empty()
+                && archive::delete_entries(&delete)
+                    .inspect_err(|e| tracing::warn!(kind = ?e.kind(), "archived notes not deleted"))
+                    .is_err();
+            let listing = archive::list_entries(&root)
+                .and_then(|mut entries| {
+                    entries.reverse();
+                    let bytes = archive::total_bytes(&root)?;
+                    Ok(ArchiveListing { entries, bytes })
+                })
+                .map_err(|e| {
+                    tracing::warn!(kind = ?e.kind(), "archive not read");
+                    e.kind()
+                });
+            let _ = tx.send(ArchiveOutcome {
+                listing,
+                delete_failed,
+            });
+            ctx.request_repaint();
+        });
+    if let Err(e) = spawned {
+        // The sender went with the closure: the poll sees "no answer".
+        tracing::warn!(kind = ?e.kind(), "archive thread not started");
+    }
+    ArchiveState::Loading(rx)
+}
+
+/// `t` in local time.
+fn local_time(t: DateTime<Utc>) -> String {
+    t.with_timezone(&Local).format(TIME_FORMAT).to_string()
+}
+
+/// Why a job failed or what its last attempt hit (codes translated, never a URL).
+fn problem_text(lang: Lang, job: &JobRow) -> String {
+    let error = job.last_error.as_ref().map(|e| i18n::stage_error(lang, e));
+    let failure = job
+        .failure
+        .filter(|_| job.state == JobState::Failed)
+        .map(|f| i18n::failure(lang, f));
+    match (failure, error) {
+        (Some(f), Some(e)) => format!("{f} — {e}"),
+        (Some(f), None) => f.to_string(),
+        (None, Some(e)) => e,
+        (None, None) => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scribehook_core::destination::DestinationId;
+    use scribehook_core::errors::{Stage, StageError};
+    use scribehook_core::jobs::FailureClass;
+
+    fn row(state: JobState, failure: Option<FailureClass>, error: Option<StageError>) -> JobRow {
+        JobRow {
+            id: JobId::nil(),
+            state,
+            created_at: Utc::now(),
+            duration_ms: 0,
+            failure,
+            last_error: error,
+            next_attempt_at: None,
+            first_failure_at: None,
+            destination_id: DestinationId::default_id(),
+        }
+    }
+
+    #[test]
+    fn failed_rows_say_why_and_waiting_rows_show_their_last_error() {
+        let lang = Lang::En;
+        let e = StageError::http(Stage::Delivery, 503, "secret detail");
+        let failed = row(
+            JobState::Failed,
+            Some(FailureClass::Exhausted),
+            Some(e.clone()),
+        );
+        let text = problem_text(lang, &failed);
+        assert!(
+            text.starts_with(i18n::failure(lang, FailureClass::Exhausted)),
+            "{text}"
+        );
+        assert!(text.ends_with(&i18n::stage_error(lang, &e)), "{text}");
+        assert!(
+            !text.contains("secret detail"),
+            "the detail is for logs only"
+        );
+        let waiting = row(JobState::Transcribed, None, Some(e.clone()));
+        assert_eq!(problem_text(lang, &waiting), i18n::stage_error(lang, &e));
+        assert_eq!(problem_text(lang, &row(JobState::Recorded, None, None)), "");
+    }
+}

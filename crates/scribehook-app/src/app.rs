@@ -44,6 +44,7 @@ use crate::theme::Theme;
 use crate::tray::{self, MenuId, Tray};
 use crate::ui::draft::{self, ApplyError};
 use crate::ui::main_window::{MainWindow, MoveState, WindowAction, WindowView};
+use crate::ui::tab_status::StatusAction;
 use crate::ui::widget;
 use crate::win::main_pump::MainPump;
 use crate::win::{self, Hwnd, placement, widget as win_widget};
@@ -569,15 +570,29 @@ impl App {
             settings: Box::new(saved),
         });
     }
+    /// Runs a Status tab request (the same paths as the tray's).
+    fn on_status_action(&mut self, a: StatusAction) {
+        match a {
+            StatusAction::Retry(None) => self.on_tray_action(MenuId::RetryAll),
+            StatusAction::Retry(id) => self.send_pipeline(PipelineCommand::RetryFailed(id)),
+            StatusAction::DeleteFailed(id) => self.send_pipeline(PipelineCommand::DeleteFailed(id)),
+            StatusAction::OpenQueueFolder => self.on_tray_action(MenuId::OpenQueueFolder),
+            StatusAction::OpenLog => self.on_tray_action(MenuId::OpenLog),
+        }
+    }
+
+    /// Sends c to the pipeline host (ignored once it has stopped).
+    fn send_pipeline(&self, c: PipelineCommand) {
+        if let Some(p) = &self.pipeline {
+            p.send(c);
+        }
+    }
+
     /// Runs a tray command that stays on this thread.
     fn on_tray_action(&mut self, id: MenuId) {
         match id {
             MenuId::Settings => self.open_main_window(None),
-            MenuId::RetryAll => {
-                if let Some(p) = &self.pipeline {
-                    p.send(PipelineCommand::RetryFailed(None));
-                }
-            }
+            MenuId::RetryAll => self.send_pipeline(PipelineCommand::RetryFailed(None)),
             MenuId::OpenQueueFolder => {
                 let root = self.snapshot.read().ok().and_then(|s| s.store_root.clone());
                 win::open_folder(&root.unwrap_or_else(default_work_dir));
@@ -806,7 +821,8 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Copies of only what the window draws, taken under a short read lock.
-        let (queue, devices, recording, waiting) = self
+        let status_shown = self.main.tab == MainTab::Status;
+        let (queue, devices, recording, waiting, jobs) = self
             .snapshot
             .read()
             .map(|s| {
@@ -815,7 +831,12 @@ impl eframe::App for App {
                     *waiting.entry(j.destination_id.clone()).or_insert(0) += 1;
                 }
                 let recording = s.phase != RecPhaseView::Idle;
-                (s.queue, s.devices.clone(), recording, waiting)
+                let jobs = if status_shown {
+                    s.jobs.clone()
+                } else {
+                    Vec::new()
+                };
+                (s.queue, s.devices.clone(), recording, waiting, jobs)
             })
             .unwrap_or_default();
         let action = self.main.draw(
@@ -832,6 +853,7 @@ impl eframe::App for App {
                 to_control: &self.to_control,
                 owner: self.root_hwnd,
                 moving: self.relocation.as_ref().map(Relocation::state),
+                jobs: &jobs,
             },
         );
         match action {
@@ -844,6 +866,7 @@ impl eframe::App for App {
                     self.relocation = None;
                 }
             }
+            Some(WindowAction::Status(a)) => self.on_status_action(a),
             None => {}
         }
     }

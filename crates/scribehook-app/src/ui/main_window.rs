@@ -18,12 +18,14 @@ use crate::debounce::Debouncer;
 use crate::hotkey::HotkeyIssue;
 use crate::i18n::{self, Lang, T};
 use crate::runtime::control::ControlMsg;
+use crate::runtime::snapshot::JobRow;
 use crate::theme::Theme;
 use crate::ui::draft::{Draft, DraftSecretView, SecretEdits};
 use crate::ui::secret_field::StoredSecrets;
 use crate::ui::tab_destinations::{DestinationsTab, DestinationsView};
 use crate::ui::tab_general::GeneralTab;
 use crate::ui::tab_mics::MicsTab;
+use crate::ui::tab_status::{StatusAction, StatusTab, StatusView};
 use crate::ui::tab_storage::{self, StorageAction, StorageView};
 use crate::ui::tab_transcription::{TranscriptionTab, TranscriptionView};
 use crate::win::Hwnd;
@@ -144,6 +146,8 @@ pub struct WindowView<'a> {
     pub owner: Option<Hwnd>,
     /// A queue move started by a save, if one runs or waits.
     pub moving: Option<MoveState>,
+    /// Every job the pipeline holds (copied only while the Status tab is shown).
+    pub jobs: &'a [JobRow],
 }
 
 /// Where a queue move started by a save stands (§6.8a).
@@ -162,6 +166,8 @@ pub enum WindowAction {
     Save,
     /// Give up a queue move that waits for the recording to end.
     CancelMove,
+    /// A Status tab request.
+    Status(StatusAction),
 }
 
 /// A validation request: the draft as it was, numbered.
@@ -199,6 +205,8 @@ pub struct MainWindow {
     transcription: TranscriptionTab,
     /// The General tab (shortcut capture).
     general: GeneralTab,
+    /// The Status tab (the archive view, confirmations).
+    status: StatusTab,
     /// Which secrets are saved, for the secret fields.
     stored: StoredSecrets,
     /// Id of the request `problems` answers (0: none yet, they belong to the saved
@@ -254,6 +262,7 @@ impl MainWindow {
             dests: DestinationsTab::default(),
             transcription: TranscriptionTab::default(),
             general: GeneralTab::default(),
+            status: StatusTab::default(),
             stored,
         }
     }
@@ -269,6 +278,7 @@ impl MainWindow {
     /// The window was hidden: stop what only runs while it is seen (level meters).
     pub fn on_hide(&mut self) {
         self.mics.stop();
+        self.status.leave();
     }
 
     /// A save wrote to the secret store (even if it then failed): which secrets are
@@ -325,6 +335,7 @@ impl MainWindow {
             to_control,
             owner,
             moving,
+            jobs,
         } = view;
         let mut action = None;
         egui::Panel::left("main_tabs")
@@ -390,9 +401,22 @@ impl MainWindow {
             if self.tab != MainTab::Microphones {
                 self.mics.stop();
             }
+            // The archive is read again when the tab is opened again.
+            if self.tab != MainTab::Status {
+                self.status.leave();
+            }
             match self.tab {
                 MainTab::Status => {
-                    ui.label(i18n::queue_summary(lang, queue.pending, queue.failed));
+                    let view = StatusView {
+                        jobs,
+                        queue,
+                        archive_root: self.draft.base().archive.root(),
+                        lang,
+                        theme,
+                    };
+                    if let Some(a) = self.status.draw(ui, view) {
+                        action = Some(WindowAction::Status(a));
+                    }
                 }
                 MainTab::Microphones => {
                     let measure = shown && !recording;

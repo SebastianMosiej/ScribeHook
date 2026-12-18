@@ -104,6 +104,11 @@ keys! {
     UiLanguageLabel, HotkeyLabel, HotkeyRecord, HotkeyPress, HotkeyHint, FailedReminder,
     SourceLabel, SourceHint, Autostart, StartMinimized, CloseToTray, NotifyOnSuccess,
     AboutHeading, Version,
+    // Status tab
+    QueueHeading, QueueEmpty, ColRecorded, ColLength, ColState, ColProblem, ColNextAttempt,
+    DeleteAllFailed, ArchiveHeading, ArchiveOff, ArchiveEmpty, ArchiveLoading,
+    ArchiveUnreadable, ArchiveDeleteFailed, ColDelivered, ClearArchive, Refresh, Newer, Older,
+    OpenLog, OpenWorkFolder, Open,
     // Secret fields
     SecretSaved, SecretNotSet, SecretWillBeRemoved, SecretRemove, SecretKeep,
 }
@@ -133,6 +138,37 @@ pub trait Catalog {
     fn jobs_of_deleted_destination(&self, n: usize) -> String;
     /// Decimal separator for [`format_bytes`].
     fn decimal_separator(&self) -> char;
+    /// The question asked before `action`, counts filled in.
+    fn confirm(&self, action: ConfirmAction) -> String;
+    /// "`n` notes, `size`" for the archive.
+    fn archive_summary(&self, n: usize, size: &str) -> String;
+}
+
+/// An action that is confirmed first (spec §6.2a: every deletion, and quitting with work
+/// left, §6.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmAction {
+    /// Delete one failed recording.
+    DeleteOne,
+    /// Delete every failed recording (`n` of them).
+    DeleteFailed {
+        /// How many.
+        n: usize,
+    },
+    /// Delete one archived note.
+    DeleteArchived,
+    /// Delete every archived note (`n` of them).
+    ClearArchive {
+        /// How many.
+        n: usize,
+    },
+    /// Quit while a recording runs or recordings wait to be sent.
+    QuitWithWork {
+        /// Recordings waiting to be sent.
+        pending: usize,
+        /// A recording is in progress.
+        recording: bool,
+    },
 }
 
 fn catalog(lang: Lang) -> &'static dyn Catalog {
@@ -236,6 +272,16 @@ pub fn test_error(lang: Lang, e: &crate::runtime::test_transcription::TestError)
     }
 }
 
+/// The question asked before `action`.
+pub fn confirm_text(lang: Lang, action: ConfirmAction) -> String {
+    catalog(lang).confirm(action)
+}
+
+/// "`n` notes, `size`" for the archive.
+pub fn archive_summary(lang: Lang, n: usize, bytes: u64) -> String {
+    catalog(lang).archive_summary(n, &format_bytes(lang, bytes))
+}
+
 /// "Queue (N pending, M errors)".
 pub fn queue_summary(lang: Lang, pending: usize, failed: usize) -> String {
     catalog(lang).queue_summary(pending, failed)
@@ -282,6 +328,44 @@ mod tests {
     use super::*;
 
     const LANGS: [Lang; 2] = [Lang::En, Lang::Pl];
+
+    #[test]
+    fn confirm_texts_include_counts() {
+        for lang in LANGS {
+            for n in [1, 3, 12, 22, 25] {
+                for action in [
+                    ConfirmAction::DeleteFailed { n },
+                    ConfirmAction::ClearArchive { n },
+                    ConfirmAction::QuitWithWork {
+                        pending: n,
+                        recording: false,
+                    },
+                ] {
+                    let text = confirm_text(lang, action);
+                    assert!(text.contains(&n.to_string()), "{lang:?} {action:?}: {text}");
+                }
+            }
+            let one = confirm_text(lang, ConfirmAction::DeleteOne);
+            let archived = confirm_text(lang, ConfirmAction::DeleteArchived);
+            assert!(!one.is_empty() && !archived.is_empty() && one != archived);
+            let recording = confirm_text(
+                lang,
+                ConfirmAction::QuitWithWork {
+                    pending: 0,
+                    recording: true,
+                },
+            );
+            let both = confirm_text(
+                lang,
+                ConfirmAction::QuitWithWork {
+                    pending: 2,
+                    recording: true,
+                },
+            );
+            assert!(both.len() > recording.len(), "{lang:?}: {both}");
+            assert!(archive_summary(lang, 7, 1_900_000_000).contains('7'));
+        }
+    }
 
     #[test]
     fn resolve_table() {

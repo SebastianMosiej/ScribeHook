@@ -1,6 +1,6 @@
 //! English texts (spec §6.8b; wording of the widget and tray from §6.7).
 
-use super::{Catalog, Lang, T, format_bytes};
+use super::{Catalog, ConfirmAction, Lang, T, format_bytes};
 use scribehook_core::audio::AudioError;
 use scribehook_core::errors::{ErrorClass, Stage};
 use scribehook_core::jobs::{FailureClass, JobState};
@@ -161,6 +161,28 @@ impl Catalog for En {
             T::NotifyOnSuccess => "Notify when a note is delivered",
             T::AboutHeading => "About",
             T::Version => "version",
+            T::QueueHeading => "Queue",
+            T::QueueEmpty => "Nothing waits to be sent.",
+            T::ColRecorded => "Recorded",
+            T::ColLength => "Length",
+            T::ColState => "State",
+            T::ColProblem => "Problem",
+            T::ColNextAttempt => "Next attempt",
+            T::DeleteAllFailed => "Delete all failed",
+            T::ArchiveHeading => "Archive",
+            T::ArchiveOff => "The archive is off.",
+            T::ArchiveEmpty => "The archive is empty.",
+            T::ArchiveLoading => "Reading the archive…",
+            T::ArchiveUnreadable => "The archive could not be read.",
+            T::ArchiveDeleteFailed => "Some archived notes could not be deleted.",
+            T::ColDelivered => "Delivered",
+            T::ClearArchive => "Clear archive",
+            T::Refresh => "Refresh",
+            T::Newer => "Newer",
+            T::Older => "Older",
+            T::OpenLog => "Open log",
+            T::OpenWorkFolder => "Open working folder",
+            T::Open => "Open",
             T::SecretSaved => "Saved; type to replace",
             T::SecretNotSet => "Not set",
             T::SecretWillBeRemoved => "Removed when you save",
@@ -296,6 +318,48 @@ impl Catalog for En {
                 "{n} queued recordings are addressed to it and will fail; delete them on the Status tab."
             )
         }
+    }
+
+    fn confirm(&self, action: ConfirmAction) -> String {
+        let s = |n: usize| if n == 1 { "" } else { "s" };
+        match action {
+            ConfirmAction::DeleteOne => {
+                "Delete this failed recording? It was never delivered and cannot be recovered."
+                    .into()
+            }
+            ConfirmAction::DeleteFailed { n } => format!(
+                "Delete {n} failed recording{}? They were never delivered and cannot be recovered.",
+                s(n)
+            ),
+            ConfirmAction::DeleteArchived => {
+                "Delete this archived note (its audio and transcript)?".into()
+            }
+            ConfirmAction::ClearArchive { n } => {
+                format!("Delete {n} archived note{} (audio and transcripts)?", s(n))
+            }
+            ConfirmAction::QuitWithWork { pending, recording } => {
+                let mut text = String::new();
+                if recording {
+                    text.push_str(
+                        "A recording is in progress; it is kept and sent after the next start. ",
+                    );
+                }
+                if pending > 0 {
+                    let verb = if pending == 1 { "waits" } else { "wait" };
+                    text.push_str(&format!(
+                        "{pending} recording{} {verb} to be sent; sending resumes at the next start. ",
+                        s(pending)
+                    ));
+                }
+                text.push_str("Quit anyway?");
+                text
+            }
+        }
+    }
+
+    fn archive_summary(&self, n: usize, size: &str) -> String {
+        let noun = if n == 1 { "note" } else { "notes" };
+        format!("{n} {noun}, {size}")
     }
 
     fn decimal_separator(&self) -> char {

@@ -1,6 +1,6 @@
 //! Polish texts (spec §6.8b; wording of the widget and tray from §6.7).
 
-use super::{Catalog, Lang, T, format_bytes};
+use super::{Catalog, ConfirmAction, Lang, T, format_bytes};
 use scribehook_core::audio::AudioError;
 use scribehook_core::errors::{ErrorClass, Stage};
 use scribehook_core::jobs::{FailureClass, JobState};
@@ -8,6 +8,24 @@ use scribehook_core::settings::MicGroup;
 use scribehook_core::validate::Problem;
 
 pub(super) struct Pl;
+
+/// Polish plural forms: "1 nagranie", "2 nagrania", "5 nagrań" (12–14 take the third).
+enum Plural {
+    One,
+    Few,
+    Many,
+}
+
+/// The plural form `n` takes.
+fn plural(n: usize) -> Plural {
+    if n == 1 {
+        Plural::One
+    } else if (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100)) {
+        Plural::Few
+    } else {
+        Plural::Many
+    }
+}
 
 impl Catalog for Pl {
     fn text(&self, key: T) -> &'static str {
@@ -163,6 +181,28 @@ impl Catalog for Pl {
             T::NotifyOnSuccess => "Powiadamiaj o dostarczeniu notatki",
             T::AboutHeading => "O programie",
             T::Version => "wersja",
+            T::QueueHeading => "Kolejka",
+            T::QueueEmpty => "Nic nie czeka na wysłanie.",
+            T::ColRecorded => "Nagrano",
+            T::ColLength => "Długość",
+            T::ColState => "Stan",
+            T::ColProblem => "Problem",
+            T::ColNextAttempt => "Następna próba",
+            T::DeleteAllFailed => "Usuń wszystkie z błędem",
+            T::ArchiveHeading => "Archiwum",
+            T::ArchiveOff => "Archiwum jest wyłączone.",
+            T::ArchiveEmpty => "Archiwum jest puste.",
+            T::ArchiveLoading => "Odczytywanie archiwum…",
+            T::ArchiveUnreadable => "Nie udało się odczytać archiwum.",
+            T::ArchiveDeleteFailed => "Nie udało się usunąć części notatek z archiwum.",
+            T::ColDelivered => "Dostarczono",
+            T::ClearArchive => "Wyczyść archiwum",
+            T::Refresh => "Odśwież",
+            T::Newer => "Nowsze",
+            T::Older => "Starsze",
+            T::OpenLog => "Otwórz dziennik",
+            T::OpenWorkFolder => "Otwórz folder roboczy",
+            T::Open => "Otwórz",
             T::SecretSaved => "Zapisano; wpisz, aby zastąpić",
             T::SecretNotSet => "Nie ustawiono",
             T::SecretWillBeRemoved => "Zostanie usunięte po zapisaniu",
@@ -291,19 +331,71 @@ impl Catalog for Pl {
     }
 
     fn jobs_of_deleted_destination(&self, n: usize) -> String {
-        let few = (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100));
-        if n == 1 {
-            "1 nagranie w kolejce jest kierowane do niego i zakończy się błędem; usuń je na karcie Stan."
-                .into()
-        } else if few {
-            format!(
+        match plural(n) {
+            Plural::One => "1 nagranie w kolejce jest kierowane do niego i zakończy się błędem; usuń je na karcie Stan."
+                .into(),
+            Plural::Few => format!(
                 "{n} nagrania w kolejce są kierowane do niego i zakończą się błędem; usuń je na karcie Stan."
-            )
-        } else {
-            format!(
+            ),
+            Plural::Many => format!(
                 "{n} nagrań w kolejce jest kierowanych do niego i zakończy się błędem; usuń je na karcie Stan."
-            )
+            ),
         }
+    }
+
+    fn confirm(&self, action: ConfirmAction) -> String {
+        match action {
+            ConfirmAction::DeleteOne => {
+                "Usunąć to nagranie z błędem? Nie zostało dostarczone i nie da się go odzyskać."
+                    .into()
+            }
+            ConfirmAction::DeleteFailed { n } => match plural(n) {
+                Plural::One => {
+                    "Usunąć 1 nagranie z błędem? Nie zostało dostarczone i nie da się go odzyskać."
+                        .into()
+                }
+                Plural::Few => format!(
+                    "Usunąć {n} nagrania z błędem? Nie zostały dostarczone i nie da się ich odzyskać."
+                ),
+                Plural::Many => format!(
+                    "Usunąć {n} nagrań z błędem? Nie zostały dostarczone i nie da się ich odzyskać."
+                ),
+            },
+            ConfirmAction::DeleteArchived => {
+                "Usunąć tę notatkę z archiwum (nagranie i transkrypcję)?".into()
+            }
+            ConfirmAction::ClearArchive { n } => match plural(n) {
+                Plural::One => "Usunąć 1 notatkę z archiwum (nagranie i transkrypcję)?".into(),
+                Plural::Few => format!("Usunąć {n} notatki z archiwum (nagrania i transkrypcje)?"),
+                Plural::Many => format!("Usunąć {n} notatek z archiwum (nagrania i transkrypcje)?"),
+            },
+            ConfirmAction::QuitWithWork { pending, recording } => {
+                let mut text = String::new();
+                if recording {
+                    text.push_str(
+                        "Trwa nagrywanie; zostanie zachowane i wysłane po następnym uruchomieniu. ",
+                    );
+                }
+                if pending > 0 {
+                    text.push_str(&match plural(pending) {
+                        Plural::One => "1 nagranie czeka na wysłanie; wysyłanie wznowi się po następnym uruchomieniu. ".to_string(),
+                        Plural::Few => format!("{pending} nagrania czekają na wysłanie; wysyłanie wznowi się po następnym uruchomieniu. "),
+                        Plural::Many => format!("{pending} nagrań czeka na wysłanie; wysyłanie wznowi się po następnym uruchomieniu. "),
+                    });
+                }
+                text.push_str("Zakończyć mimo to?");
+                text
+            }
+        }
+    }
+
+    fn archive_summary(&self, n: usize, size: &str) -> String {
+        let noun = match plural(n) {
+            Plural::One => "notatka",
+            Plural::Few => "notatki",
+            Plural::Many => "notatek",
+        };
+        format!("{n} {noun}, {size}")
     }
 
     fn decimal_separator(&self) -> char {
