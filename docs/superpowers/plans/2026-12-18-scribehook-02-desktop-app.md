@@ -660,7 +660,7 @@ pub fn system_prefers_dark() -> bool   // HKCU\Software\Microsoft\Windows\Curren
 
 ---
 
-### Task 20: README and app manual checks
+### Task 20: README and app manual checks — 🔄 in progress on `feat/desktop`
 
 **Files:** Modify `README.md`, `docs/manual-checks.md` (new section "Desktop app")
 
