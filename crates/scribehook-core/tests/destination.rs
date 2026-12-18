@@ -166,3 +166,79 @@ fn destination_serde_is_stable() {
         assert_eq!(serde_json::to_string(&k).unwrap(), format!("\"{s}\""));
     }
 }
+
+/// Exhaustive on purpose (no wildcard): a new variant forces an edit here and in `ALL`.
+fn variant_index(k: DestinationKind) -> usize {
+    match k {
+        DestinationKind::Generic => 0,
+        DestinationKind::Make => 1,
+        DestinationKind::Zapier => 2,
+        DestinationKind::N8n => 3,
+    }
+}
+
+#[test]
+fn all_lists_every_variant_exactly_once() {
+    let mut seen = [0; 4];
+    for k in DestinationKind::ALL {
+        seen[variant_index(k)] += 1;
+    }
+    assert_eq!(seen, [1; 4]);
+}
+
+#[test]
+fn kind_names_match_serde() {
+    for k in DestinationKind::ALL {
+        assert_eq!(
+            serde_json::to_string(&k).unwrap(),
+            format!("\"{}\"", k.as_str())
+        );
+        assert_eq!(k.as_str().parse::<DestinationKind>(), Ok(k));
+    }
+    assert!("nope".parse::<DestinationKind>().is_err());
+    assert!("Make".parse::<DestinationKind>().is_err());
+}
+
+#[test]
+fn destination_id_parse_and_display() {
+    let parsed = "make-1".parse::<DestinationId>().unwrap();
+    assert_eq!(parsed, id("make-1"));
+    assert_eq!(parsed.to_string(), "make-1");
+    assert!("Bad:Id".parse::<DestinationId>().is_err());
+    assert!(id("a") < id("b"));
+}
+
+#[test]
+fn host_matches_edge_cases() {
+    assert!(host_matches(
+        DestinationKind::Make,
+        &url("https://hook.make.com./x")
+    ));
+    assert!(host_matches(
+        DestinationKind::Make,
+        &url("https://make.com:8443/x")
+    ));
+    assert!(!host_matches(
+        DestinationKind::Make,
+        &url("https://1.2.3.4/x")
+    ));
+}
+
+#[test]
+fn invalid_destination_id_in_settings_is_recovered() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("settings.json");
+    let original = r#"{"active_destination":"Bad:Id"}"#;
+    std::fs::write(&p, original).unwrap();
+    let (s, backup) = scribehook_core::settings::load_or_recover(&p).unwrap();
+    assert_eq!(s, Settings::default());
+    let backup = backup.expect("backup path");
+    assert!(
+        backup
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains(".corrupt-")
+    );
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), original);
+}

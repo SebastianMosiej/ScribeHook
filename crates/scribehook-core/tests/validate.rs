@@ -438,3 +438,31 @@ fn url_secret_is_per_active_destination() {
     let p = validate(&s, &store(HTTPS), &FakeFs::default());
     assert_eq!(p, vec![Problem::WebhookUrlMissing]);
 }
+
+struct FailsOnDestinationSecret(MemoryStore);
+
+impl SecretStore for FailsOnDestinationSecret {
+    fn get(&self, k: &SecretKey) -> Result<Option<String>, SecretError> {
+        match k {
+            SecretKey::DestinationSecret(_) => Err(SecretError::Store("platform_failure")),
+            _ => self.0.get(k),
+        }
+    }
+    fn put(&self, k: &SecretKey, v: &str) -> Result<(), SecretError> {
+        self.0.put(k, v)
+    }
+    fn delete(&self, k: &SecretKey) -> Result<(), SecretError> {
+        self.0.delete(k)
+    }
+}
+
+#[test]
+fn destination_secret_store_error_is_not_reported_as_missing() {
+    let mut s = with_dest(DestinationKind::Make, "make-1");
+    s.destinations[0].auth = AuthMode::HeaderToken {
+        header: "x-make-apikey".into(),
+    };
+    let store = FailsOnDestinationSecret(store_for("make-1", "https://hook.make.com/abc"));
+    let p = validate(&s, &store, &FakeFs::default());
+    assert_eq!(p, vec![Problem::SecretStoreUnavailable]);
+}

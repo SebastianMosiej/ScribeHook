@@ -200,6 +200,14 @@ mod tests {
     }
 
     #[test]
+    fn api_key_target_name_is_stable() {
+        assert_eq!(
+            target_name("ScribeHook", &SecretKey::ElevenLabsApiKey),
+            "ScribeHook:elevenlabs_api_key"
+        );
+    }
+
+    #[test]
     fn target_name_is_stable() {
         assert_eq!(
             target_name(

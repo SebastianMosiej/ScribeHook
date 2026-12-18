@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// Stable slug naming a destination, `^[a-z0-9][a-z0-9-]{0,31}$`.
 /// No `:` is allowed because the id is embedded in Credential Manager account names.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct DestinationId(String);
 
@@ -15,13 +15,17 @@ pub struct InvalidDestinationId;
 
 impl DestinationId {
     pub fn new(s: &str) -> Option<Self> {
+        s.parse().ok()
+    }
+
+    fn parse(s: &str) -> Result<Self, InvalidDestinationId> {
         let bytes = s.as_bytes();
         let ok = (1..=32).contains(&bytes.len())
             && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
             && bytes[1..]
                 .iter()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
-        ok.then(|| Self(s.to_owned()))
+        ok.then(|| Self(s.to_owned())).ok_or(InvalidDestinationId)
     }
 
     pub fn as_str(&self) -> &str {
@@ -34,10 +38,23 @@ impl DestinationId {
     }
 }
 
+impl std::str::FromStr for DestinationId {
+    type Err = InvalidDestinationId;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl std::fmt::Display for DestinationId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 impl TryFrom<String> for DestinationId {
     type Error = InvalidDestinationId;
     fn try_from(s: String) -> Result<Self, Self::Error> {
-        Self::new(&s).ok_or(InvalidDestinationId)
+        Self::parse(&s)
     }
 }
 
@@ -58,8 +75,8 @@ pub enum DestinationKind {
 
 /// How a payload becomes the request body.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
 pub enum PayloadFormat {
+    // Explicit: snake_case would give "scribe_hook_v1".
     #[serde(rename = "scribehook_v1")]
     ScribeHookV1,
 }
@@ -99,6 +116,16 @@ impl DestinationKind {
         DestinationKind::N8n,
     ];
 
+    /// Stable lowercase name; identical to the serde name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DestinationKind::Generic => "generic",
+            DestinationKind::Make => "make",
+            DestinationKind::Zapier => "zapier",
+            DestinationKind::N8n => "n8n",
+        }
+    }
+
     /// THE preset table: adding a platform is one variant and one row here.
     pub fn preset(self) -> Preset {
         match self {
@@ -126,6 +153,21 @@ impl DestinationKind {
     }
 }
 
+/// An unknown destination kind name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("unknown destination kind")]
+pub struct UnknownDestinationKind;
+
+impl std::str::FromStr for DestinationKind {
+    type Err = UnknownDestinationKind;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.as_str() == s)
+            .ok_or(UnknownDestinationKind)
+    }
+}
+
 impl Destination {
     pub fn from_preset(id: DestinationId, kind: DestinationKind, name: &str) -> Self {
         let preset = kind.preset();
@@ -149,6 +191,7 @@ pub fn host_matches(kind: DestinationKind, url: &url::Url) -> bool {
     let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
         return false;
     };
+    let host = host.strip_suffix('.').unwrap_or(&host);
     hosts.iter().any(|h| {
         let h = h.to_ascii_lowercase();
         host == h
