@@ -8,8 +8,10 @@ audio capture, the pipeline or delivery, and again for the desktop app.
 - A USB microphone, your ElevenLabs API key, and Python 3 for the local webhook.
 - Shell: PowerShell (5.1 or 7). `cmd` is not supported.
 - Build the CLI once in `<repo>`: `cargo build --release -p scribehook-dev`.
-- Use a separate data root so your real data is never touched, and define two small
-  wrappers (full exe path, no `--secret-service`, so the safe default applies):
+- Without `--data-root` the CLI uses a development data root,
+  `%LOCALAPPDATA%\ScribeHook-dev`, never the app's `%LOCALAPPDATA%\ScribeHook`. These
+  checks go further and use a throwaway root under `%TEMP%`. Define two small wrappers
+  (full exe path, no `--secret-service`, so the safe default applies):
 
   ```powershell
   $exe  = "<repo>\target\release\scribehook-dev.exe"
@@ -35,6 +37,9 @@ audio capture, the pipeline or delivery, and again for the desktop app.
   level. Privacy caps always apply on top of it: WASAPI stays off, and the HTTP, TLS and
   credential-store crates stay at `warn`, so device names and URLs are not logged.
   Remove it with `Remove-Item Env:RUST_LOG`.
+- Never run `run` while `record` is recording in the same data root: `run` would treat
+  the live recording as a crashed one and repair, send and remove it while it is still
+  being written. Nothing locks the data root yet.
 - Ctrl+C in `run` exits between jobs; it does not interrupt a request that is already in
   flight.
 

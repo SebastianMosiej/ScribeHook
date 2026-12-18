@@ -6,12 +6,17 @@ use clap::builder::PossibleValuesParser;
 use clap::{Args, Parser, Subcommand};
 use scribehook_core::destination::{DestinationId, DestinationKind};
 use scribehook_core::secrets::{DEV_SERVICE, SecretKey, SecretNameError};
+use scribehook_core::settings;
+
+/// Folder name of the CLI's default data root, next to the app's.
+pub const DEV_DATA_DIR: &str = "ScribeHook-dev";
 
 #[derive(Parser)]
 #[command(name = "scribehook-dev", version, about)]
 pub struct Cli {
-    /// Data root holding settings.json, jobs, archive and logs
-    /// (default: the per-user ScribeHook data directory).
+    /// Data root holding settings.json, jobs, archive and logs. The default is a
+    /// development root (ScribeHook-dev in the per-user local app data folder), never the
+    /// app's own.
     #[arg(long, global = true, value_name = "DIR")]
     pub data_root: Option<PathBuf>,
 
@@ -22,6 +27,15 @@ pub struct Cli {
 
     #[command(subcommand)]
     pub command: Command,
+}
+
+impl Cli {
+    /// `--data-root`, or the development root.
+    pub fn root(&self) -> PathBuf {
+        self.data_root
+            .clone()
+            .unwrap_or_else(|| settings::data_root_named(DEV_DATA_DIR))
+    }
 }
 
 #[derive(Subcommand)]
@@ -120,6 +134,16 @@ pub enum DestinationsAction {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn data_root_defaults_to_the_dev_root() {
+        let cli = Cli::try_parse_from(["scribehook-dev", "validate"]).unwrap();
+        assert_eq!(cli.root(), settings::data_root_named(DEV_DATA_DIR));
+        assert_ne!(cli.root(), settings::data_root());
+        let cli = Cli::try_parse_from(["scribehook-dev", "--data-root", "elsewhere", "validate"])
+            .unwrap();
+        assert_eq!(cli.root(), PathBuf::from("elsewhere"));
+    }
 
     #[test]
     fn grammar_is_consistent() {

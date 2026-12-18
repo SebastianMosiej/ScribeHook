@@ -34,5 +34,8 @@ hardware or Credential Manager are `#[ignore]`d (the latter use a throwaway
 cargo run -p scribehook-dev -- --help
 ```
 
-The CLI keeps its secrets in a development Credential Manager service, never the app's.
+The CLI has safe development defaults: its data (settings, jobs, archive, logs) goes to
+`%LOCALAPPDATA%\ScribeHook-dev` unless you pass `--data-root`, and its secrets to the
+`ScribeHook-dev` Credential Manager service unless you pass `--secret-service`. It never
+touches the app's own data or secrets by default.
 Hardware and network scenarios are in [docs/manual-checks.md](docs/manual-checks.md).

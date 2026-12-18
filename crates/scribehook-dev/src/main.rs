@@ -15,7 +15,6 @@ use anyhow::Result;
 use clap::Parser;
 use scribehook_core::logging::init_logging;
 use scribehook_core::paths::log_dir_in;
-use scribehook_core::settings;
 
 use cli::{Cli, Command, DevicesAction};
 use ctx::Ctx;
@@ -23,8 +22,7 @@ use ctx::Ctx;
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
-    let root = cli.data_root.unwrap_or_else(settings::data_root);
-    let ctx = Ctx::new(root, &cli.secret_service);
+    let ctx = Ctx::new(cli.root(), &cli.secret_service);
     let _log_guard = match init_logging(&log_dir_in(&ctx.root)) {
         Ok(g) => Some(g),
         Err(e) => {
