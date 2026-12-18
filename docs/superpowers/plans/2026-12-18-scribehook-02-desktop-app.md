@@ -371,7 +371,7 @@ Layout: a left tab list (`MainTab`), a top banner with **all problems at once** 
 
 ---
 
-### Task 12: Microphones tab — 🔄 in progress on `feat/desktop`
+### Task 12: Microphones tab — ✅ done: `2ff51c6`, `0b30f3c`, `c840187`, `7c565b3`, `3e6f6fd` on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/ui/tab_mics.rs`, `ui/mic_list.rs`; Test unit tests in `mic_list.rs`
 
@@ -386,9 +386,9 @@ pub fn set_group(mics: &mut Vec<MicEntry>, id: &str, g: MicGroup)           // �
 ```
 A `LevelMonitor` (Task 3) runs only while this tab is visible and the window is shown (start on enter, drop on leave/hide; on `DevicesListed` with a changed id set, drop and restart it, since its device list is fixed). A `None` level right after start means "opening": show an empty bar, not an error. The tab shows a level bar per connected device. An empty name falls back to a translated "Unnamed device" label (Task 13 contract).
 **As built:** the window gets a `WindowView { lang, theme, hotkey_issue, shown, recording, queue, devices }` (copies taken under a short snapshot read lock, not a whole-snapshot clone) instead of `TabCtx`; later tabs add the fields they need (see the notes below). Per-tab state lives in `MainWindow` (`mics: MicsTab`). There is no `on_show`: the monitor starts lazily in `draw` when `shown && !recording` (`shown` = visible and not minimised, `win::is_shown`, tracked per pass in `App::track_root_visibility`, which calls `MainWindow::on_hide`). It also pauses while a recording is starting, live or saved, so the recorder has the microphones alone. A restart happens only when the sorted id set changes; a stopped monitor is dropped on a `level-stop` thread (its drop joins the capture thread). Editing the list first drops repeated ids (the first entry, which already decides the group, stays). `move_up`/`move_down` take `&mut Vec<MicEntry>`. Newly seen devices and names go into the draft and its base via `rebase` (not an edit) and reach `settings.json` with the next Save (Task 18 `persist_saved` writes them sooner). The device list in the snapshot is refreshed on every listing; a failed listing keeps the last one; it can be stale while a recording runs (`DeviceChanged` is deferred then).
-- [ ] **Step 1:** Tests: `rows_list_preferred_then_neutral_then_blocked_and_keep_unplugged`; `move_up_down_only_within_preferred`; `set_group_preferred_appends_last`; `unblocking_makes_neutral`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** Commit `Add microphones tab with groups, order and live levels`.
+- [x] **Step 1:** Tests: `rows_list_preferred_then_neutral_then_blocked_and_keep_unplugged`; `move_up_down_only_within_preferred`; `set_group_preferred_appends_last`; `unblocking_makes_neutral`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5:** Commit `Add microphones tab with groups, order and live levels`.
 
 ---
 
