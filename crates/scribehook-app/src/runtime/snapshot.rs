@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
+use scribehook_core::audio::DeviceInfo;
 use scribehook_core::destination::DestinationId;
 use scribehook_core::errors::StageError;
 use scribehook_core::jobs::{FailureClass, Job, JobId, JobState};
@@ -107,4 +108,6 @@ pub struct UiSnapshot {
     /// The folder holding the queue (moves with a relocation); `None` until the pipeline
     /// first reports.
     pub store_root: Option<PathBuf>,
+    /// Connected microphones, as the controller thread last listed them.
+    pub devices: Vec<DeviceInfo>,
 }

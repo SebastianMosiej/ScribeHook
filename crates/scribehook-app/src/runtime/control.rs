@@ -341,6 +341,11 @@ impl ControlLoop {
                     tracing::warn!(error = ?e, "could not list microphones");
                     Vec::new()
                 });
+                // The Microphones tab shows them without listing on the UI thread.
+                if let Ok(mut s) = self.deps.snapshot.write() {
+                    s.devices = devices.clone();
+                }
+                (self.deps.repaint)();
                 return Some(Input::DevicesListed(devices));
             }
             Effect::CheckFreeSpace => {

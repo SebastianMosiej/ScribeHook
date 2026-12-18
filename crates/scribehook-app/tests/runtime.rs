@@ -176,6 +176,14 @@ fn hotkey_records_and_enqueues_the_job() {
 }
 
 #[test]
+fn listed_devices_reach_the_snapshot() {
+    let rig = Rig::new();
+    rig.input(Input::DeviceChanged);
+    let want = devices().unwrap();
+    rig.wait_snapshot(|s| s.devices == want);
+}
+
+#[test]
 fn discard_removes_the_job_directory() {
     let rig = Rig::new();
     rig.input(Input::Hotkey);
