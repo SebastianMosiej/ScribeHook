@@ -399,7 +399,7 @@ pub fn pcm_data_range(path:&Path) -> io::Result<(u64,u64)> // (offset, len) of t
 
 ---
 
-### Task 13: Microphone selection + device enumeration — 🔄 in progress on `feat/core`
+### Task 13: Microphone selection + device enumeration — ✅ done: `c8427df`, `daf996e` on `feat/core`
 
 **Files:** Create `src/audio/select.rs`, `src/audio/devices.rs`; Test `tests/select.rs`
 
@@ -411,9 +411,12 @@ pub enum Selection { Use(DeviceInfo), NoPreferred { connected: Vec<(DeviceInfo, 
 pub fn select_device(mics:&[MicEntry], connected:&[DeviceInfo]) -> Selection
    // first Preferred (Vec order) that is connected; otherwise NoPreferred listing every connected device with its group (unknown id → Neutral). Neutral/Blocked never selected.
 pub fn merge_known(mics:&mut Vec<MicEntry>, connected:&[DeviceInfo]) // add unseen devices as Neutral; refresh last_name; never reorder/remove
+// added in review: AudioError (audio/mod.rs, #[non_exhaustive], Clone+Eq, codes): DeviceNotFound, Backend{op:&'static str, code:i32 HRESULT} — Task 14 adds
+// variants (keep Clone+Eq) and reuses pub(super) devices::{hresult, backend, backend_code}; enumeration on a scoped MTA thread (balanced deinitialize);
+// match by id only; duplicate id → first entry/occurrence wins (both in mics and connected); empty name = unreadable (UI fallback label).
 ```
-- [ ] **Step 1:** Tests: `first_connected_preferred_wins` (pref [A,B], connected [B,C] → B); `blocked_never_used`; `neutral_never_auto_used` (only neutral connected → NoPreferred with group Neutral); `unknown_device_reported_neutral`; `merge_adds_new_as_neutral_and_updates_names`; `list_devices_smoke` `#[ignore]` (real hardware).
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add microphone groups selection and WASAPI enumeration`.
+- [x] **Step 1:** Tests: `first_connected_preferred_wins` (pref [A,B], connected [B,C] → B); `blocked_never_used`; `neutral_never_auto_used` (only neutral connected → NoPreferred with group Neutral); `unknown_device_reported_neutral`; `merge_adds_new_as_neutral_and_updates_names`; `list_devices_smoke` `#[ignore]` (real hardware).
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add microphone groups selection and WASAPI enumeration`.
 
 ---
 
