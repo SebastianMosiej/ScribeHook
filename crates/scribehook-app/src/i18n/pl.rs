@@ -67,6 +67,32 @@ impl Catalog for Pl {
             T::SaveCleanupFailed => {
                 "Ustawienia zapisano, ale usunięty sekret nadal jest w Menedżerze poświadczeń Windows"
             }
+            T::KindGeneric => "Webhook ogólny",
+            T::DestActive => "aktywne",
+            T::DestNewName => "Nazwa nowego miejsca docelowego",
+            T::DestName => "Nazwa",
+            T::DestKind => "Typ",
+            T::WebhookUrl => "Adres URL webhooka",
+            T::AuthModeLabel => "Uwierzytelnianie",
+            T::AuthNone => "Brak",
+            T::AuthHmac => "Podpis HMAC",
+            T::AuthHeaderToken => "Token w nagłówku",
+            T::AuthHeaderName => "Nazwa nagłówka",
+            T::SigningSecret => "Sekret podpisu",
+            T::AuthToken => "Token",
+            T::SetActive => "Ustaw jako aktywne",
+            T::ConfirmDeleteDestination => "Usunąć to miejsce docelowe?",
+            T::DeleteActiveRefused => {
+                "Nie można usunąć aktywnego miejsca docelowego; najpierw ustaw jako aktywne inne"
+            }
+            T::SaveBeforeTest => "Zapisz zmiany, aby przetestować to miejsce docelowe",
+            T::TestSending => "Wysyłanie…",
+            T::TestDelivered => "OK (HTTP 2xx)",
+            T::SecretSaved => "Zapisany; wpisz, aby zastąpić",
+            T::SecretNotSet => "Nie ustawiono",
+            T::SecretWillBeRemoved => "Zostanie usunięty po zapisaniu",
+            T::SecretRemove => "Usuń",
+            T::SecretKeep => "Zachowaj",
             T::MicsHint => {
                 "Nagrywanie używa pierwszego podłączonego preferowanego mikrofonu, licząc od góry"
             }

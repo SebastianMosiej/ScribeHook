@@ -19,6 +19,8 @@ use crate::hotkey::HotkeyIssue;
 use crate::i18n::{self, Lang, T};
 use crate::theme::Theme;
 use crate::ui::draft::{Draft, DraftSecretView, SecretEdits};
+use crate::ui::secret_field::StoredSecrets;
+use crate::ui::tab_destinations::DestinationsTab;
 use crate::ui::tab_mics::MicsTab;
 use scribehook_core::audio::DeviceInfo;
 use scribehook_core::pipeline::QueueSummary;
@@ -164,6 +166,10 @@ pub struct MainWindow {
     last_request: u64,
     /// The Microphones tab (its level monitor).
     mics: MicsTab,
+    /// The Destinations tab (selection, pending test).
+    dests: DestinationsTab,
+    /// Which secrets are saved, for the secret fields.
+    stored: StoredSecrets,
     /// Id of the request `problems` answers (0: none yet, they belong to the saved
     /// settings).
     answered: u64,
@@ -180,6 +186,7 @@ impl MainWindow {
     ) -> Self {
         let (requests, request_rx) = crossbeam_channel::unbounded::<Request>();
         let (result_tx, results) = crossbeam_channel::unbounded();
+        let stored = StoredSecrets::new(secrets.clone());
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new()
             .name(VALIDATE_THREAD.into())
@@ -213,6 +220,8 @@ impl MainWindow {
             last_request: 0,
             answered: 0,
             mics: MicsTab::default(),
+            dests: DestinationsTab::default(),
+            stored,
         }
     }
 
@@ -229,8 +238,10 @@ impl MainWindow {
         self.mics.stop();
     }
 
-    /// Shows `problems` (of the settings just saved).
+    /// Shows `problems` (of the settings just saved); the saved secrets may have
+    /// changed too.
     pub fn set_problems(&mut self, problems: Vec<Problem>) {
+        self.stored.forget();
         self.problems = problems;
         self.answered = self.last_request;
     }
@@ -345,11 +356,18 @@ impl MainWindow {
                     self.mics
                         .draw(ui, &mut self.draft, devices, measure, lang, theme);
                 }
+                MainTab::Destinations => {
+                    self.dests.draw(
+                        ui,
+                        &mut self.draft,
+                        &self.problems,
+                        &mut self.stored,
+                        lang,
+                        theme,
+                    );
+                }
                 // Not built yet.
-                MainTab::Transcription
-                | MainTab::Destinations
-                | MainTab::Storage
-                | MainTab::General => {}
+                MainTab::Transcription | MainTab::Storage | MainTab::General => {}
             }
         });
         // After the panels, so this frame's edits are seen now.

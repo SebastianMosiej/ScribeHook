@@ -86,6 +86,12 @@ keys! {
     SettingsUnreadable,
     // Microphones tab
     MicsHint, MicPrefer, MicMakeNeutral, MicBlock, MicUnblock, MoveUp, MoveDown, MicDisconnected,
+    // Destinations tab
+    KindGeneric, DestActive, DestNewName, DestName, DestKind, WebhookUrl, AuthModeLabel,
+    AuthNone, AuthHmac, AuthHeaderToken, AuthHeaderName, SigningSecret, AuthToken, SetActive,
+    ConfirmDeleteDestination, DeleteActiveRefused, SaveBeforeTest, TestSending, TestDelivered,
+    // Secret fields
+    SecretSaved, SecretNotSet, SecretWillBeRemoved, SecretRemove, SecretKeep,
 }
 
 /// Everything one language provides. A new key or core code is added to every language
@@ -149,6 +155,20 @@ pub fn failure(lang: Lang, f: FailureClass) -> &'static str {
 /// An audio failure.
 pub fn audio_error(lang: Lang, e: &AudioError) -> String {
     catalog(lang).audio_error(e)
+}
+
+/// Display name of a destination kind (platform names are not translated).
+pub fn destination_kind(
+    lang: Lang,
+    k: scribehook_core::destination::DestinationKind,
+) -> &'static str {
+    use scribehook_core::destination::DestinationKind as K;
+    match k {
+        K::Generic => t(lang, T::KindGeneric),
+        K::Make => "Make",
+        K::Zapier => "Zapier",
+        K::N8n => "n8n",
+    }
 }
 
 /// A microphone group name.

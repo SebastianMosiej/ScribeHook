@@ -4,5 +4,7 @@ pub mod destination_list;
 pub mod draft;
 pub mod main_window;
 pub mod mic_list;
+pub mod secret_field;
+pub mod tab_destinations;
 pub mod tab_mics;
 pub mod widget;

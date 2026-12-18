@@ -67,6 +67,32 @@ impl Catalog for En {
             T::SaveCleanupFailed => {
                 "The settings were saved, but a removed secret is still in Windows Credential Manager"
             }
+            T::KindGeneric => "Generic webhook",
+            T::DestActive => "active",
+            T::DestNewName => "Name of the new destination",
+            T::DestName => "Name",
+            T::DestKind => "Type",
+            T::WebhookUrl => "Webhook URL",
+            T::AuthModeLabel => "Authentication",
+            T::AuthNone => "None",
+            T::AuthHmac => "HMAC signature",
+            T::AuthHeaderToken => "Token in a header",
+            T::AuthHeaderName => "Header name",
+            T::SigningSecret => "Signing secret",
+            T::AuthToken => "Token",
+            T::SetActive => "Make active",
+            T::ConfirmDeleteDestination => "Delete this destination?",
+            T::DeleteActiveRefused => {
+                "The active destination cannot be deleted; make another one active first"
+            }
+            T::SaveBeforeTest => "Save the changes to test this destination",
+            T::TestSending => "Sending…",
+            T::TestDelivered => "OK (HTTP 2xx)",
+            T::SecretSaved => "Saved; type to replace",
+            T::SecretNotSet => "Not set",
+            T::SecretWillBeRemoved => "Removed when you save",
+            T::SecretRemove => "Remove",
+            T::SecretKeep => "Keep",
             T::MicsHint => {
                 "Recording uses the first connected preferred microphone, counting from the top"
             }
