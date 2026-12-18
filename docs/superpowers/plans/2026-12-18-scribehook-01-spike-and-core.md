@@ -253,7 +253,7 @@ impl JobStore {
 
 ---
 
-### Task 7: Webhook payload + HMAC
+### Task 7: Webhook payload + HMAC — ✅ done: `4e825a8` on `feat/core`
 
 **Files:** Create `src/payload.rs`; Test `tests/payload.rs`
 
@@ -269,8 +269,8 @@ pub fn build_payload(job:&Job, source:&str) -> Payload  // field order exactly a
 pub fn sign(secret:&[u8], unix_ts:i64, body:&[u8]) -> String  // "sha256=" + lowercase hex(HMAC_SHA256(secret, "{ts}." + body))
 pub fn encode(format: PayloadFormat, p:&Payload) -> Vec<u8>  // ONE match over PayloadFormat (§6.4a); ScribeHookV1 = serde_json bytes of Payload
 ```
-- [ ] **Step 1:** Tests: `field_order_and_formats` (serialize → string starts with `{"text":` and keys appear in the order above; `timestamp=="2026-12-18 10:00:00"`, `recorded_at=="2026-12-18T10:00:00+01:00"`, `duration_sec==12` for 12_999 ms); `payload_roundtrips_polish_and_emoji` (text `Zażółć "cyt" \ ą😀\nlinia2` → `serde_json::from_slice` gives identical text); `test_flag_omitted_when_none`; `encode_v1_equals_serde_json`; `hmac_vector`: `sign(b"test-secret", 1766052000, "{\"text\":\"Zażółć\"}".as_bytes()) == "sha256=e022f45b8b5dd13efcc4d96b0ac53a97dca12c077424965f76db87eb5006ee4b"`.
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add webhook payload and HMAC signing`.
+- [x] **Step 1:** Tests: `field_order_and_formats` (serialize → string starts with `{"text":` and keys appear in the order above; `timestamp=="2026-12-18 10:00:00"`, `recorded_at=="2026-12-18T10:00:00+01:00"`, `duration_sec==12` for 12_999 ms); `payload_roundtrips_polish_and_emoji` (text `Zażółć "cyt" \ ą😀\nlinia2` → `serde_json::from_slice` gives identical text); `test_flag_omitted_when_none`; `encode_v1_equals_serde_json`; `hmac_vector`: `sign(b"test-secret", 1766052000, "{\"text\":\"Zażółć\"}".as_bytes()) == "sha256=e022f45b8b5dd13efcc4d96b0ac53a97dca12c077424965f76db87eb5006ee4b"`.
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add webhook payload and HMAC signing`.
 
 ---
 
@@ -301,6 +301,7 @@ Request: multipart fields `model_id`, `file_format` (`pcm_s16le_16` for RawPcm16
 pub struct HttpSink;   // serves every DestinationKind in v1 ("POST body, 2xx = success")
 impl HttpSink { pub fn new(url: String, format: PayloadFormat, auth: AuthMode, secret: Option<String>) -> Self }
 pub fn build_sink(d: &Destination, secrets: &dyn SecretStore) -> Result<Arc<dyn Sink>, StageError> // THE factory: one match on kind (all → HttpSink in v1); missing URL / required secret → StageError{class: Config}
+// carried from Task 7 review: add `payload::test_payload(source:&str, now: DateTime<FixedOffset>) -> Payload` (test: Some(true), fresh v7 id, placeholder text) — the ONE test-payload builder used by `destinations test` (Task 15) and Plan 2's Test button; an empty HMAC secret → Config
 #[async_trait] pub trait SinkResolver: Send + Sync { async fn sink_for(&self, id:&DestinationId) -> Result<Arc<dyn Sink>, StageError>; } // unknown id → Config
 pub struct SettingsSinkResolver; // reads the current Settings + SecretStore and calls build_sink
 ```
