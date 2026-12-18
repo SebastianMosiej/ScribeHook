@@ -167,7 +167,7 @@ Payload (zgodny wstecznie z prototypem – pierwsze cztery pola bez zmian):
 ### 6.5 Sekrety i prywatność
 - Klucz ElevenLabs, URL webhooka i sekret HMAC w **Windows Credential Manager** (crate `keyring`), nigdy w `settings.json`.
 - Logi: nigdy sekrety, nigdy treść transkrypcji; URL webhooka maskowany (tylko host).
-- Audio i transkrypcje tylko w `%LOCALAPPDATA%\ScribeHook` (ACL per użytkownik), usuwane po dostarczeniu. Szyfrowanie plików audio na dysku – poza zakresem (opcja na później).
+- Audio i transkrypcje tylko w `%LOCALAPPDATA%\ScribeHook` (ACL per użytkownik); po dostarczeniu usuwane albo przenoszone do archiwum z limitem (§6.2a, §6.8a). Archiwum oznacza świadome przechowywanie treści notatek na dysku. Szyfrowanie plików audio na dysku – poza zakresem (opcja na później).
 - HTTPS wymuszony dla ElevenLabs; dla webhooka ostrzeżenie w ustawieniach przy `http://`.
 
 ### 6.6 Ustawienia i pierwsze uruchomienie
