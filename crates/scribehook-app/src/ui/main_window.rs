@@ -23,7 +23,9 @@ use crate::ui::draft::{Draft, DraftSecretView, SecretEdits};
 use crate::ui::secret_field::StoredSecrets;
 use crate::ui::tab_destinations::{DestinationsTab, DestinationsView};
 use crate::ui::tab_mics::MicsTab;
+use crate::ui::tab_storage::{self, StorageAction, StorageView};
 use crate::ui::tab_transcription::{TranscriptionTab, TranscriptionView};
+use crate::win::Hwnd;
 use std::collections::BTreeMap;
 
 use scribehook_core::audio::DeviceInfo;
@@ -137,6 +139,19 @@ pub struct WindowView<'a> {
     pub waiting: &'a BTreeMap<DestinationId, usize>,
     /// The controller thread (the transcription test).
     pub to_control: &'a Sender<ControlMsg>,
+    /// The window itself, as the owner of the dialogs it opens.
+    pub owner: Option<Hwnd>,
+    /// A queue move started by a save, if one runs or waits.
+    pub moving: Option<MoveState>,
+}
+
+/// Where a queue move started by a save stands (§6.8a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveState {
+    /// The queue is being moved.
+    Moving,
+    /// Refused during a recording: the move runs when the recording ends.
+    AfterRecording,
 }
 
 /// What the window asks the app to do.
@@ -144,6 +159,8 @@ pub struct WindowView<'a> {
 pub enum WindowAction {
     /// Save the draft.
     Save,
+    /// Give up a queue move that waits for the recording to end.
+    CancelMove,
 }
 
 /// A validation request: the draft as it was, numbered.
@@ -302,6 +319,8 @@ impl MainWindow {
             devices,
             waiting,
             to_control,
+            owner,
+            moving,
         } = view;
         let mut action = None;
         egui::Panel::left("main_tabs")
@@ -340,7 +359,8 @@ impl MainWindow {
         });
         egui::Panel::bottom("main_save").show(ui, |ui| {
             ui.horizontal(|ui| {
-                let dirty = self.draft.is_dirty();
+                // While the queue moves, the save it belongs to is not finished.
+                let dirty = self.draft.is_dirty() && moving.is_none();
                 if ui
                     .add_enabled(dirty, egui::Button::new(i18n::t(lang, T::Save)))
                     .clicked()
@@ -394,8 +414,22 @@ impl MainWindow {
                     self.transcription
                         .draw(ui, &mut self.draft, &mut self.stored, view);
                 }
+                MainTab::Storage => {
+                    let view = StorageView {
+                        problems: &self.problems,
+                        moving,
+                        owner,
+                        lang,
+                        theme,
+                    };
+                    if tab_storage::draw(ui, &mut self.draft, view)
+                        == Some(StorageAction::CancelMove)
+                    {
+                        action = Some(WindowAction::CancelMove);
+                    }
+                }
                 // Not built yet.
-                MainTab::Storage | MainTab::General => {}
+                MainTab::General => {}
             }
         });
         // After the panels, so this frame's edits are seen now.

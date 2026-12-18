@@ -75,6 +75,61 @@ pub fn open_folder(dir: &std::path::Path) {
     }
 }
 
+/// Asks for a folder with the shell's folder picker, modal to `owner`, opening at `start`
+/// (if it exists). `None` when the user cancels or the picker cannot be shown (logged).
+/// Call it on the UI thread: the picker runs its own message loop until it closes.
+pub fn pick_folder(owner: Option<Hwnd>, start: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::Win32::Foundation::ERROR_CANCELLED;
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
+        SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    };
+    use windows::core::PCWSTR;
+
+    let pick = || -> windows::core::Result<Option<std::path::PathBuf>> {
+        // SAFETY: COM calls on an initialised thread; every pointer passed outlives its
+        // call, and the returned display name is freed exactly once.
+        unsafe {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+            let wide: Vec<u16> = start.as_os_str().encode_wide().chain([0]).collect();
+            // A start folder that does not exist simply leaves the picker's own default.
+            if let Ok(item) =
+                SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+            {
+                let _ = dialog.SetFolder(&item);
+            }
+            if let Err(e) = dialog.Show(owner.map(Hwnd::raw)) {
+                if e.code() == ERROR_CANCELLED.to_hresult() {
+                    return Ok(None);
+                }
+                return Err(e);
+            }
+            let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = std::ffi::OsString::from_wide(name.as_wide());
+            CoTaskMemFree(Some(name.0 as *const core::ffi::c_void));
+            Ok(Some(path.into()))
+        }
+    };
+    // SAFETY: balanced below; on a thread already initialised (eframe's) it only counts.
+    let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let picked = pick();
+    if init.is_ok() {
+        // SAFETY: pairs the successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
+    picked
+        .inspect_err(|e| tracing::warn!(code = e.code().0, "folder picker unavailable"))
+        .ok()
+        .flatten()
+}
+
 /// Hides the window (no activation change).
 pub fn hide(h: Hwnd) {
     // SAFETY: as in `show_no_activate`.

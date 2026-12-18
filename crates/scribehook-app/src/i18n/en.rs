@@ -121,6 +121,30 @@ impl Catalog for En {
             T::TestNoAudio => "No audio was recorded",
             T::TestTempFolder => "The temporary folder for the test could not be created",
             T::TestCancelled => "Cancelled",
+            T::WorkFolder => "Working folder",
+            T::ArchiveFolder => "Archive folder",
+            T::ChangeFolder => "Change…",
+            T::ArchiveEnabled => "Keep delivered notes in the archive",
+            T::ArchiveMaxDays => "Keep for at most",
+            T::ArchiveMaxEntries => "Keep at most",
+            T::Days => "days",
+            T::Notes => "notes",
+            T::NoLimitHint => {
+                "0 = no limit. A note leaves the archive when either limit is reached."
+            }
+            T::DiskWarnBelow => "Warn when free space is below",
+            T::BlockModeLabel => "Block recording when free space is below",
+            T::BlockFixed => "A fixed amount",
+            T::BlockFromLimit => "Twice the longest recording at this quality",
+            T::BlockComputed => "Recording is blocked below",
+            T::MovingQueue => "Moving the queue to the new folder…",
+            T::MoveAfterRecording => {
+                "The queue moves to the new folder when the recording ends; the settings are saved then."
+            }
+            T::MoveFailed => "The queue could not be moved; the working folder was not changed.",
+            T::WorkDirRejected => {
+                "This folder cannot hold the queue: it is not writable or it is on a network drive."
+            }
             T::SecretSaved => "Saved; type to replace",
             T::SecretNotSet => "Not set",
             T::SecretWillBeRemoved => "Removed when you save",

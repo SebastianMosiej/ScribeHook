@@ -96,6 +96,10 @@ keys! {
     MaxRecording, Minutes, TestTranscription, TestTranscriptionHint, TestRecording,
     TestTranscribing, TranscriptHeading, TestBusy, TestNoMicrophone, TestNoAudio,
     TestTempFolder, TestCancelled,
+    // Storage tab
+    WorkFolder, ArchiveFolder, ChangeFolder, ArchiveEnabled, ArchiveMaxDays, ArchiveMaxEntries,
+    Days, Notes, NoLimitHint, DiskWarnBelow, BlockModeLabel, BlockFixed, BlockFromLimit,
+    BlockComputed, MovingQueue, MoveAfterRecording, MoveFailed, WorkDirRejected,
     // Secret fields
     SecretSaved, SecretNotSet, SecretWillBeRemoved, SecretRemove, SecretKeep,
 }

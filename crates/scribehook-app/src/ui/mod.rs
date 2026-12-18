@@ -7,6 +7,7 @@ pub mod mic_list;
 pub mod secret_field;
 pub mod tab_destinations;
 pub mod tab_mics;
+pub mod tab_storage;
 pub mod tab_transcription;
 pub mod widget;
 pub mod widgets;

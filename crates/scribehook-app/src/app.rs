@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use eframe::egui;
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use scribehook_core::audio::capture::WasapiSource;
@@ -23,7 +23,7 @@ use scribehook_core::clock::SystemClock;
 use scribehook_core::disk::{self, DiskStatus};
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::logging::init_logging;
-use scribehook_core::paths::{RealFsProbe, default_log_dir, default_work_dir};
+use scribehook_core::paths::{FsProbe, RealFsProbe, default_log_dir, default_work_dir};
 use scribehook_core::pipeline::{QueueSummary, WorkerDeps};
 use scribehook_core::secrets::{KeyringStore, SecretKey, SecretStore};
 use scribehook_core::settings::{MainTab, Settings, SettingsError, load_or_recover, settings_path};
@@ -43,7 +43,7 @@ use crate::runtime::snapshot::{RecPhaseView, UiSnapshot};
 use crate::theme::Theme;
 use crate::tray::{self, MenuId, Tray};
 use crate::ui::draft::{self, ApplyError};
-use crate::ui::main_window::{MainWindow, WindowAction, WindowView};
+use crate::ui::main_window::{MainWindow, MoveState, WindowAction, WindowView};
 use crate::ui::widget;
 use crate::win::main_pump::MainPump;
 use crate::win::{self, Hwnd, placement, widget as win_widget};
@@ -62,6 +62,31 @@ const ROOT_SETTLE: Duration = Duration::from_secs(3);
 const NO_DISK_CHECK_YET: DiskStatus = DiskStatus::Ok;
 /// Overdue failed jobs for the tray until the failed-job reminder (Task 19) counts them.
 const NO_OVERDUE_FAILED_YET: usize = 0;
+/// How often a queue move refused during a recording is tried again once the recorder
+/// looks idle (the controller may still be finishing the job).
+const MOVE_RETRY: Duration = Duration::from_secs(1);
+
+/// A save that moves the queue to a new working folder first (§6.8a): the settings are
+/// written only after the move succeeded.
+enum Relocation {
+    /// The controller thread is moving the queue.
+    Moving {
+        to: PathBuf,
+        reply: Receiver<std::io::Result<()>>,
+    },
+    /// Refused during a recording: tried again once the recorder is idle.
+    AfterRecording { to: PathBuf, next_try: Instant },
+}
+
+impl Relocation {
+    /// What the window shows.
+    fn state(&self) -> MoveState {
+        match self {
+            Relocation::Moving { .. } => MoveState::Moving,
+            Relocation::AfterRecording { .. } => MoveState::AfterRecording,
+        }
+    }
+}
 
 /// The widget's egui viewport.
 fn widget_id() -> egui::ViewportId {
@@ -254,6 +279,8 @@ struct App {
     settings_path: PathBuf,
     /// Saving over the settings file is safe (see `Startup::save_allowed`).
     save_allowed: bool,
+    /// A save waiting for the queue to move.
+    relocation: Option<Relocation>,
 }
 
 impl App {
@@ -351,6 +378,7 @@ impl App {
             secrets: s.secrets,
             settings_path: s.settings_path,
             save_allowed: s.save_allowed,
+            relocation: None,
         }
     }
 
@@ -412,18 +440,84 @@ impl App {
         }
     }
 
-    /// Saves the main window's draft and applies what changed without a restart (§6.6):
-    /// the controller and pipeline get the new settings, the shortcut is rebound and the
-    /// language switched here.
+    /// Saves the main window's draft. A new working folder is moved to first (the save
+    /// completes in [`Self::poll_relocation`]); the network-drive ban and a folder that
+    /// cannot be written stop it before anything moves.
     fn save_settings(&mut self, ctx: &egui::Context) {
         if !self.save_allowed {
             self.main.save_error = Some(T::SettingsUnreadable);
             return;
         }
+        if self.relocation.is_some() {
+            return;
+        }
+        let draft = &self.main.draft;
+        let to = draft.settings.effective_work_dir();
+        if to == draft.base().effective_work_dir() {
+            self.finish_save(ctx);
+            return;
+        }
+        if !RealFsProbe.is_writable(&to) || RealFsProbe.is_network(&to) {
+            self.main.save_error = Some(T::WorkDirRejected);
+            return;
+        }
+        self.start_move(to);
+    }
+
+    /// Asks the controller thread to move the queue to `to`.
+    fn start_move(&mut self, to: PathBuf) {
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        let msg = ControlMsg::Relocate {
+            to: to.clone(),
+            reply,
+        };
+        // Fails only once the controller has ended (quitting).
+        if self.to_control.send(msg).is_ok() {
+            self.relocation = Some(Relocation::Moving { to, reply: answer });
+        }
+    }
+
+    /// Follows a queue move: saves once it succeeded, waits for the end of a recording
+    /// that refused it, and keeps the draft unsaved when it failed.
+    fn poll_relocation(&mut self, ctx: &egui::Context) {
+        match self.relocation.take() {
+            None => {}
+            Some(Relocation::Moving { to, reply }) => match reply.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    self.relocation = Some(Relocation::Moving { to, reply });
+                }
+                Ok(Ok(())) => self.finish_save(ctx),
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ResourceBusy => {
+                    let next_try = Instant::now() + MOVE_RETRY;
+                    self.relocation = Some(Relocation::AfterRecording { to, next_try });
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(kind = ?e.kind(), "queue not moved; settings not saved");
+                    self.main.save_error = Some(T::MoveFailed);
+                }
+                // The controller has ended: the app is quitting.
+                Err(TryRecvError::Disconnected) => {}
+            },
+            Some(Relocation::AfterRecording { to, next_try }) => {
+                let idle = self
+                    .snapshot
+                    .read()
+                    .is_ok_and(|s| s.phase == RecPhaseView::Idle);
+                if idle && Instant::now() >= next_try {
+                    self.start_move(to);
+                } else {
+                    ctx.request_repaint_after(MOVE_RETRY);
+                    self.relocation = Some(Relocation::AfterRecording { to, next_try });
+                }
+            }
+        }
+    }
+
+    /// Writes the draft and applies what changed without a restart (§6.6): the
+    /// controller and pipeline get the new settings, the shortcut is rebound and the
+    /// language switched here.
+    fn finish_save(&mut self, ctx: &egui::Context) {
         let draft = &mut self.main.draft;
-        // Moving the queue to another working folder needs the pipeline's relocation,
-        // which comes with the Storage tab; until then a save keeps the folder in use.
-        draft.settings.work_dir = draft.base().work_dir.clone();
         draft.settings.main_tab = self.main.tab;
         let applied = draft::changes(draft);
         let result = draft::apply(draft, self.secrets.as_ref(), &self.settings_path);
@@ -695,6 +789,7 @@ impl eframe::App for App {
         }
         self.settle_root(ctx);
         self.track_root_visibility();
+        self.poll_relocation(ctx);
         // For now closing the window quits (there is no tray to reopen it from yet).
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -735,11 +830,21 @@ impl eframe::App for App {
                 devices: &devices,
                 waiting: &waiting,
                 to_control: &self.to_control,
+                owner: self.root_hwnd,
+                moving: self.relocation.as_ref().map(Relocation::state),
             },
         );
-        if action == Some(WindowAction::Save) {
-            let ctx = ui.ctx().clone();
-            self.save_settings(&ctx);
+        match action {
+            Some(WindowAction::Save) => {
+                let ctx = ui.ctx().clone();
+                self.save_settings(&ctx);
+            }
+            Some(WindowAction::CancelMove) => {
+                if matches!(self.relocation, Some(Relocation::AfterRecording { .. })) {
+                    self.relocation = None;
+                }
+            }
+            None => {}
         }
     }
 }

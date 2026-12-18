@@ -121,6 +121,32 @@ impl Catalog for Pl {
             T::TestNoAudio => "Nie nagrano dźwięku",
             T::TestTempFolder => "Nie udało się utworzyć folderu tymczasowego na test",
             T::TestCancelled => "Anulowano",
+            T::WorkFolder => "Folder roboczy",
+            T::ArchiveFolder => "Folder archiwum",
+            T::ChangeFolder => "Zmień…",
+            T::ArchiveEnabled => "Zachowuj dostarczone notatki w archiwum",
+            T::ArchiveMaxDays => "Przechowuj najwyżej",
+            T::ArchiveMaxEntries => "Przechowuj najwyżej",
+            T::Days => "dni",
+            T::Notes => "notatek",
+            T::NoLimitHint => {
+                "0 = bez limitu. Notatka znika z archiwum po osiągnięciu któregokolwiek limitu."
+            }
+            T::DiskWarnBelow => "Ostrzegaj, gdy wolnego miejsca jest mniej niż",
+            T::BlockModeLabel => "Blokuj nagrywanie, gdy wolnego miejsca jest mniej niż",
+            T::BlockFixed => "Stała wartość",
+            T::BlockFromLimit => "Dwukrotność najdłuższego nagrania w tej jakości",
+            T::BlockComputed => "Nagrywanie jest blokowane poniżej",
+            T::MovingQueue => "Przenoszenie kolejki do nowego folderu…",
+            T::MoveAfterRecording => {
+                "Kolejka zostanie przeniesiona do nowego folderu po zakończeniu nagrania; wtedy też zostaną zapisane ustawienia."
+            }
+            T::MoveFailed => {
+                "Nie udało się przenieść kolejki; folder roboczy nie został zmieniony."
+            }
+            T::WorkDirRejected => {
+                "Ten folder nie może przechowywać kolejki: nie ma do niego prawa zapisu albo jest na dysku sieciowym."
+            }
             T::SecretSaved => "Zapisano; wpisz, aby zastąpić",
             T::SecretNotSet => "Nie ustawiono",
             T::SecretWillBeRemoved => "Zostanie usunięte po zapisaniu",
