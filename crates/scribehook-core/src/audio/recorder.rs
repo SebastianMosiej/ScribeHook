@@ -52,11 +52,13 @@ pub enum RecorderCommand {
 /// Orchestration contract:
 /// - Every ending that keeps audio carries `duration_ms` (`Stopped`, `DeviceLost`,
 ///   `LimitReached`, `DiskBlocked`, `Interrupted`).
-/// - `duration_ms: 0` means no sample was written: the WAV has already been deleted and
-///   no job must be created for it.
+/// - `duration_ms == 0` if and only if no WAV is kept (nothing, or under 1 ms, was
+///   written): the WAV has already been deleted and no job must be created for it.
 /// - A plain `Error` means nothing was kept: a failed `Prepare` or `Start`, `NotPrepared`,
-///   or `MicNotResponding`. A failed `Start` leaves no WAV, so the caller removes its job
-///   directory.
+///   a failed device re-open or restart by the start watchdog, or `MicNotResponding`. A
+///   failed `Start` leaves no WAV, so the caller removes its job directory.
+/// - After a device loss or read failure, including one in the final read on `Stop`,
+///   a new `Prepare` is required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecorderEvent {
     /// `Prepare` succeeded (also when a deferred `Prepare` is applied after a recording).
@@ -497,7 +499,8 @@ impl Recorder {
 
     /// Finish the WAV and report. On `Stop` (and handle drop) the source is read once
     /// more first, so audio captured since the last read is kept. Then the resampler is
-    /// flushed. A WAV with 0 samples is deleted (the event carries `duration_ms: 0`).
+    /// flushed. A WAV whose floored duration is 0 ms is deleted (the event carries
+    /// `duration_ms: 0`).
     fn finish(&mut self, end: End) {
         let Some(mut a) = self.active.take() else {
             return;
@@ -505,8 +508,14 @@ impl Recorder {
         let end = match end {
             End::Stopped => match a.capture_step(&mut *self.source, &mut self.buf) {
                 Step::WriteFailed(e) => End::WriteFailed(e),
-                // Empty, a device loss or a read error here: a plain finish.
-                _ => End::Stopped,
+                // A loss or read error here still ends as a plain `Stopped`, but the
+                // client is presumed dead, so a new `Prepare` is required.
+                Step::Lost | Step::ReadFailed(_) => {
+                    tracing::warn!("capture failed during the final drain; Prepare required");
+                    self.prepared = false;
+                    End::Stopped
+                }
+                Step::Wrote | Step::Nothing => End::Stopped,
             },
             other => other,
         };
@@ -532,13 +541,13 @@ impl Recorder {
         if let Err(e) = a.write(&tail) {
             error.get_or_insert(io_error("wav_write")(e));
         }
-        let samples = a.sink.samples();
         let duration_ms = a.sink.duration_ms();
         if let Err(e) = a.sink.finish() {
             tracing::warn!(kind = ?e.kind(), "finishing the WAV failed; file kept");
             error.get_or_insert(io_error("wav_finish")(e));
         }
-        if samples == 0 {
+        // Contract: `duration_ms == 0` <=> no WAV is kept (also under 1 ms of audio).
+        if duration_ms == 0 {
             remove_wav(&a.path);
         }
         let event = match (error, end) {

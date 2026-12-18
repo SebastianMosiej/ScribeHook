@@ -33,6 +33,17 @@ struct FakeConfig {
     err_after_reads: Option<usize>,
     /// The n-th `open` (1-based) and every later one fails with `DeviceNotFound`.
     fail_open_from: Option<usize>,
+    /// Test-driven reads: each `read` blocks for one token and does exactly what it says.
+    /// Commands sent before a token are seen by the recorder before the next read.
+    gate: Option<crossbeam_channel::Receiver<Token>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Token {
+    /// Append this many stereo frames of sine.
+    Data(u64),
+    Empty,
+    Lost,
 }
 
 const READ_ERROR: AudioError = AudioError::Backend {
@@ -89,6 +100,16 @@ impl CaptureSource for FakeSource {
     }
 
     fn read(&mut self, out: &mut Vec<f32>) -> Result<ReadOutcome, AudioError> {
+        if let Some(gate) = &self.cfg.gate {
+            return Ok(match gate.recv_timeout(WAIT) {
+                Ok(Token::Data(frames)) => {
+                    out.extend(std::iter::repeat_n(0.25, (frames * 2) as usize));
+                    ReadOutcome::Data
+                }
+                Ok(Token::Lost) => ReadOutcome::DeviceLost,
+                Ok(Token::Empty) | Err(_) => ReadOutcome::Empty,
+            });
+        }
         std::thread::sleep(Duration::from_millis(10));
         let Some(from) = self.data_from else {
             return Ok(ReadOutcome::Empty);
@@ -525,6 +546,54 @@ fn watchdog_reopen_failure_reports_error_and_deletes_wav() {
     assert_eq!(recv(&h), RecorderEvent::Error(AudioError::DeviceNotFound));
     assert_eq!(opens.load(Ordering::SeqCst), 2);
     assert!(!p.exists(), "empty WAV must be deleted");
+    let (_dir2, p2) = tmp_wav();
+    h.send(start_cmd(&p2, LONG));
+    assert_eq!(recv(&h), RecorderEvent::Error(AudioError::NotPrepared));
+}
+
+fn gated() -> (FakeSource, crossbeam_channel::Sender<Token>) {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let (src, _) = FakeSource::new(FakeConfig {
+        gate: Some(rx),
+        ..FakeConfig::default()
+    });
+    (src, tx)
+}
+
+#[test]
+fn sub_millisecond_recording_is_deleted() {
+    let (_dir, p) = tmp_wav();
+    let (src, tokens) = gated();
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    // 20 frames at 44.1 kHz become about 7 samples at 16 kHz: under 1 ms.
+    tokens.send(Token::Data(20)).unwrap();
+    expect_live(&h);
+    h.send(RecorderCommand::Stop);
+    tokens.send(Token::Empty).unwrap(); // releases the pending pump read
+    tokens.send(Token::Empty).unwrap(); // the final drain
+    assert_eq!(recv(&h), RecorderEvent::Stopped { duration_ms: 0 });
+    assert!(!p.exists(), "duration 0 means no WAV is kept");
+}
+
+#[test]
+fn device_lost_during_final_drain_stops_and_requires_prepare() {
+    let (_dir, p) = tmp_wav();
+    let (src, tokens) = gated();
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    tokens.send(Token::Data(44_100)).unwrap();
+    expect_live(&h);
+    h.send(RecorderCommand::Stop);
+    tokens.send(Token::Data(441)).unwrap(); // the pending pump read
+    tokens.send(Token::Lost).unwrap(); // the final drain
+    let RecorderEvent::Stopped { duration_ms } = recv(&h) else {
+        panic!("expected Stopped")
+    };
+    assert!(duration_ms >= 1000, "{duration_ms}");
+    assert_eq!(wav_ms(&p), duration_ms);
     let (_dir2, p2) = tmp_wav();
     h.send(start_cmd(&p2, LONG));
     assert_eq!(recv(&h), RecorderEvent::Error(AudioError::NotPrepared));
