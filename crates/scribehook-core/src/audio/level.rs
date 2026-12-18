@@ -5,6 +5,7 @@
 //! stream, so the microphone is idle again between recordings.
 
 use super::capture::{CaptureSource, ReadOutcome, WasapiSource};
+use super::devices::with_mta;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,8 @@ use std::time::{Duration, Instant};
 pub const FLOOR_DBFS: f32 = -96.0;
 /// How long a peak is held before the shown level falls to the current one.
 pub const PEAK_HOLD: Duration = Duration::from_millis(300);
+/// With no packet for this long a device shows [FLOOR_DBFS] (a stalled driver).
+const STALL: Duration = Duration::from_secs(1);
 
 /// Peak level of `samples` in dBFS: `20·log10(max |s|)`, at least [`FLOOR_DBFS`].
 /// Non-finite samples are ignored; never returns NaN or −∞.
@@ -34,6 +37,7 @@ pub fn peak_dbfs(samples: &[f32]) -> f32 {
 struct Held {
     db: f32,
     at: Instant,
+    last_data: Instant,
 }
 
 impl Held {
@@ -55,8 +59,11 @@ pub struct LevelMonitor {
 }
 
 impl LevelMonitor {
-    /// Starts capturing from every device in `device_ids` on one background thread.
-    /// A device that cannot be opened or started reports `None`; the others keep running.
+    /// Starts capturing from every device in `device_ids` on one background thread and
+    /// returns at once; the devices are opened on that thread. The device list is fixed:
+    /// start a new monitor when the devices change. A device that cannot be opened or
+    /// started reports `None`; the others keep running. If the thread cannot start, every
+    /// entry stays `None`.
     pub fn start(device_ids: Vec<String>) -> Self {
         let levels: Levels = Arc::new(Mutex::new(
             device_ids.iter().map(|id| (id.clone(), None)).collect(),
@@ -66,7 +73,11 @@ impl LevelMonitor {
             let (levels, stop) = (levels.clone(), stop.clone());
             std::thread::Builder::new()
                 .name("level-monitor".into())
-                .spawn(move || run(device_ids, &levels, &stop))
+                .spawn(move || {
+                    if let Err(e) = with_mta(|| capture_loop(device_ids, &levels, &stop)) {
+                        tracing::warn!(error = %e, "level monitor not started");
+                    }
+                })
                 .map_err(|e| tracing::warn!(kind = ?e.kind(), "level monitor thread not started"))
                 .ok()
         };
@@ -77,14 +88,18 @@ impl LevelMonitor {
         }
     }
 
-    /// The latest held peak per device id, in dBFS; `None` for a device that is not
-    /// delivering audio.
+    /// The latest held peak per device id, in dBFS. `None` until the first audio arrives
+    /// (the device is still opening) and after the device is lost or fails. A device that
+    /// delivers no packet for a second falls to [`FLOOR_DBFS`]. Cheap: one map clone under a
+    /// lock the capture thread holds only for single inserts.
     pub fn levels(&self) -> HashMap<String, Option<f32>> {
         self.levels.lock().map(|l| l.clone()).unwrap_or_default()
     }
 }
 
 impl Drop for LevelMonitor {
+    /// Stops every stream and joins the thread: at most one read wait (20 ms) or one
+    /// device open.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
@@ -99,28 +114,21 @@ fn set(levels: &Levels, id: &str, v: Option<f32>) {
     }
 }
 
-fn run(device_ids: Vec<String>, levels: &Levels, stop: &AtomicBool) {
-    let hr = wasapi::initialize_mta();
-    if hr.is_err() {
-        tracing::warn!(code = hr.0, "level monitor: COM init failed");
-        return;
-    }
-    // Every COM object lives inside `capture_loop` and is dropped before deinitialize.
-    capture_loop(device_ids, levels, stop);
-    // SAFETY: balances the successful `initialize_mta` above on this same thread, after
-    // every COM object created through it was released.
-    unsafe { wasapi::deinitialize() };
-}
-
+/// Runs inside the thread's MTA; every COM object is dropped before it returns.
 fn capture_loop(device_ids: Vec<String>, levels: &Levels, stop: &AtomicBool) {
     let mut sources: Vec<(String, WasapiSource, Held)> = Vec::new();
     for id in device_ids {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
         let mut src = WasapiSource::new();
         match src.open(&id).and_then(|()| src.start()) {
             Ok(_) => {
+                let now = Instant::now();
                 let held = Held {
                     db: FLOOR_DBFS,
-                    at: Instant::now(),
+                    at: now,
+                    last_data: now,
                 };
                 sources.push((id, src, held));
             }
@@ -128,18 +136,34 @@ fn capture_loop(device_ids: Vec<String>, levels: &Levels, stop: &AtomicBool) {
         }
     }
     let mut buf = Vec::new();
-    while !stop.load(Ordering::SeqCst) && !sources.is_empty() {
+    while !sources.is_empty() {
         let mut i = 0;
         while i < sources.len() {
+            if stop.load(Ordering::SeqCst) {
+                for (_, src, _) in &mut sources {
+                    src.stop();
+                }
+                return;
+            }
             let (id, src, held) = &mut sources[i];
             buf.clear();
             match src.read(&mut buf) {
                 Ok(ReadOutcome::Data) => {
-                    held.update(peak_dbfs(&buf), Instant::now());
+                    let now = Instant::now();
+                    held.last_data = now;
+                    held.update(peak_dbfs(&buf), now);
                     set(levels, id, Some(held.db));
                     i += 1;
                 }
-                Ok(ReadOutcome::Empty) => i += 1,
+                Ok(ReadOutcome::Empty) => {
+                    // A device that stops delivering packets falls to the floor.
+                    let now = Instant::now();
+                    if now.duration_since(held.last_data) >= STALL {
+                        held.update(FLOOR_DBFS, now);
+                        set(levels, id, Some(held.db));
+                    }
+                    i += 1;
+                }
                 Ok(ReadOutcome::DeviceLost) | Err(_) => {
                     set(levels, id, None);
                     let (_, mut src, _) = sources.swap_remove(i);
@@ -147,8 +171,5 @@ fn capture_loop(device_ids: Vec<String>, levels: &Levels, stop: &AtomicBool) {
                 }
             }
         }
-    }
-    for (_, src, _) in &mut sources {
-        src.stop();
     }
 }

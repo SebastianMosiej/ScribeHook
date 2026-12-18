@@ -42,17 +42,22 @@ pub fn list_input_devices() -> Result<Vec<DeviceInfo>, AudioError> {
     })
 }
 
-fn enumerate() -> Result<Vec<DeviceInfo>, AudioError> {
+/// Runs `f` inside a balanced MTA on the current thread. Every COM object `f` creates must
+/// be dropped before it returns. `Err` is a `com_init` backend error.
+pub(super) fn with_mta<R>(f: impl FnOnce() -> R) -> Result<R, AudioError> {
     let hr = wasapi::initialize_mta();
     if hr.is_err() {
         return Err(backend_code("com_init", hr.0));
     }
-    // Every wasapi object lives inside `list_active`, so all are dropped before this runs.
-    let result = list_active();
+    let out = f();
     // SAFETY: balances the successful `initialize_mta` above (S_FALSE counts as success) on
-    // this same thread, after all COM objects obtained through it have been released.
+    // this same thread, after `f` returned and released every COM object it created.
     unsafe { wasapi::deinitialize() };
-    result
+    Ok(out)
+}
+
+fn enumerate() -> Result<Vec<DeviceInfo>, AudioError> {
+    with_mta(list_active)?
 }
 
 fn list_active() -> Result<Vec<DeviceInfo>, AudioError> {

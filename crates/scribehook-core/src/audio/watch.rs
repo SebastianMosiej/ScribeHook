@@ -3,21 +3,24 @@
 //! [`list_input_devices`](super::list_input_devices).
 
 use super::AudioError;
-use super::devices::{backend, backend_code};
+use super::devices::{backend, backend_code, with_mta};
 use crossbeam_channel::Sender;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use windows::Win32::Foundation::E_FAIL;
 
-/// A change in the set of audio endpoints. Render endpoints are reported too, because the
-/// added/removed notifications do not carry a direction; receivers simply re-list.
+/// A change in the set of audio endpoints. One plug or unplug produces several of these,
+/// and render endpoints are reported too (the added/removed/state notifications carry no
+/// direction): receivers debounce and simply re-list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceChange {
+    /// An endpoint was added; carries its endpoint id.
     Added(String),
+    /// An endpoint was removed; carries its endpoint id.
     Removed(String),
-    /// The default capture device changed (any role).
+    /// The default capture device changed (any role). Render defaults are not reported.
     DefaultChanged,
-    /// An endpoint was enabled, disabled, unplugged or plugged in.
+    /// An endpoint was enabled, disabled, unplugged or plugged in; carries its endpoint id.
     StateChanged(String),
 }
 
@@ -29,18 +32,28 @@ pub struct DeviceWatcher {
 }
 
 impl DeviceWatcher {
-    /// Registers for endpoint notifications; each one is sent to `tx` (a closed receiver
-    /// is ignored). The callbacks run on a Windows audio thread and only send.
+    /// Registers for endpoint notifications and returns once the registration is in
+    /// place; each notification is offered to `tx`. The callbacks run on a Windows audio
+    /// thread and never block: when `tx` is full or its receiver is gone, the event is
+    /// dropped (receivers re-list anyway). Pass an unbounded channel to keep every event.
     ///
     /// # Errors
-    /// `Backend` when COM or the registration fails.
+    /// `Io` when the thread cannot start; `Backend` when COM or the registration fails.
     pub fn start(tx: Sender<DeviceChange>) -> Result<Self, AudioError> {
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), AudioError>>();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("device-watcher".into())
-            .spawn(move || watch(tx, &ready_tx, &stop_rx))
-            .map_err(|_| backend_code("watch_thread", E_FAIL.0))?;
+            .spawn(move || {
+                let run = with_mta(|| register_and_wait(tx, &ready_tx, &stop_rx));
+                if let Err(e) = run {
+                    let _ = ready_tx.send(Err(e));
+                }
+            })
+            .map_err(|e| AudioError::Io {
+                op: "watch_thread",
+                kind: e.kind(),
+            })?;
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Self {
                 stop: Some(stop_tx),
@@ -50,6 +63,7 @@ impl DeviceWatcher {
                 let _ = thread.join();
                 Err(e)
             }
+            // The thread ended without reporting (it panicked).
             Err(_) => {
                 let _ = thread.join();
                 Err(backend_code("watch_thread", E_FAIL.0))
@@ -68,23 +82,8 @@ impl Drop for DeviceWatcher {
     }
 }
 
-fn watch(
-    tx: Sender<DeviceChange>,
-    ready: &mpsc::Sender<Result<(), AudioError>>,
-    stop: &mpsc::Receiver<()>,
-) {
-    let hr = wasapi::initialize_mta();
-    if hr.is_err() {
-        let _ = ready.send(Err(backend_code("com_init", hr.0)));
-        return;
-    }
-    // Every COM object lives inside `register_and_wait` and is dropped before deinitialize.
-    register_and_wait(tx, ready, stop);
-    // SAFETY: balances the successful `initialize_mta` above on this same thread, after
-    // the registration and the enumerator were released.
-    unsafe { wasapi::deinitialize() };
-}
-
+/// Runs inside the thread's MTA; the enumerator and the registration are dropped before
+/// it returns.
 fn register_and_wait(
     tx: Sender<DeviceChange>,
     ready: &mpsc::Sender<Result<(), AudioError>>,
@@ -101,24 +100,24 @@ fn register_and_wait(
     {
         let tx = tx.clone();
         cb.set_device_added_callback(move |id| {
-            let _ = tx.send(DeviceChange::Added(id));
+            let _ = tx.try_send(DeviceChange::Added(id));
         });
     }
     {
         let tx = tx.clone();
         cb.set_device_removed_callback(move |id| {
-            let _ = tx.send(DeviceChange::Removed(id));
+            let _ = tx.try_send(DeviceChange::Removed(id));
         });
     }
     {
         let tx = tx.clone();
         cb.set_device_state_callback(move |id, _state| {
-            let _ = tx.send(DeviceChange::StateChanged(id));
+            let _ = tx.try_send(DeviceChange::StateChanged(id));
         });
     }
     cb.set_default_device_callback(move |dir, _role, _id| {
         if dir == wasapi::Direction::Capture {
-            let _ = tx.send(DeviceChange::DefaultChanged);
+            let _ = tx.try_send(DeviceChange::DefaultChanged);
         }
     });
     let registration = match enumerator.register_notification_callback(cb) {

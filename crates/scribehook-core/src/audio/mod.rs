@@ -43,3 +43,5 @@ const _: () = assert_send::<dsp::Resampler>();
 const _: () = assert_send::<wav::WavSink>();
 const _: () = assert_send::<capture::WasapiSource>();
 const _: () = assert_send::<recorder::RecorderHandle>();
+const _: () = assert_send::<level::LevelMonitor>();
+const _: () = assert_send::<watch::DeviceWatcher>();

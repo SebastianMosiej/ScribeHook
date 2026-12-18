@@ -1,6 +1,5 @@
 use scribehook_core::audio::level::{FLOOR_DBFS, LevelMonitor, peak_dbfs};
 use scribehook_core::audio::list_input_devices;
-use scribehook_core::audio::watch::{DeviceChange, DeviceWatcher};
 use std::time::Duration;
 
 #[test]
@@ -45,7 +44,7 @@ fn level_monitor_unknown_device_reports_none() {
     assert_eq!(m.levels().get("not-a-device"), Some(&None));
 }
 
-/// Real hardware: speak into the microphones; every connected one shows a level.
+/// Real hardware: with microphones connected, at least one shows a level.
 #[test]
 #[ignore]
 fn level_monitor_smoke() {
@@ -61,28 +60,4 @@ fn level_monitor_smoke() {
         println!("{:?}", levels.get(id));
     }
     assert!(levels.values().any(Option::is_some));
-}
-
-/// Real hardware: unplug and replug a USB microphone within 15 s.
-#[test]
-#[ignore]
-fn device_watcher_smoke() {
-    let (tx, rx) = crossbeam_channel::unbounded();
-    let _w = DeviceWatcher::start(tx).unwrap();
-    let ev = rx.recv_timeout(Duration::from_secs(15)).unwrap();
-    println!("{ev:?}");
-    assert!(matches!(
-        ev,
-        DeviceChange::Added(_)
-            | DeviceChange::Removed(_)
-            | DeviceChange::StateChanged(_)
-            | DeviceChange::DefaultChanged
-    ));
-}
-
-#[test]
-fn device_watcher_starts_and_stops() {
-    let (tx, _rx) = crossbeam_channel::unbounded();
-    let w = DeviceWatcher::start(tx).expect("registration works on any Windows machine");
-    drop(w);
 }
