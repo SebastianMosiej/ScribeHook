@@ -187,10 +187,11 @@ pub fn primary_work_area() -> Rect {
 }
 
 /// The window's rect in screen pixels (what [`set_rect`] takes back); `None` while it is
-/// minimised or maximised: its place then is not one to remember. (The normal-position
-/// rect of `GetWindowPlacement` is in workspace coordinates for framed windows, which
-/// differ from screen coordinates by the taskbar.)
+/// minimised or maximised.
 pub fn window_rect(h: Hwnd) -> Option<Rect> {
+    // Not GetWindowPlacement: its normal-position rect is in workspace coordinates for
+    // framed windows, off from screen coordinates by the taskbar. A minimised or
+    // maximised place is not one to remember.
     // SAFETY: any handle; a stale one only answers false.
     if unsafe { IsIconic(h.raw()).as_bool() || IsZoomed(h.raw()).as_bool() } {
         return None;
@@ -227,6 +228,42 @@ pub fn set_rect(h: Hwnd, r: Rect, resize: bool) {
     }
 }
 
+/// The window size in pixels; 0 for a negative extent.
+pub fn size_of(r: Rect) -> (u32, u32) {
+    (
+        u32::try_from(r.w).unwrap_or(0),
+        u32::try_from(r.h).unwrap_or(0),
+    )
+}
+
+/// The smallest saved width or height given back to a resizable window: a smaller one
+/// (a damaged file) keeps the window's own size.
+const MIN_RESTORED_SIDE: u32 = 120;
+
+/// Puts the window, before it is first shown, at `saved` when that still fits a monitor,
+/// otherwise at `fallback(current rect)`. With `resize` the saved size comes back too,
+/// else the window keeps its own. `false` when the window's rect cannot be read
+/// (minimised): nothing was done.
+pub fn restore_window(
+    h: Hwnd,
+    saved: Option<&WindowPlacement>,
+    resize: bool,
+    fallback: impl FnOnce(Rect) -> Rect,
+) -> bool {
+    let Some(cur) = window_rect(h) else {
+        return false;
+    };
+    let size = match saved {
+        Some(s) if resize && s.w >= MIN_RESTORED_SIDE && s.h >= MIN_RESTORED_SIDE => (s.w, s.h),
+        _ => size_of(cur),
+    };
+    let rect = restore(saved, size, &monitors(), fallback(cur));
+    if rect != cur {
+        set_rect(h, rect, resize);
+    }
+    true
+}
+
 /// Where the remembered windows are, and whether that changed since the last save
 /// (§6.7: saved once moves and resizes have been quiet for [`SAVE_DELAY`]).
 #[derive(Debug)]
@@ -254,7 +291,7 @@ impl Tracker {
             Some(old) if *old == p => {}
             Some(_) => {
                 self.seen.insert(key.to_owned(), p);
-                self.changed(now);
+                self.mark_changed(now);
             }
             None => {
                 self.seen.insert(key.to_owned(), p);
@@ -263,12 +300,18 @@ impl Tracker {
     }
 
     /// Something else saved along with the placements changed (the last tab).
-    pub fn changed(&mut self, now: Instant) {
+    pub fn mark_changed(&mut self, now: Instant) {
         self.unsaved = true;
         self.quiet.touch(now);
     }
 
-    /// Forgets `key` (its saved place was removed).
+    /// The save of what [`take`](Self::take) gave failed: try again at the next flush or
+    /// change (not on a timer, which would only fail again every half second).
+    pub fn retry(&mut self) {
+        self.unsaved = true;
+    }
+
+    /// Forgets `key` (its saved place was removed, or its window is gone).
     pub fn forget(&mut self, key: &str) {
         self.seen.remove(key);
     }
@@ -280,6 +323,8 @@ impl Tracker {
         let quiet = self.quiet.due(now);
         if self.unsaved && (quiet || flush) {
             self.unsaved = false;
+            // A flush ahead of the timer: the timer has nothing left to save.
+            self.quiet = Debouncer::new(SAVE_DELAY);
             Some(self.seen.clone())
         } else {
             None
@@ -303,39 +348,62 @@ mod tests {
     }
 
     #[test]
-    fn placements_are_saved_after_a_quiet_period() {
+    fn first_sight_is_not_a_change() {
         let t0 = Instant::now();
         let mut t = Tracker::default();
         t.observe("main", at(0), t0);
-        assert_eq!(
-            t.take(t0 + SAVE_DELAY * 2, false),
-            None,
-            "first sight is no change"
-        );
+        assert_eq!(t.take(t0 + SAVE_DELAY * 2, false), None);
+        assert_eq!(t.take(t0, true), None, "nothing to flush either");
+    }
 
-        t.observe("main", at(10), t0);
-        t.observe("main", at(20), t0 + Duration::from_millis(100));
+    #[test]
+    fn placements_are_saved_after_a_quiet_period() {
+        let t0 = Instant::now();
+        let mut t = Tracker::default();
+        t.observe("widget", at(0), t0);
+        t.observe("widget", at(10), t0);
+        t.observe("widget", at(20), t0 + Duration::from_millis(100));
         assert_eq!(
             t.take(t0 + Duration::from_millis(200), false),
             None,
             "still moving"
         );
-        let saved = t
-            .take(t0 + Duration::from_millis(100) + SAVE_DELAY, false)
-            .unwrap();
-        assert_eq!(saved.get("main"), Some(&at(20)));
-        assert_eq!(t.take(t0 + SAVE_DELAY * 4, false), None, "saved once");
 
-        t.observe("main", at(30), t0 + SAVE_DELAY * 4);
-        assert!(
-            t.take(t0 + SAVE_DELAY * 4, true).is_some(),
-            "a flush does not wait"
-        );
-        t.forget("main");
-        t.changed(t0);
-        assert_eq!(t.take(t0, true).unwrap().get("main"), None);
+        let saved = t.take(t0 + Duration::from_millis(100) + SAVE_DELAY, false);
+        assert_eq!(saved.unwrap().get("widget"), Some(&at(20)));
+        assert_eq!(t.take(t0 + SAVE_DELAY * 4, false), None, "saved once");
     }
 
+    #[test]
+    fn flush_saves_without_waiting() {
+        let t0 = Instant::now();
+        let mut t = Tracker::default();
+        t.observe("main", at(0), t0);
+        t.observe("main", at(30), t0);
+        assert_eq!(t.take(t0, true).unwrap().get("main"), Some(&at(30)));
+    }
+
+    #[test]
+    fn forgotten_window_is_not_saved() {
+        let t0 = Instant::now();
+        let mut t = Tracker::default();
+        t.observe("widget", at(0), t0);
+        t.forget("widget");
+        t.mark_changed(t0);
+        assert_eq!(t.take(t0, true).unwrap().get("widget"), None);
+    }
+
+    #[test]
+    fn failed_save_is_retried_at_the_next_flush() {
+        let t0 = Instant::now();
+        let mut t = Tracker::default();
+        t.observe("main", at(0), t0);
+        t.observe("main", at(40), t0);
+        assert!(t.take(t0, true).is_some());
+        t.retry();
+        assert_eq!(t.take(t0 + SAVE_DELAY * 2, false), None, "no retry loop");
+        assert_eq!(t.take(t0, true).unwrap().get("main"), Some(&at(40)));
+    }
     fn mon(id: &str, x: i32, y: i32, w: i32, h: i32) -> MonitorInfo {
         MonitorInfo {
             id: id.into(),

@@ -115,8 +115,8 @@ impl Draft {
         self.secrets = SecretEdits::default();
     }
 
-    /// Applies edit to the saved settings and the draft alike (for values saved outside
-    /// Save, such as the last tab or window positions).
+    /// Applies edit to the saved settings and the draft alike, in memory only (newly seen
+    /// microphones: written with the next save of either kind).
     pub fn rebase(&mut self, edit: impl Fn(&mut Settings)) {
         edit(&mut self.base);
         edit(&mut self.settings);
@@ -131,7 +131,7 @@ impl Draft {
 
 /// Writes `edit` into the saved settings at `path` and applies it to the draft as well,
 /// leaving the draft's own unsaved edits unsaved (for values saved outside Save: the last
-/// tab, window positions, newly seen microphones).
+/// tab and window positions).
 ///
 /// # Errors
 /// The file could not be written; the draft is then unchanged.
@@ -149,7 +149,7 @@ pub fn persist_saved(
 }
 
 /// The settings as the window edits them: the last tab and window positions are saved
-/// on their own (`Draft::rebase`) and never count as an edit.
+/// on their own ([`persist_saved`]) and never count as an edit.
 fn edited_part(s: &Settings) -> Settings {
     Settings {
         main_tab: Default::default(),
@@ -286,7 +286,7 @@ mod tests {
         DestinationId::default_id()
     }
 
-    fn placement(x: i32) -> settings::WindowPlacement {
+    fn window_placement(x: i32) -> settings::WindowPlacement {
         settings::WindowPlacement {
             x,
             y: 20,
@@ -303,15 +303,14 @@ mod tests {
         let mut d = Draft::new(Settings::default());
         d.settings.hotkey = "Ctrl+Alt+F9".into();
         persist_saved(&mut d, &path, |s| {
-            s.windows.insert(settings::WIN_MAIN.into(), placement(10));
+            s.windows
+                .insert(settings::WIN_MAIN.into(), window_placement(10));
         })
         .unwrap();
 
+        let want = Some(window_placement(10));
         let on_disk = settings::load(&path).unwrap();
-        assert_eq!(
-            on_disk.windows.get(settings::WIN_MAIN),
-            Some(&placement(10))
-        );
+        assert_eq!(on_disk.windows.get(settings::WIN_MAIN), want.as_ref());
         assert_eq!(
             on_disk.hotkey,
             Settings::default().hotkey,
@@ -319,14 +318,8 @@ mod tests {
         );
         assert_eq!(d.settings.hotkey, "Ctrl+Alt+F9");
         assert!(d.is_dirty());
-        assert_eq!(
-            d.base().windows.get(settings::WIN_MAIN),
-            Some(&placement(10))
-        );
-        assert_eq!(
-            d.settings.windows.get(settings::WIN_MAIN),
-            Some(&placement(10))
-        );
+        assert_eq!(d.base().windows.get(settings::WIN_MAIN), want.as_ref());
+        assert_eq!(d.settings.windows.get(settings::WIN_MAIN), want.as_ref());
     }
 
     #[test]
@@ -336,10 +329,10 @@ mod tests {
         let mut saved = Settings::default();
         saved
             .windows
-            .insert(settings::WIN_WIDGET.into(), placement(5));
+            .insert(settings::WIN_WIDGET.into(), window_placement(5));
         saved
             .windows
-            .insert(settings::WIN_MAIN.into(), placement(10));
+            .insert(settings::WIN_MAIN.into(), window_placement(10));
         let mut d = Draft::new(saved);
         persist_saved(&mut d, &path, |s| {
             s.windows.remove(settings::WIN_WIDGET);
@@ -350,7 +343,7 @@ mod tests {
         assert!(!on_disk.windows.contains_key(settings::WIN_WIDGET));
         assert_eq!(
             on_disk.windows.get(settings::WIN_MAIN),
-            Some(&placement(10))
+            Some(&window_placement(10))
         );
         assert!(!d.base().windows.contains_key(settings::WIN_WIDGET));
         assert!(!d.is_dirty());

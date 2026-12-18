@@ -146,14 +146,9 @@ impl<C> Dialog<C> {
             self.hwnd = win::find_own_window(title);
             match self.hwnd {
                 Some(h) => {
-                    // Before it is first shown, at its saved place when that still fits.
-                    if let Some(cur) = placement::window_rect(h) {
-                        let size = (cur.w.max(0) as u32, cur.h.max(0) as u32);
-                        let rect = placement::restore(saved, size, &placement::monitors(), cur);
-                        if rect != cur {
-                            placement::set_rect(h, rect, false);
-                        }
-                    }
+                    // Dialogs have a fixed size: only their place comes back; Windows'
+                    // own place when the saved one no longer fits.
+                    placement::restore_window(h, saved, false, |cur| cur);
                     win::show_no_activate(h);
                 }
                 // The window is created during this pass: look again in the next one.
@@ -585,7 +580,7 @@ impl App {
         );
     }
 
-    /// Finds and prepares the widget window once it exists, at its default place.
+    /// Finds and prepares the widget window once it exists, at its saved or default place.
     fn find_widget(&mut self) {
         if self.widget.is_some() {
             return;
@@ -594,7 +589,8 @@ impl App {
             return;
         };
         win_widget::prepare_widget(h, self.theme.widget_alpha);
-        place_widget(h, self.main.draft.base().windows.get(WIN_WIDGET));
+        let saved = self.main.draft.base().windows.get(WIN_WIDGET).cloned();
+        self.place_widget(h, saved.as_ref());
         self.widget = Some(h);
     }
 
@@ -618,9 +614,8 @@ impl App {
     /// come back from, otherwise a quit.
     fn on_close(&mut self) {
         if self.main.draft.base().close_to_tray && self.tray.is_some() {
-            // Read while it can be seen, saved now: the app may stay in the tray for days.
-            self.observe_windows(Instant::now());
-            self.save_placements(true);
+            // Save now: the app may stay in the tray for days.
+            self.flush_placements();
             if let Some(h) = self.root() {
                 win::hide(h);
             }
@@ -785,7 +780,11 @@ impl App {
         let result = draft::apply(draft, self.secrets.as_ref(), &self.settings_path);
         self.main.secrets_written();
         match result {
-            Ok(_) => self.main.save_error = None,
+            Ok(_) => {
+                self.main.save_error = None;
+                // The tab was saved along: no placement save just for it.
+                self.last_tab = self.main.tab;
+            }
             Err(ApplyError::Cleanup(_)) => {
                 tracing::warn!("settings saved; a removed secret was not deleted");
                 self.main.save_error = Some(T::SaveCleanupFailed);
@@ -866,9 +865,8 @@ impl App {
             MenuId::OpenLog => win::open_folder(&default_log_dir()),
             MenuId::ResetWidget => {
                 if let Some(h) = self.widget {
-                    place_widget(h, None);
+                    self.place_widget(h, None);
                 }
-                self.placements.forget(WIN_WIDGET);
                 self.persist_saved(|s| {
                     s.windows.remove(WIN_WIDGET);
                 });
@@ -922,36 +920,61 @@ impl App {
     /// Forgets the missing-microphone window, saving where it was first (its window is
     /// gone afterwards).
     fn drop_missing_mic(&mut self) {
-        self.observe_windows(Instant::now());
-        self.save_placements(true);
+        self.flush_placements();
+        // Its next window starts from what was saved, not from this one's last place.
+        self.placements.forget(WIN_MISSING_MIC);
         self.missing_mic = None;
     }
 
+    /// Puts the widget at `saved` when that still fits a monitor, otherwise in its
+    /// default place (the primary work area's bottom-right corner), and tracks it from
+    /// there.
+    fn place_widget(&mut self, h: Hwnd, saved: Option<&WindowPlacement>) {
+        placement::restore_window(h, saved, false, |cur| {
+            let work = placement::primary_work_area();
+            placement::widget_default(work, placement::size_of(cur), WIDGET_MARGIN)
+        });
+        // Its place is read only when a drag ends: the first drag must find it seen.
+        self.placements.forget(WIN_WIDGET);
+        if let Some(p) = placement::current_placement(h) {
+            self.placements.observe(WIN_WIDGET, p, Instant::now());
+        }
+    }
+
     /// Puts the main window at its saved place and size once, when it first shows (it
-    /// stays where eframe put it when the saved place no longer fits a monitor).
+    /// stays where eframe put it, on the primary monitor, when the saved place no longer
+    /// fits a monitor). Tried again while its rect cannot be read (shown minimised).
     fn place_root(&mut self, h: Hwnd) {
         if self.root_placed {
             return;
         }
-        self.root_placed = true;
         let saved = self.main.draft.base().windows.get(WIN_MAIN).cloned();
-        if let (Some(saved), Some(cur)) = (saved, placement::window_rect(h)) {
-            let size = (saved.w, saved.h);
-            let rect = placement::restore(Some(&saved), size, &placement::monitors(), cur);
-            if rect != cur {
-                placement::set_rect(h, rect, true);
-            }
-        }
+        self.root_placed = placement::restore_window(h, saved.as_ref(), true, |cur| cur);
     }
 
-    /// Notes where the remembered windows are now (the widget once a drag has ended) and
-    /// a change of tab.
+    /// Notes and saves at once where the remembered windows are (a window about to hide
+    /// or close, the app about to exit).
+    fn flush_placements(&mut self) {
+        self.observe_windows(Instant::now());
+        self.save_placements(true);
+    }
+
+    /// Notes where the remembered windows are now (the widget only once a drag has
+    /// ended) and any change of tab.
     fn observe_windows(&mut self, now: Instant) {
-        if let Some(h) = self.widget
-            && win_widget::take_move_ended()
+        // Taken even without a widget, or a stale flag would count as a move later.
+        let drag_ended = win_widget::take_move_ended();
+        if drag_ended
+            && let Some(h) = self.widget
             && let Some(p) = placement::current_placement(h)
         {
             self.placements.observe(WIN_WIDGET, p, now);
+        }
+        if !self.root_placed
+            && let Some(h) = self.root_hwnd
+            && win::is_visible(h)
+        {
+            self.place_root(h);
         }
         if self.root_placed
             && let Some(h) = self.root_hwnd
@@ -966,7 +989,7 @@ impl App {
         }
         if self.main.tab != self.last_tab {
             self.last_tab = self.main.tab;
-            self.placements.changed(now);
+            self.placements.mark_changed(now);
         }
     }
 
@@ -977,24 +1000,32 @@ impl App {
             return;
         };
         let tab = self.main.tab;
-        self.persist_saved(move |s| {
+        let written = self.persist_saved(move |s| {
             s.windows.extend(windows.clone());
             s.main_tab = tab;
         });
+        if !written {
+            self.placements.retry();
+        }
     }
 
-    /// Writes `edit` into the saved settings without touching the window's unsaved
-    /// edits (never over a settings file that could not be read).
-    fn persist_saved(&mut self, edit: impl Fn(&mut Settings)) {
+    /// Writes `edit` through [`draft::persist_saved`] (never over a settings file that
+    /// could not be read: then nothing is written and that is no failure). `false` when
+    /// the write failed.
+    fn persist_saved(&mut self, edit: impl Fn(&mut Settings)) -> bool {
         if !self.save_allowed {
-            return;
+            return true;
         }
-        if let Err(e) = draft::persist_saved(&mut self.main.draft, &self.settings_path, edit) {
-            let kind = match &e {
-                SettingsError::Io(e) => Some(e.kind()),
-                SettingsError::Json(_) => None,
-            };
-            tracing::warn!(?kind, "window positions not saved");
+        match draft::persist_saved(&mut self.main.draft, &self.settings_path, edit) {
+            Ok(()) => true,
+            Err(e) => {
+                let kind = match &e {
+                    SettingsError::Io(e) => Some(e.kind()),
+                    SettingsError::Json(_) => None,
+                };
+                tracing::warn!(kind = ?kind, "window positions not saved");
+                false
+            }
         }
     }
 
@@ -1129,8 +1160,7 @@ impl App {
         if let Some(c) = self.control.take() {
             c.join();
         }
-        self.observe_windows(Instant::now());
-        self.save_placements(true);
+        self.flush_placements();
         if let Some(p) = self.pipeline.take() {
             p.shutdown();
         }
@@ -1162,18 +1192,6 @@ fn sync_autostart(enabled: bool) -> bool {
         tracing::warn!(kind = ?e.kind(), enabled, "start with Windows not updated");
     }
     result.is_ok()
-}
-
-/// Puts the widget at `saved` when that still fits a monitor, otherwise in its default
-/// place: the primary work area's bottom-right corner.
-fn place_widget(h: Hwnd, saved: Option<&WindowPlacement>) {
-    if let Some(r) = placement::window_rect(h) {
-        let size = (r.w.max(0) as u32, r.h.max(0) as u32);
-        let default =
-            placement::widget_default(placement::primary_work_area(), size, WIDGET_MARGIN);
-        let place = placement::restore(saved, size, &placement::monitors(), default);
-        placement::set_rect(h, place, false);
-    }
 }
 
 /// Creates the tray icon and routes its events: Record/Stop goes to the controller, the
