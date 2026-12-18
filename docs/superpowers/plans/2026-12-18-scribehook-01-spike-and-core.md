@@ -114,7 +114,7 @@ pub struct MemoryStore;    // for tests, Mutex<HashMap>
 
 ---
 
-### Task 3: Paths, filesystem probe, disk thresholds
+### Task 3: Paths, filesystem probe, disk thresholds — ✅ done: `2504e86`, `ac49847` on `feat/core`
 
 **Files:** Create `src/paths.rs`, `src/disk.rs`; Test `tests/disk.rs`, `tests/paths.rs`
 
@@ -133,8 +133,8 @@ pub enum DiskStatus { Ok, Warn, Block }
 pub fn evaluate(free:u64, warn:u64, block:u64) -> DiskStatus // free < block → Block; free < warn → Warn
 pub fn free_bytes(p:&Path) -> std::io::Result<u64> // GetDiskFreeSpaceExW on the volume of p
 ```
-- [ ] **Step 1:** Tests: `block_fixed_is_verbatim` (500_000_000); `block_from_limit_16k_30min_hits_floor` (= 200_000_000); `block_from_limit_24k_30min` (= 172_800_000 → floor → 200_000_000); `block_from_limit_48k_30min` (= 345_600_000); `evaluate_levels` (free 2_500_000_000→Ok, 1_000_000_000→Warn, 400_000_000→Block with warn 2e9/block 5e8); `cloud_detection` (`C:\Users\x\OneDrive\notes` with env OneDrive=`C:\Users\x\OneDrive` → true; `D:\Dropbox\a` → true; `C:\Users\x\AppData\Local\ScribeHook` → false); `free_bytes_of_temp_is_positive`.
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add path probes and disk space thresholds`.
+- [x] **Step 1:** Tests: `block_fixed_is_verbatim` (500_000_000); `block_from_limit_16k_30min_hits_floor` (= 200_000_000); `block_from_limit_24k_30min` (= 172_800_000 → floor → 200_000_000); `block_from_limit_48k_30min` (= 345_600_000); `evaluate_levels` (free 2_500_000_000→Ok, 1_000_000_000→Warn, 400_000_000→Block with warn 2e9/block 5e8); `cloud_detection` (`C:\Users\x\OneDrive\notes` with env OneDrive=`C:\Users\x\OneDrive` → true; `D:\Dropbox\a` → true; `C:\Users\x\AppData\Local\ScribeHook` → false); `free_bytes_of_temp_is_positive`.
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add path probes and disk space thresholds`.
 
 ---
 
