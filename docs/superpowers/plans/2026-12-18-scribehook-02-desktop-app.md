@@ -49,7 +49,7 @@
 
 ---
 
-### Task 2: Core additions the app needs (queue management, archive cleanup, settings fields)
+### Task 2: Core additions the app needs (queue management, archive cleanup, settings fields) — 🔄 in progress on `feat/desktop`
 
 **Files:** Modify `crates/scribehook-core/src/pipeline.rs`, `archive.rs`, `settings.rs`, `crates/scribehook-dev/src/commands/archive.rs` (reuse); Test `tests/pipeline.rs`, `tests/archive.rs`, `tests/settings.rs`
 
