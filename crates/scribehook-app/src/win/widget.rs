@@ -11,26 +11,32 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
     HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WM_CAPTURECHANGED,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_STYLECHANGING, WNDPROC,
-    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_STYLECHANGING,
+    WNDPROC, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 /// Ex-styles the widget must always have; winit rewrites `GWL_EXSTYLE` wholesale on every
 /// window flag change (spike quirk 3), so the subclass forces them back.
 pub const FORCE_EX: u32 = WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_LAYERED.0;
 
-/// The window procedure the subclass replaced; 0 while no subclass is installed.
+/// Fixed-point scale of the grab point (a fraction of the window size).
+const GRAB_SCALE: f32 = 10_000.0;
+
+/// The window procedure the subclass replaced (winit's, the same for every window of its
+/// class); 0 while no subclass is installed.
 static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
-/// The subclassed window.
-static WIDGET: AtomicIsize = AtomicIsize::new(0);
 /// Set by the UI each frame: the pointer is over the widget's background (not a button),
 /// so a left press there starts a drag.
 static DRAG_ALLOWED: AtomicBool = AtomicBool::new(false);
+/// A drag is in progress (the window holds the mouse capture).
 static DRAGGING: AtomicBool = AtomicBool::new(false);
+/// A drag ended and nobody has taken the news yet.
 static MOVE_ENDED: AtomicBool = AtomicBool::new(false);
-/// Cursor minus window origin at the drag start, in physical screen pixels.
-static GRAB_DX: AtomicI32 = AtomicI32::new(0);
-static GRAB_DY: AtomicI32 = AtomicI32::new(0);
+/// Where the cursor grabbed the window, as a fraction of its width and height (scaled by
+/// `GRAB_SCALE`). A fraction, not pixels: crossing to a monitor with another DPI resizes
+/// the window, and the cursor must stay on the same spot of it.
+static GRAB_FX: AtomicI32 = AtomicI32::new(0);
+static GRAB_FY: AtomicI32 = AtomicI32::new(0);
 
 /// Styles the widget window once its handle exists: forced ex-styles without
 /// `WS_EX_APPWINDOW`, layered `alpha`, the subclass and topmost. Calling it again for the
@@ -38,9 +44,11 @@ static GRAB_DY: AtomicI32 = AtomicI32::new(0);
 /// thread), so no message reaches the subclass before it knows the original procedure.
 pub fn prepare_widget(h: Hwnd, alpha: u8) {
     let hwnd = h.raw();
+    let ours = subclass as *const () as isize;
     // SAFETY: hwnd is a window of this process and this is its thread, so the subclass
-    // runs only after ORIG_WNDPROC holds the procedure it replaced. The subclass is
-    // installed once per window (guarded by WIDGET), so it never forwards to itself.
+    // runs only after ORIG_WNDPROC holds the procedure it replaced. The current procedure
+    // is checked first, so the subclass never replaces (and forwards to) itself, also when
+    // Windows reuses a handle value for a new window.
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongPtrW(
@@ -48,12 +56,31 @@ pub fn prepare_widget(h: Hwnd, alpha: u8) {
             GWL_EXSTYLE,
             ((ex | FORCE_EX) & !WS_EX_APPWINDOW.0) as isize,
         );
-        set_alpha(h, alpha);
-        if WIDGET.load(Ordering::SeqCst) != h.0 {
-            let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, subclass as *const () as isize);
-            ORIG_WNDPROC.store(prev, Ordering::SeqCst);
-            WIDGET.store(h.0, Ordering::SeqCst);
+        if GetWindowLongPtrW(hwnd, GWLP_WNDPROC) != ours {
+            let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ours);
+            if prev == 0 {
+                tracing::warn!("widget subclass not installed");
+            } else {
+                ORIG_WNDPROC.store(prev, Ordering::SeqCst);
+            }
         }
+    }
+    set_alpha(h, alpha);
+    make_topmost(hwnd);
+}
+
+/// Sets the whole-window opacity (per-pixel alpha does not work with glow, quirk 6). Call
+/// it again after a theme change.
+pub fn set_alpha(h: Hwnd, alpha: u8) {
+    // SAFETY: any handle; fails harmlessly on a stale one.
+    unsafe {
+        let _ = SetLayeredWindowAttributes(h.raw(), COLORREF(0), alpha, LWA_ALPHA);
+    }
+}
+
+fn make_topmost(hwnd: HWND) {
+    // SAFETY: any handle; fails harmlessly on a stale one.
+    unsafe {
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
@@ -66,29 +93,17 @@ pub fn prepare_widget(h: Hwnd, alpha: u8) {
     }
 }
 
-/// Sets the whole-window opacity (per-pixel alpha does not work with glow, quirk 6).
-pub fn set_alpha(h: Hwnd, alpha: u8) {
-    // SAFETY: any handle; fails harmlessly on a stale one.
-    unsafe {
-        let _ = SetLayeredWindowAttributes(h.raw(), COLORREF(0), alpha, LWA_ALPHA);
-    }
-}
-
 /// Shows the widget without activation and re-asserts topmost.
 pub fn show(h: Hwnd) {
     super::show_no_activate(h);
-    // SAFETY: as in `set_alpha`.
-    unsafe {
-        let _ = SetWindowPos(
-            h.raw(),
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-    }
+    make_topmost(h.raw());
+}
+
+/// Hides the widget and forgets the drag permission, so a stale "allowed" from the last
+/// frame cannot start a drag on the next show.
+pub fn hide(h: Hwnd) {
+    set_drag_allowed(false);
+    super::hide(h);
 }
 
 /// Called by the UI every frame: whether a left press at the pointer starts a drag.
@@ -107,6 +122,19 @@ fn cursor() -> Option<POINT> {
     unsafe { GetCursorPos(&mut p) }.ok().map(|()| p)
 }
 
+fn window_rect(h: HWND) -> Option<RECT> {
+    let mut rc = RECT::default();
+    // SAFETY: `rc` is a local out parameter; any handle.
+    unsafe { GetWindowRect(h, &mut rc) }.ok().map(|()| rc)
+}
+
+fn fraction(offset: i32, size: i32) -> i32 {
+    if size <= 0 {
+        return 0;
+    }
+    (offset as f32 / size as f32 * GRAB_SCALE) as i32
+}
+
 unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         // Clicks never activate the widget (quirk 4).
@@ -117,11 +145,15 @@ unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             ss.styleNew = (ss.styleNew | FORCE_EX) & !WS_EX_APPWINDOW.0;
         }
         WM_LBUTTONDOWN if DRAG_ALLOWED.load(Ordering::Relaxed) => {
-            let mut rc = RECT::default();
-            // SAFETY: h is this window; rc is a local out parameter.
-            if let (Some(p), Ok(())) = (cursor(), unsafe { GetWindowRect(h, &mut rc) }) {
-                GRAB_DX.store(p.x - rc.left, Ordering::Relaxed);
-                GRAB_DY.store(p.y - rc.top, Ordering::Relaxed);
+            if let (Some(p), Some(rc)) = (cursor(), window_rect(h)) {
+                GRAB_FX.store(
+                    fraction(p.x - rc.left, rc.right - rc.left),
+                    Ordering::Relaxed,
+                );
+                GRAB_FY.store(
+                    fraction(p.y - rc.top, rc.bottom - rc.top),
+                    Ordering::Relaxed,
+                );
                 DRAGGING.store(true, Ordering::SeqCst);
                 // SAFETY: h is this window, on its own thread.
                 unsafe { SetCapture(h) };
@@ -129,11 +161,12 @@ unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             }
         }
         WM_MOUSEMOVE if DRAGGING.load(Ordering::SeqCst) => {
-            if let Some(p) = cursor() {
-                let (x, y) = (
-                    p.x - GRAB_DX.load(Ordering::Relaxed),
-                    p.y - GRAB_DY.load(Ordering::Relaxed),
-                );
+            if let (Some(p), Some(rc)) = (cursor(), window_rect(h)) {
+                let at = |frac: &AtomicI32, size: i32| {
+                    (frac.load(Ordering::Relaxed) as f32 / GRAB_SCALE * size as f32) as i32
+                };
+                let x = p.x - at(&GRAB_FX, rc.right - rc.left);
+                let y = p.y - at(&GRAB_FY, rc.bottom - rc.top);
                 // SAFETY: h is this window.
                 unsafe {
                     let _ = SetWindowPos(
@@ -160,11 +193,13 @@ unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         WM_CAPTURECHANGED if DRAGGING.swap(false, Ordering::SeqCst) => {
             MOVE_ENDED.store(true, Ordering::SeqCst);
         }
+        WM_NCDESTROY => DRAGGING.store(false, Ordering::SeqCst),
         _ => {}
     }
     // SAFETY: ORIG_WNDPROC holds the previous window procedure that SetWindowLongPtrW
-    // returned when the subclass was installed: a non-null function pointer stored as
-    // isize, and WNDPROC (Option<fn>) has the same size and null niche.
+    // returned when the subclass was installed (stored only when non-zero, before any
+    // message reached the subclass): a function pointer stored as isize, and WNDPROC
+    // (Option<fn>) has the same size and null niche.
     let orig: WNDPROC = unsafe { std::mem::transmute(ORIG_WNDPROC.load(Ordering::SeqCst)) };
     // SAFETY: forwards the message unchanged to the original procedure of the same window.
     unsafe { CallWindowProcW(orig, h, msg, wp, lp) }
@@ -173,8 +208,9 @@ unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::win::is_visible;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_POPUP,
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
     };
     use windows::core::w;
 
@@ -183,11 +219,20 @@ mod tests {
         unsafe { GetWindowLongPtrW(h.raw(), GWL_EXSTYLE) as u32 }
     }
 
-    /// Real desktop: a plain popup keeps the widget ex-styles through show/hide and a
-    /// wholesale style rewrite, as winit does it (spike self-test).
+    #[test]
+    fn grab_fraction_scales_with_the_window() {
+        let f = fraction(50, 200);
+        assert_eq!(f, 2_500);
+        assert_eq!((f as f32 / GRAB_SCALE * 300.0) as i32, 75);
+        assert_eq!(fraction(10, 0), 0);
+    }
+
+    /// Real desktop: a STATIC popup created with `WS_EX_APPWINDOW` gets the widget
+    /// ex-styles, keeps them through show/hide and through a wholesale style rewrite (as
+    /// winit does it), and is subclassed only once (spike self-test).
     #[test]
     #[ignore]
-    fn widget_styles_survive_show_hide() {
+    fn widget_styles_survive_show_hide_and_rewrite() {
         // SAFETY: creates and destroys a window owned by this test thread.
         let hwnd = unsafe {
             CreateWindowExW(
@@ -208,7 +253,9 @@ mod tests {
         .expect("test window");
         let h = Hwnd::from_raw(hwnd);
         prepare_widget(h, 215);
-        prepare_widget(h, 200); // idempotent: no second subclass
+        let orig = ORIG_WNDPROC.load(Ordering::SeqCst);
+        prepare_widget(h, 200);
+        assert_eq!(ORIG_WNDPROC.load(Ordering::SeqCst), orig, "subclassed once");
         let ok = |what: &str| {
             let ex = ex_style(h);
             assert_eq!(ex & FORCE_EX, FORCE_EX, "{what}: {ex:#x}");
@@ -216,11 +263,10 @@ mod tests {
         };
         ok("prepared");
         show(h);
-        assert!(super::super::is_visible(h));
+        assert!(is_visible(h));
         ok("shown");
-        super::super::hide(h);
-        assert!(!super::super::is_visible(h));
-        // A wholesale rewrite without our bits, as winit does on a flag change.
+        hide(h);
+        assert!(!is_visible(h));
         // SAFETY: h is the test's own window.
         unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, WS_EX_APPWINDOW.0 as isize) };
         ok("rewritten");

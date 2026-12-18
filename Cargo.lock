@@ -3200,6 +3200,7 @@ dependencies = [
  "eframe",
  "global-hotkey",
  "scribehook-core",
+ "tracing",
  "tray-icon",
  "windows",
  "winresource",

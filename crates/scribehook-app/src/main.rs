@@ -2,6 +2,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// Not wired up yet: the first consumer is the controller.
+#[allow(dead_code)]
+mod debounce;
 // Not wired up yet: the first consumers are the tray and the widget.
 #[allow(dead_code)]
 mod i18n;

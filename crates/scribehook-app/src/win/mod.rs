@@ -1,4 +1,5 @@
-//! The Win32 window layer: the only module that shows, hides, moves or restyles windows.
+//! The Win32 window layer: the app's code that shows, hides, moves or restyles windows (the
+//! dev-only `probe` still calls Win32 directly until it is removed).
 //!
 //! "egui draws, Win32 decides visibility" (UI spike): eframe's `ViewportCommand::Visible`
 //! is never used. Windows are shown without activation, the widget never takes focus, and
@@ -19,15 +20,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 /// A window handle that can cross threads. Win32 window calls such as `ShowWindow` may be
-/// made from any thread; they are delivered to the owning thread.
+/// made from any thread; across threads the call waits for the owning thread, so it
+/// blocks while that thread is stuck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Hwnd(pub isize);
+pub struct Hwnd(
+    /// The raw handle value.
+    pub isize,
+);
 
 impl Hwnd {
+    /// Wraps a raw handle.
     pub fn from_raw(h: HWND) -> Self {
         Self(h.0 as isize)
     }
 
+    /// The raw handle.
     pub fn raw(self) -> HWND {
         HWND(self.0 as *mut core::ffi::c_void)
     }
@@ -41,6 +48,7 @@ pub fn show_no_activate(h: Hwnd) {
     }
 }
 
+/// Hides the window (no activation change).
 pub fn hide(h: Hwnd) {
     // SAFETY: as in `show_no_activate`.
     unsafe {
@@ -48,6 +56,7 @@ pub fn hide(h: Hwnd) {
     }
 }
 
+/// Whether the window has `WS_VISIBLE` (not whether it is on screen).
 pub fn is_visible(h: Hwnd) -> bool {
     // SAFETY: as in `show_no_activate`.
     unsafe { IsWindowVisible(h.raw()).as_bool() }
@@ -83,6 +92,8 @@ pub fn bring_to_front(h: Hwnd) {
 
 /// A top-level window of this process with exactly this title (eframe exposes no handle
 /// of a deferred viewport, so the handle is found by title; the UI spike did the same).
+/// Titles are translated: find a window once, before its title can change, and keep the
+/// handle.
 pub fn find_own_window(title: &str) -> Option<Hwnd> {
     struct Find {
         pid: u32,
