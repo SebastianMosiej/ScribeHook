@@ -613,7 +613,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 ---
 
-### Task 19a: Color themes and following the system mode (spec §10.1)
+### Task 19a: Color themes and following the system mode (spec §10.1) — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/theme/palettes.rs`, `win/system_theme.rs` (turn `theme.rs` into `theme/mod.rs`); Modify core `settings.rs` (+ migration test), `ui/tab_general.rs`, `app.rs`, `tray.rs`, `i18n/{mod,en,pl}.rs`; Test unit tests in `theme`, core settings tests
 
