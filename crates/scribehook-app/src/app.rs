@@ -1,0 +1,403 @@
+//! The desktop app: startup wiring and the eframe `App` (UI thread).
+//!
+//! Threads: the UI thread (eframe, hotkey, Win32 window calls), the controller thread
+//! (every recording decision), the pipeline host and the recorder. The UI only reads the
+//! snapshot and turns `UiEvent`s into window calls; "egui draws, Win32 decides
+//! visibility".
+
+use std::any::Any;
+use std::sync::{Arc, RwLock};
+
+use crossbeam_channel::{Receiver, Sender};
+use eframe::egui;
+use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
+use scribehook_core::audio::capture::WasapiSource;
+use scribehook_core::audio::list_input_devices;
+use scribehook_core::audio::recorder::spawn_recorder;
+use scribehook_core::audio::watch::DeviceWatcher;
+use scribehook_core::clock::SystemClock;
+use scribehook_core::disk;
+use scribehook_core::jobs::store::JobStore;
+use scribehook_core::logging::init_logging;
+use scribehook_core::paths::{RealFsProbe, default_log_dir};
+use scribehook_core::pipeline::WorkerDeps;
+use scribehook_core::secrets::{KeyringStore, SecretKey, SecretStore};
+use scribehook_core::settings::{Settings, load_or_recover, settings_path};
+use scribehook_core::sink::SettingsSinkResolver;
+use scribehook_core::transcribe::Transcriber;
+use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
+use scribehook_core::validate::{Problem, has_errors, validate};
+
+use crate::controller::{Effect, Input};
+use crate::hotkey::{HotkeyBinding, HotkeyIssue};
+use crate::i18n::{self, Lang};
+use crate::runtime::control::{self, ControlDeps, ControlMsg, ControlThread, UiEvent};
+use crate::runtime::pipeline_host::{HostDeps, MAX_WAIT, PipelineHost};
+use crate::runtime::snapshot::UiSnapshot;
+use crate::theme::Theme;
+use crate::ui::widget;
+use crate::win::{self, Hwnd, placement, widget as win_widget};
+
+/// The root (settings) window's title; also used to find its HWND.
+pub const ROOT_TITLE: &str = "ScribeHook";
+/// Distance of the widget's default place from the work area's corner, in pixels.
+const WIDGET_MARGIN: i32 = 16;
+
+fn widget_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("scribehook-widget")
+}
+
+/// Builds the transcriber from the settings and the stored API key (an empty key fails
+/// every job with a configuration error, shown as a problem).
+pub fn transcriber(s: &Settings, secrets: &dyn SecretStore) -> Arc<dyn Transcriber> {
+    let key = secrets
+        .get(&SecretKey::ElevenLabsApiKey)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    Arc::new(ElevenLabs::new(ElevenLabsConfig::from_settings(s, key)))
+}
+
+/// Runs the app; returns the process exit code.
+pub fn run() -> i32 {
+    let log_guard: Option<Box<dyn Any>> = match init_logging(&default_log_dir()) {
+        Ok(g) => Some(Box::new(g)),
+        Err(_) => None, // no file log; the app still works
+    };
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
+    let path = settings_path();
+    let settings = match load_or_recover(&path) {
+        Ok((s, recovered)) => {
+            if recovered.is_some() {
+                tracing::warn!("settings were recovered from a backup");
+            }
+            s
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "settings unreadable; using defaults");
+            Settings::default()
+        }
+    };
+    let secrets: Arc<dyn SecretStore> = Arc::new(KeyringStore::new());
+    let problems = validate(&settings, secrets.as_ref(), &RealFsProbe);
+    let work_dir = settings.effective_work_dir();
+    let (store, store_again) = match (JobStore::open(&work_dir), JobStore::open(&work_dir)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::error!(kind = ?e.kind(), "working folder unusable");
+            return 1;
+        }
+    };
+
+    let control_channel = control::channel();
+    let to_control = control_channel.0.clone();
+    let (events, events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let pipeline = PipelineHost::spawn(
+        HostDeps {
+            worker: WorkerDeps {
+                store,
+                transcriber: transcriber(&settings, secrets.as_ref()),
+                sinks: Arc::new(SettingsSinkResolver::new(path, secrets.clone())),
+                source: settings.source.clone(),
+                archive_root: None,
+                clock: Arc::new(SystemClock),
+                events,
+            },
+            events: events_rx,
+            archive: settings.archive.clone(),
+            max_wait: MAX_WAIT,
+        },
+        move |status| {
+            let _ = to_control.send(ControlMsg::Pipeline(status));
+        },
+    );
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(ROOT_TITLE)
+            .with_inner_size([720.0, 520.0])
+            .with_visible(false),
+        ..Default::default()
+    };
+    let result = eframe::run_native(
+        ROOT_TITLE,
+        options,
+        Box::new(move |cc| {
+            Ok(Box::new(App::new(
+                &cc.egui_ctx,
+                Startup {
+                    settings,
+                    problems,
+                    store: store_again,
+                    pipeline,
+                    control_channel,
+                    log_guard,
+                },
+            )))
+        }),
+    );
+    if let Err(e) = result {
+        tracing::error!(error = %e, "window system failed");
+        return 1;
+    }
+    0
+}
+
+/// What `run` prepared before the event loop exists.
+struct Startup {
+    settings: Settings,
+    problems: Vec<Problem>,
+    store: JobStore,
+    pipeline: PipelineHost,
+    control_channel: (Sender<ControlMsg>, Receiver<ControlMsg>),
+    log_guard: Option<Box<dyn Any>>,
+}
+
+struct App {
+    lang: Lang,
+    theme: Theme,
+    snapshot: Arc<RwLock<UiSnapshot>>,
+    to_control: Sender<ControlMsg>,
+    ui_events: Receiver<UiEvent>,
+    control: Option<ControlThread>,
+    pipeline: Option<PipelineHost>,
+    hotkey: Option<HotkeyBinding>,
+    hotkey_error: Option<HotkeyIssue>,
+    _watcher: Option<DeviceWatcher>,
+    log_guard: Option<Box<dyn Any>>,
+    widget: Option<Hwnd>,
+    /// Show the widget as soon as its window exists.
+    widget_pending_show: bool,
+    /// Keep the root window shown after its first frame (eframe always shows it then).
+    show_root: bool,
+    passes: u64,
+}
+
+impl App {
+    fn new(ctx: &egui::Context, s: Startup) -> Self {
+        let theme = Theme::default_dark();
+        theme.apply(ctx);
+        let lang = i18n::resolve(s.settings.ui_language, i18n::system_ui_lang_id());
+        let to_control = s.control_channel.0.clone();
+
+        // The hotkey is registered on this (UI) thread; its handler runs here too.
+        let mut hotkey = HotkeyBinding::new()
+            .inspect_err(|e| tracing::error!(error = ?e, "hotkeys unavailable"))
+            .ok();
+        let hotkey_error = hotkey
+            .as_mut()
+            .and_then(|h| h.rebind(&s.settings.hotkey).err());
+        let tx = to_control.clone();
+        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+            if e.state == HotKeyState::Pressed {
+                let _ = tx.send(ControlMsg::Input(Input::Hotkey));
+            }
+        }));
+
+        let (dev_tx, dev_rx) = crossbeam_channel::unbounded();
+        let watcher = DeviceWatcher::start(dev_tx)
+            .inspect_err(|e| tracing::warn!(error = ?e, "device changes not watched"))
+            .ok();
+
+        let (ui_tx, ui_events) = crossbeam_channel::unbounded();
+        let snapshot = Arc::new(RwLock::new(UiSnapshot::default()));
+        let show_root = has_errors(&s.problems) || !s.settings.start_minimized;
+        let (ui_ctx, repaint_ctx) = (ctx.clone(), ctx.clone());
+        let pipeline_tx = s.pipeline.sender();
+        let control = ControlThread::spawn(
+            ControlDeps {
+                settings: s.settings,
+                problems: s.problems,
+                store: s.store,
+                recorder: spawn_recorder(Box::new(WasapiSource::new())),
+                device_changes: dev_rx,
+                pipeline: pipeline_tx,
+                clock: Arc::new(SystemClock),
+                list_devices: list_input_devices,
+                free_bytes: disk::free_bytes,
+                snapshot: snapshot.clone(),
+                ui: Box::new(move |e| {
+                    let _ = ui_tx.send(e);
+                    ui_ctx.request_repaint();
+                }),
+                repaint: Box::new(move || {
+                    repaint_ctx.request_repaint();
+                    repaint_ctx.request_repaint_of(widget_id());
+                }),
+            },
+            s.control_channel,
+        );
+        Self {
+            lang,
+            theme,
+            snapshot,
+            to_control,
+            ui_events,
+            control: Some(control),
+            pipeline: Some(s.pipeline),
+            hotkey,
+            hotkey_error,
+            _watcher: watcher,
+            log_guard: s.log_guard,
+            widget: None,
+            widget_pending_show: false,
+            show_root,
+            passes: 0,
+        }
+    }
+
+    /// Declares the widget viewport (every pass, or egui closes it).
+    fn declare_widget(&self, ctx: &egui::Context) {
+        let snapshot = self.snapshot.clone();
+        let (lang, theme) = (self.lang, self.theme);
+        let tx = self.to_control.clone();
+        ctx.show_viewport_deferred(
+            widget_id(),
+            egui::ViewportBuilder::default()
+                .with_title(widget::TITLE)
+                .with_inner_size(widget::SIZE)
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_window_level(egui::WindowLevel::AlwaysOnTop)
+                .with_taskbar(false)
+                .with_active(false)
+                .with_visible(false),
+            move |ui, _class| {
+                let phase = snapshot.read().map(|s| s.phase.clone()).unwrap_or_default();
+                if let Some(input) = widget::draw(ui, &phase, lang, &theme) {
+                    let _ = tx.send(ControlMsg::Input(input));
+                }
+            },
+        );
+    }
+
+    /// Finds and prepares the widget window once it exists, at its default place.
+    fn find_widget(&mut self) {
+        if self.widget.is_some() {
+            return;
+        }
+        let Some(h) = win::find_own_window(widget::TITLE) else {
+            return;
+        };
+        win_widget::prepare_widget(h, self.theme.widget_alpha);
+        if let Some(r) = placement::window_rect(h) {
+            let size = (r.w.max(0) as u32, r.h.max(0) as u32);
+            let place =
+                placement::widget_default(placement::primary_work_area(), size, WIDGET_MARGIN);
+            placement::set_rect(h, place, false);
+        }
+        self.widget = Some(h);
+    }
+
+    fn root(&self) -> Option<Hwnd> {
+        win::find_own_window(ROOT_TITLE)
+    }
+
+    fn on_ui_event(&mut self, ctx: &egui::Context, e: UiEvent) {
+        match e {
+            UiEvent::Effect(Effect::ShowWidget) => match self.widget {
+                Some(h) => {
+                    win_widget::show(h);
+                    ctx.request_repaint_of(widget_id());
+                }
+                None => self.widget_pending_show = true,
+            },
+            UiEvent::Effect(Effect::HideWidget) => {
+                self.widget_pending_show = false;
+                if let Some(h) = self.widget {
+                    win_widget::hide(h);
+                }
+            }
+            UiEvent::Effect(Effect::RepaintWidget) => ctx.request_repaint_of(widget_id()),
+            UiEvent::Effect(Effect::OpenSettings { .. }) => {
+                if let Some(h) = self.root() {
+                    win::bring_to_front(h);
+                }
+            }
+            UiEvent::Effect(Effect::Exit) => self.quit(),
+            // Windows for these and the notifications come with their own UI.
+            UiEvent::Effect(other) => {
+                tracing::info!(effect = ?effect_name(&other), "not shown yet")
+            }
+            UiEvent::Queue(_) => {}
+        }
+    }
+
+    /// The quit path: the controller has ended; stop the pipeline, release the hotkey and
+    /// flush the log, then leave (eframe's own close path needs a visible frame).
+    fn quit(&mut self) {
+        if let Some(c) = self.control.take() {
+            c.join();
+        }
+        if let Some(p) = self.pipeline.take() {
+            p.shutdown();
+        }
+        self.hotkey = None;
+        tracing::info!("exiting");
+        self.log_guard = None;
+        std::process::exit(0);
+    }
+}
+
+/// The effect's variant name only: the notice payloads are not logged.
+fn effect_name(e: &Effect) -> &'static str {
+    match e {
+        Effect::ShowMissingMic { .. } => "ShowMissingMic",
+        Effect::FocusMissingMic => "FocusMissingMic",
+        Effect::ShowDiskBlocked => "ShowDiskBlocked",
+        Effect::Notify(_) => "Notify",
+        _ => "other",
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.passes += 1;
+        self.declare_widget(ctx);
+        self.find_widget();
+        if self.widget_pending_show
+            && let Some(h) = self.widget
+        {
+            self.widget_pending_show = false;
+            win_widget::show(h);
+            ctx.request_repaint_of(widget_id());
+        }
+        // eframe shows the root after its first frame; hide it unless it is wanted.
+        if self.passes == 2
+            && let Some(h) = self.root()
+        {
+            if self.show_root {
+                win::bring_to_front(h);
+            } else {
+                win::hide(h);
+            }
+        }
+        if self.passes < 3 {
+            ctx.request_repaint();
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            let _ = self.to_control.send(ControlMsg::Input(Input::Quit));
+        }
+        while let Ok(e) = self.ui_events.try_recv() {
+            self.on_ui_event(ctx, e);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let (problems, queue) = match self.snapshot.read() {
+            Ok(s) => (s.problems.clone(), s.queue),
+            Err(_) => (Vec::new(), Default::default()),
+        };
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading(ROOT_TITLE);
+            ui.label(i18n::queue_summary(self.lang, queue.pending, queue.failed));
+            if let Some(issue) = self.hotkey_error {
+                ui.colored_label(self.theme.error, i18n::hotkey_issue(self.lang, issue));
+            }
+            for p in &problems {
+                ui.label(i18n::problem(self.lang, p));
+            }
+        });
+    }
+}

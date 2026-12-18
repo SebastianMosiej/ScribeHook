@@ -10,6 +10,5 @@ fn main() {
     if std::env::args().any(|a| a == "--probe") {
         std::process::exit(probe::run());
     }
-    // The app itself is not wired up yet.
-    std::process::exit(2);
+    std::process::exit(scribehook_app::app::run());
 }
