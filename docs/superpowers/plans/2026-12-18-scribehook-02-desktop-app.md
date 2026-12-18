@@ -353,7 +353,7 @@ The tray glyph and the exe icon (`build.rs`) come from **one** drawing function 
 
 **Files:** Create `crates/scribehook-app/src/ui/main_window.rs`, `ui/draft.rs`; Test unit tests in `draft.rs`
 
-**From Task 9:** `App` gains `saved: Settings`, `secrets: Arc<dyn SecretStore>` and `settings_path` (cloned in `app::run` before they are moved). A save sends `ControlMsg::Settings` with `app::transcriber(..)`. The banner merges `App.hotkey_error`; `OpenSettings` carries its tab into the window; never save over a settings file that failed to load (`run` passes a `loaded` flag); a language change repaints the widget (its closure captures `lang` when it is declared). **From Task 10:** tray Settings / double-click (`on_tray_action`) and `Effect::OpenSettings` both just call `win::bring_to_front`; replace both with one `open_main_window(tab: Option<MainTab>)` (the tray passes `None`: last tab).
+**From Task 9:** `App` gains `saved: Settings`, `secrets: Arc<dyn SecretStore>` and `settings_path` (cloned in `app::run` before they are moved). A save sends `ControlMsg::Settings` with `app::transcriber(..)`. The banner merges `App.hotkey_error`; `OpenSettings` carries its tab into the window; never save over a settings file that failed to load (`run` passes a `loaded` flag); a language change repaints the widget (its closure captures `lang` when it is declared). **From Task 10:** tray Settings / double-click (`on_tray_action`) and `Effect::OpenSettings` both just call `win::bring_to_front`; replace both with one `open_main_window(tab: Option<MainTab>)` (the tray passes `None`: last tab). **As built:** `ui/draft.rs` — `Draft { settings, secrets, base }` with `new`, `base()`, `is_dirty` (ignores `main_tab` and `windows`), `revert`, `rebase(edit)` (applies one edit to saved and draft alike: last tab, window positions), `mark_saved`; `SecretEdits::{get, is_empty}`; `SecretField` (zeroized, redacted `Debug`); `apply` stores new values, writes the file, **then** deletes removed secrets (`ApplyError::{Secret, Settings, Cleanup}`; Cleanup = saved but a delete failed); `changes(&Draft) -> Applied { hotkey, language, microphones, transcription, destinations, dirs, autostart }`; `DraftSecretView` (read-only overlay so live validation sees unsaved secrets). `ui/main_window.rs` — `MainWindow { tab, draft, save_error, .. }` with `new(saved, problems, secrets, ctx)`, `draw(ui, lang, theme, hotkey_error, queue) -> Option<WindowAction::Save>`, `fresh_problems()`, `set_problems()`; pure `tab_label`, `problem_tab`, `banner` (hotkey issue = error on General). `App` keeps `secrets`, `settings_path`, `save_allowed` (false when the file exists but could not be read: Save shows `SettingsUnreadable`), and the saved copy is `main.draft.base()`. `save_settings`: keeps the working folder in use (relocation is Task 15), writes `main_tab`, reuses the live problems when current, refreshes the banner, rebinds the shortcut on `applied.hotkey`, switches language on `applied.language`, then sends `ControlMsg::Settings` (every save: the pipeline's `Reconfigure` also requeues config failures, intended). `SettingsApplied` outside Idle now waits like a device change (`settings_saved_while_recording_reprepare_at_the_end`). Known limits: the transcriber for the message is built on the UI thread (one Credential Manager read); `Applied.{microphones, transcription, destinations, dirs, autostart}` are informational until their consumers (dirs: Task 15, autostart: Task 17); the banner shows the draft's problems while the hotkey gate uses the saved ones. Tab contents and every field editor come with Tasks 12–15.
 
 **Interfaces — Produces:**
 ```rust
@@ -362,10 +362,10 @@ pub struct SecretEdits { pub api_key: SecretField, pub urls: BTreeMap<Destinatio
 pub enum SecretField { Unchanged, Set(Zeroizing<String>), Clear }                          // values never shown back: masked "••••• (set)" / "(not set)"
 impl Draft { pub fn is_dirty(&self) -> bool; pub fn revert(&mut self); }
 pub fn apply(draft: &Draft, store: &dyn SecretStore, path: &Path) -> Result<Applied, ApplyError>
-   // secrets first (set/delete), then settings::save; Applied tells the runtime what changed: hotkey, language, mic order, transcription config, dirs, autostart
+   // new secret values, then settings::save, then deletions; Applied tells the runtime what changed: hotkey, language, mic order, transcription config, dirs, autostart
 ```
 Layout: a left tab list (`MainTab`), a top banner with **all problems at once** (§6.6), errors first, each with a "Go to" link to its tab, a Save / Revert bar. Problems are re-validated live against the draft (validation runs on a worker thread, debounced 300 ms, because it touches Credential Manager and the filesystem). Save → `apply` → the runtime gets `SettingsApplied` → pipeline `Reconfigure`, hotkey rebind, language swap, recorder re-`Prepare` if the preferred mic changed. No restart (§6.6). ✕ → hide (close-to-tray) or quit (Task 17). The last tab and the placement are persisted (Task 18).
-- [ ] **Step 1:** Tests: `draft_dirty_and_revert`; `apply_writes_secrets_then_settings` (MemoryStore + tempdir; a cleared field deletes the secret); `apply_failure_on_secret_leaves_settings_file_unchanged`; `applied_reports_changed_parts`.
+- [ ] **Step 1:** Tests: `draft_dirty_and_revert`; `apply_writes_secrets_then_settings` (MemoryStore + tempdir; a cleared field deletes the secret); `apply_failure_on_secret_leaves_settings_file_unchanged`; `applied_reports_changed_parts`; (built and review) `empty_value_deletes_the_secret`, `deletes_wait_for_the_settings_file`, `window_state_is_not_an_edit`, `rebase_changes_saved_and_draft_alike`, `draft_view_sees_unsaved_secrets`, `secret_debug_is_redacted`, `problems_point_to_the_tab_that_fixes_them`, `banner_lists_errors_first_with_their_tabs`, `every_tab_has_a_label_in_both_languages`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `Add main window with problem banner and save flow`.
 
@@ -374,6 +374,8 @@ Layout: a left tab list (`MainTab`), a top banner with **all problems at once** 
 ### Task 12: Microphones tab
 
 **Files:** Create `crates/scribehook-app/src/ui/tab_mics.rs`, `ui/mic_list.rs`; Test unit tests in `mic_list.rs`
+
+**From Task 11:** before the first tab, give `MainWindow::draw` a `TabCtx<'a> { draft: &mut Draft, lang, theme, snapshot: &UiSnapshot, problems, to_control: &Sender<ControlMsg>, secrets: &Arc<dyn SecretStore> }` (pass a snapshot clone instead of only `queue`) and per-tab state fields in `MainWindow`; add `MainWindow::{on_show, on_hide}` called from `open_main_window` and the close path (the level monitor must drop on hide). The connected devices are not in `UiSnapshot`: add `devices` there (the controller thread already lists them) rather than listing on the UI thread. Persist `merge_known`'s `last_name` through the draft (it is a settings edit).
 
 **Interfaces — Produces:**
 ```rust
@@ -392,6 +394,8 @@ A `LevelMonitor` (Task 3) runs only while this tab is visible and the window is 
 ### Task 13: Destinations tab
 
 **Files:** Create `crates/scribehook-app/src/ui/tab_destinations.rs`; Test unit tests
+
+**From Task 11:** deleting a destination sets `SecretField::Clear` for its `urls` and `auth` entries (only if the id exists in `draft.base()`; a destination added and deleted in one draft just drops its entries). An id with a pending `Clear` or a stored secret must not be reused by `next_free_id`.
 
 - List of destinations (name, kind, ✔ active), "Add" → kind picker (`DestinationKind::ALL`, preset applied with `Destination::from_preset`) + name; the id is generated as a free slug (`<kind>-<n>`, validated by `DestinationId::new`). Then "Set active", "Delete" (with confirmation; refused for the active one), URL field and auth secret field (`SecretField`), auth mode selector (`None` / `Hmac` / `HeaderToken{header}`), `http://` and unexpected-host warnings live from `validate` problems.
 - **Test** button: `build_sink` + `payload::test_payload(source, now)` on a worker thread → shows "OK (HTTP 2xx)" or the translated `StageError`. Uses the **saved** secrets, so the button asks to save first when the draft is dirty.
@@ -420,6 +424,8 @@ pub async fn run_test(recorder: &RecorderHandle, transcriber: &dyn Transcriber, 
 ### Task 15: Storage, General and Status tabs
 
 **Files:** Create `crates/scribehook-app/src/ui/tab_storage.rs`, `ui/tab_general.rs`, `ui/tab_status.rs`; Test unit tests for pure helpers
+
+**From Task 11:** `save_settings` currently pins `work_dir` to the saved value. Replace that with the relocation flow: when the draft's `work_dir` differs, send `ControlMsg::Relocate` first (non-blocking for the UI: keep the save pending and poll the reply in `App::logic`), run `apply` only after Ok; on `ResourceBusy` show "will move after the recording" and retry when idle. The Status tab adds the recent errors (§6.6). Settings read by the UI (`close_to_tray`, `notify_on_success`, …) come from `main.draft.base()`.
 
 - **Storage** (§6.8a): work folder and archive folder (rfd folder picker, `FsProbe` warnings shown live), archive on/off, max days / max entries (0 = no limit, warning when both are 0), warning threshold, block mode (fixed / from limit) with the **computed block value shown live** (`block_threshold`), "Open folder" buttons. Changing the work folder: saved immediately into settings only after the pipeline host reports `Relocate` OK. The move is refused while the controller is recording (`Starting`/`Live`/`Finishing`: "will move after the recording" and a retry when the controller is `Idle`); pending jobs do not block it (§6.8a idle = no recording and no worker call in progress). After the move the controller retargets its `JobStore`.
 - **General** (§6.6): UI language (English / Polski / System), hotkey field ("press the combination" capture: the next key chord with a modifier is captured via egui input events, Esc cancels; text edit as fallback), start with Windows, start minimized, close = minimize to tray, notify on success, failed reminder days, `source`, About (version).
@@ -462,7 +468,7 @@ pub fn should_show(n: &Notice, notify_on_success: bool) -> bool
 
 **Files:** Create `crates/scribehook-app/src/instance.rs`, `autostart.rs`; Modify `app.rs`; Test unit tests
 
-**From Task 9:** `acquire()` goes first in `app::run`, before `init_logging` (a second instance must not write the log). Replace the interim `close_requested` → `Input::Quit` in `App::logic` with the `close_to_tray` / `QuitWithWork` decision (the tray drop in `App::quit` is done). **From Task 10:** tray Quit goes straight to the controller as `Input::Quit` (`start_tray`); route it through the same decision instead (UI-local channel, the empty `MenuId::Quit` arm of `on_tray_action`). Close-to-tray only when `App.tray.is_some()`; without a tray icon a close quits (with the same decision).
+**From Task 9:** `acquire()` goes first in `app::run`, before `init_logging` (a second instance must not write the log). Replace the interim `close_requested` → `Input::Quit` in `App::logic` with the `close_to_tray` / `QuitWithWork` decision (the tray drop in `App::quit` is done). **From Task 10:** tray Quit goes straight to the controller as `Input::Quit` (`start_tray`); route it through the same decision instead (UI-local channel, the empty `MenuId::Quit` arm of `on_tray_action`). Close-to-tray only when `App.tray.is_some()`; without a tray icon a close quits (with the same decision). **From Task 11:** consume `Applied.autostart` in `save_settings` (`autostart::sync`; a failure is shown like `save_error` but does not undo the save) and sync once at startup. The quit confirmation also mentions unsaved changes when `main.draft.is_dirty()`.
 
 ```rust
 // instance.rs — §6.7
@@ -484,7 +490,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 **Files:** Modify `ui/widget.rs`, `ui/main_window.rs`, `ui/missing_mic.rs`, `runtime/control.rs`; Test unit tests (reuse Task 6 helpers)
 
-**From Task 9:** `App::find_widget` is the restore point (`placement::restore` instead of `widget_default`, before the first show); poll `take_move_ended` from `App::logic`. **From Task 10:** the tray's Reset widget position (`on_tray_action`, `place_widget_default`) must also remove `WIN_WIDGET` from the saved settings. `window_rect` reads `rcNormalPosition`, which is in workspace coordinates for windows without `WS_EX_TOOLWINDOW` (the main window): convert before `SetWindowPos`.
+**From Task 9:** `App::find_widget` is the restore point (`placement::restore` instead of `widget_default`, before the first show); poll `take_move_ended` from `App::logic`. **From Task 10:** the tray's Reset widget position (`on_tray_action`, `place_widget_default`) must also remove `WIN_WIDGET` from the saved settings. `window_rect` reads `rcNormalPosition`, which is in workspace coordinates for windows without `WS_EX_TOOLWINDOW` (the main window): convert before `SetWindowPos`. **From Task 11:** persist the last tab and placements with `Draft::rebase(|s| ..)` plus one `App::persist_saved(|s| ..)` that writes the saved copy (honouring `save_allowed`); `is_dirty` already ignores `main_tab` and `windows`.
 
 - Widget, main window (position + size + last tab) and missing-mic window: on show → `placement::restore` (physical pixels + monitor id, §6.7), applied with `placement::set_rect` before the first show (not eframe's logical `with_position`); the value saved is `placement::current_placement`. On move/resize end (the main pump polls `widget::take_move_ended()`; for the main and missing-mic windows it compares `placement::window_rect` with the last value each tick) → `Debouncer` → write into `Settings::windows` and save (through the same save path as the settings window, so a dirty draft is never overwritten: placement saves touch only `windows` and `main_tab` of the **saved** settings, and the draft rebases).
 - Also save on exit. Tray "Reset widget position" → remove `WIN_WIDGET` and move the widget to `widget_default`.
@@ -498,7 +504,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 **Files:** Create `runtime/disk.rs`; Modify `runtime/control.rs`, `runtime/snapshot.rs`; Test unit tests in `runtime/disk.rs`, `tests/runtime.rs`
 
-**From Task 9:** remove `mod probe` and the `--probe` branch from `main.rs`. **From Task 10:** add `disk: DiskStatus` and `overdue_failed: usize` to `UiSnapshot` and read them in `App::sync_tray` (same lock as phase and queue) in place of `NO_DISK_CHECK_YET` / `NO_OVERDUE_FAILED_YET`.
+**From Task 9:** remove `mod probe` and the `--probe` branch from `main.rs`. **From Task 10:** add `disk: DiskStatus` and `overdue_failed: usize` to `UiSnapshot` and read them in `App::sync_tray` (same lock as phase and queue) in place of `NO_DISK_CHECK_YET` / `NO_OVERDUE_FAILED_YET`. **From Task 11:** periodic validation results go to both `UiSnapshot.problems` and `MainWindow::set_problems` (when the draft is clean); `open_main_window` triggers a fresh validation.
 
 - Disk checks (§6.8a): at startup, before each recording (Task 7), every 30 s while recording (the recorder already guards every 5 s; the 30 s check updates the tray/warn state), every 5 min while the queue is not empty, for each volume that holds the work folder or the archive. The schedule is a pure `DiskSchedule::next(now, recording, queue_nonempty)` in `runtime/disk.rs`; periodic results go straight to `UiSnapshot.disk` and the tray warn state, never through `Input::FreeBytes` (the controller ignores it outside `Checking`). A `Block` while recording is only displayed: the recorder already ends the recording. `DiskLow` toasts from periodic checks are rate-limited (once per day).
 - Failed reminder (§6.2): `retention::overdue_failed(jobs, now, failed_reminder_days)` → tray Warning + one notice per day.
@@ -512,6 +518,8 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 ### Task 19a: Color themes and following the system mode (spec §10.1)
 
 **Files:** Create `crates/scribehook-app/src/theme/palettes.rs`, `win/system_theme.rs` (turn `theme.rs` into `theme/mod.rs`); Modify core `settings.rs` (+ migration test), `ui/tab_general.rs`, `app.rs`, `tray.rs`, `i18n/{mod,en,pl}.rs`; Test unit tests in `theme`, core settings tests
+
+**From Task 11:** add `theme: bool` to `Applied`/`changes` and act on it in `save_settings` (`Theme::apply`, widget alpha).
 
 **Interfaces — Produces:**
 ```rust
