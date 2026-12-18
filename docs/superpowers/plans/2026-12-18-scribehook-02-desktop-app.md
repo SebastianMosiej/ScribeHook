@@ -245,7 +245,7 @@ Rules (spec §6.1, §6.7, §6.8a):
 
 ---
 
-### Task 8: Controller runtime + pipeline host (threads and channels)
+### Task 8: Controller runtime + pipeline host (threads and channels) — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/runtime/mod.rs`, `runtime/pipeline_host.rs`, `runtime/snapshot.rs`; Test `crates/scribehook-app/tests/pipeline_host.rs` (wiremock as in core `tests/pipeline.rs`)
 
