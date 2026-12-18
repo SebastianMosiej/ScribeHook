@@ -8,6 +8,9 @@ use crate::i18n::{self, Lang, T};
 use crate::theme::Theme;
 use crate::ui::main_window::problem_tab;
 
+/// Space between the sections of a tab.
+pub const SECTION_GAP: f32 = 8.0;
+
 /// The problems fixed on `tab`, one line each, colored by severity (the banner lists them
 /// all; a tab repeats its own next to the fields).
 pub fn tab_problems(

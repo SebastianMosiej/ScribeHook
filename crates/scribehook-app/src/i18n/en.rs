@@ -123,12 +123,10 @@ impl Catalog for En {
             T::TestCancelled => "Cancelled",
             T::WorkFolder => "Working folder",
             T::ArchiveFolder => "Archive folder",
-            T::ChangeFolder => "Change…",
+            T::Change => "Change…",
             T::ArchiveEnabled => "Keep delivered notes in the archive",
-            T::ArchiveMaxDays => "Keep for at most",
-            T::ArchiveMaxEntries => "Keep at most",
-            T::Days => "days",
-            T::Notes => "notes",
+            T::ArchiveMaxDays => "Longest kept (days)",
+            T::ArchiveMaxEntries => "Most notes kept",
             T::NoLimitHint => {
                 "0 = no limit. A note leaves the archive when either limit is reached."
             }
@@ -147,14 +145,15 @@ impl Catalog for En {
             }
             T::UiLanguageLabel => "Language",
             T::HotkeyLabel => "Shortcut",
-            T::HotkeyRecord => "Press new…",
             T::HotkeyPress => "Press the new combination (Esc cancels).",
             T::HotkeyHint => {
-                "Ctrl, Alt or Win with a letter, a digit or F1–F24; F13–F24 also alone. Shortcuts with Win are typed."
+                "Ctrl, Alt or Win (Shift may be added) with a letter, a digit or F1–F24; F13–F24 also alone. Shortcuts with Win must be typed in."
             }
-            T::FailedReminder => "Remind about failed recordings after",
+            T::FailedReminder => "Remind about failed recordings after (days)",
             T::SourceLabel => "Source",
-            T::SourceHint => "Sent with every note as \"source\".",
+            T::SourceHint => {
+                "Sent with every note as \"source\". A change takes effect after a restart."
+            }
             T::Autostart => "Start with Windows",
             T::StartMinimized => "Start minimized to the tray",
             T::CloseToTray => "Closing the window keeps the app running in the tray",
@@ -327,9 +326,11 @@ impl Catalog for En {
                 "Delete this failed recording? It was never delivered and cannot be recovered."
                     .into()
             }
+            ConfirmAction::DeleteFailed { n: 1 } => {
+                "Delete 1 failed recording? It was never delivered and cannot be recovered.".into()
+            }
             ConfirmAction::DeleteFailed { n } => format!(
-                "Delete {n} failed recording{}? They were never delivered and cannot be recovered.",
-                s(n)
+                "Delete {n} failed recordings? They were never delivered and cannot be recovered."
             ),
             ConfirmAction::DeleteArchived => {
                 "Delete this archived note (its audio and transcript)?".into()

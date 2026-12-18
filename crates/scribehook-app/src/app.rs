@@ -66,6 +66,8 @@ const NO_OVERDUE_FAILED_YET: usize = 0;
 /// How often a queue move refused during a recording is tried again once the recorder
 /// looks idle (the controller may still be finishing the job).
 const MOVE_RETRY: Duration = Duration::from_secs(1);
+/// How often a running queue move is checked (the controller answers without a repaint).
+const MOVE_POLL: Duration = Duration::from_millis(100);
 
 /// A save that moves the queue to a new working folder first (§6.8a): the settings are
 /// written only after the move succeeded.
@@ -282,6 +284,9 @@ struct App {
     save_allowed: bool,
     /// A save waiting for the queue to move.
     relocation: Option<Relocation>,
+    /// The queue moved but the settings were not written: the window keeps the change
+    /// unsaved until a save succeeds (a Revert then moves the queue back).
+    unsaved_move: bool,
 }
 
 impl App {
@@ -380,6 +385,7 @@ impl App {
             settings_path: s.settings_path,
             save_allowed: s.save_allowed,
             relocation: None,
+            unsaved_move: false,
         }
     }
 
@@ -452,17 +458,35 @@ impl App {
         if self.relocation.is_some() {
             return;
         }
-        let draft = &self.main.draft;
-        let to = draft.settings.effective_work_dir();
-        if to == draft.base().effective_work_dir() {
+        let to = self.main.draft.settings.effective_work_dir();
+        // Against the folder the queue runs from, not the saved one: they differ after a
+        // startup fallback or a move whose settings were not written.
+        if to == self.queue_root() {
             self.finish_save(ctx);
             return;
         }
+        // Checked here as well as by the live validation, whose result may lag the last
+        // edit: a queue must never move to a network drive or an unwritable folder.
         if !RealFsProbe.is_writable(&to) || RealFsProbe.is_network(&to) {
-            self.main.save_error = Some(T::WorkDirRejected);
+            if to == self.main.draft.base().effective_work_dir() {
+                // The saved folder is unusable and unchanged: save the rest, the queue
+                // stays where it runs (the problem list says why).
+                self.finish_save(ctx);
+            } else {
+                self.main.save_error = Some(T::WorkDirRejected);
+            }
             return;
         }
         self.start_move(to);
+    }
+
+    /// The folder the queue runs from (the saved one until the pipeline first reports).
+    fn queue_root(&self) -> PathBuf {
+        self.snapshot
+            .read()
+            .ok()
+            .and_then(|s| s.store_root.clone())
+            .unwrap_or_else(|| self.main.draft.base().effective_work_dir())
     }
 
     /// Asks the controller thread to move the queue to `to`.
@@ -485,9 +509,14 @@ impl App {
             None => {}
             Some(Relocation::Moving { to, reply }) => match reply.try_recv() {
                 Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(MOVE_POLL);
                     self.relocation = Some(Relocation::Moving { to, reply });
                 }
-                Ok(Ok(())) => self.finish_save(ctx),
+                Ok(Ok(())) => {
+                    // Until the settings say so, the window shows the move as unsaved.
+                    self.unsaved_move = true;
+                    self.finish_save(ctx);
+                }
                 Ok(Err(e)) if e.kind() == std::io::ErrorKind::ResourceBusy => {
                     let next_try = Instant::now() + MOVE_RETRY;
                     self.relocation = Some(Relocation::AfterRecording { to, next_try });
@@ -500,10 +529,11 @@ impl App {
                 Err(TryRecvError::Disconnected) => {}
             },
             Some(Relocation::AfterRecording { to, next_try }) => {
+                // "Saved" is only the widget's last look: the controller accepts a move.
                 let idle = self
                     .snapshot
                     .read()
-                    .is_ok_and(|s| s.phase == RecPhaseView::Idle);
+                    .is_ok_and(|s| matches!(s.phase, RecPhaseView::Idle | RecPhaseView::Saved));
                 if idle && Instant::now() >= next_try {
                     self.start_move(to);
                 } else {
@@ -550,6 +580,7 @@ impl App {
             ),
         };
         self.main.draft.mark_saved();
+        self.unsaved_move = false;
         self.main.set_problems(problems.clone());
         let saved = self.main.draft.settings.clone();
         if applied.hotkey
@@ -581,10 +612,10 @@ impl App {
         }
     }
 
-    /// Sends c to the pipeline host (ignored once it has stopped).
-    fn send_pipeline(&self, c: PipelineCommand) {
+    /// Sends `cmd` to the pipeline host (ignored once it has stopped).
+    fn send_pipeline(&self, cmd: PipelineCommand) {
         if let Some(p) = &self.pipeline {
-            p.send(c);
+            p.send(cmd);
         }
     }
 
@@ -593,10 +624,7 @@ impl App {
         match id {
             MenuId::Settings => self.open_main_window(None),
             MenuId::RetryAll => self.send_pipeline(PipelineCommand::RetryFailed(None)),
-            MenuId::OpenQueueFolder => {
-                let root = self.snapshot.read().ok().and_then(|s| s.store_root.clone());
-                win::open_folder(&root.unwrap_or_else(default_work_dir));
-            }
+            MenuId::OpenQueueFolder => win::open_folder(&self.queue_root()),
             MenuId::OpenLog => win::open_folder(&default_log_dir()),
             MenuId::ResetWidget => {
                 if let Some(h) = self.widget {
@@ -821,7 +849,6 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Copies of only what the window draws, taken under a short read lock.
-        let status_shown = self.main.tab == MainTab::Status;
         let (queue, devices, recording, waiting, jobs) = self
             .snapshot
             .read()
@@ -831,12 +858,13 @@ impl eframe::App for App {
                     *waiting.entry(j.destination_id.clone()).or_insert(0) += 1;
                 }
                 let recording = s.phase != RecPhaseView::Idle;
-                let jobs = if status_shown {
-                    s.jobs.clone()
-                } else {
-                    Vec::new()
-                };
-                (s.queue, s.devices.clone(), recording, waiting, jobs)
+                (
+                    s.queue,
+                    s.devices.clone(),
+                    recording,
+                    waiting,
+                    s.jobs.clone(),
+                )
             })
             .unwrap_or_default();
         let action = self.main.draw(
@@ -854,6 +882,7 @@ impl eframe::App for App {
                 owner: self.root_hwnd,
                 moving: self.relocation.as_ref().map(Relocation::state),
                 jobs: &jobs,
+                unsaved_move: self.unsaved_move,
             },
         );
         match action {

@@ -6,7 +6,6 @@
 //! the snapshot: it can be large), and again after a deletion or on Refresh. It is not
 //! read through the pipeline host, which may be busy with an upload for minutes.
 
-use std::io;
 use std::path::PathBuf;
 
 use chrono::{DateTime, Local, Utc};
@@ -20,17 +19,17 @@ use scribehook_core::retention::ArchiveEntry;
 use crate::i18n::{self, ConfirmAction, Lang, T};
 use crate::runtime::snapshot::JobRow;
 use crate::theme::Theme;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, SECTION_GAP};
 use crate::win;
 
 /// Name of the archive helper thread.
 const ARCHIVE_THREAD: &str = "archive";
 /// Archived notes per page.
 const PAGE: usize = 20;
+/// Job lengths are kept in milliseconds.
+const MS_PER_SECOND: u64 = 1_000;
 /// How times are shown (local time).
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M";
-/// Space between sections.
-const SECTION_GAP: f32 = 12.0;
 
 /// What the tab shows besides its own state.
 pub struct StatusView<'a> {
@@ -70,7 +69,7 @@ struct ArchiveListing {
 /// What one helper-thread run reports.
 struct ArchiveOutcome {
     /// The archive after the run.
-    listing: Result<ArchiveListing, io::ErrorKind>,
+    listing: Result<ArchiveListing, ()>,
     /// A requested deletion failed (some notes may remain).
     delete_failed: bool,
 }
@@ -137,11 +136,16 @@ impl StatusTab {
         let lang = view.lang;
         self.poll_archive();
         let ctx = ui.ctx().clone();
+        // A confirmation never outlives the archive it was asked about.
         match (&view.archive_root, &self.archive) {
-            (None, _) => self.archive = None,
+            (None, _) => {
+                self.archive = None;
+                self.pending = self.pending.take().filter(|p| !p.is_archive());
+            }
             (Some(root), Some((read, _))) if root == read => {}
             (Some(root), _) => {
                 self.page = 0;
+                self.pending = self.pending.take().filter(|p| !p.is_archive());
                 self.archive = Some((root.clone(), read_archive(root.clone(), Vec::new(), &ctx)));
             }
         }
@@ -226,7 +230,7 @@ impl StatusTab {
                 ui.end_row();
                 for job in view.jobs {
                     ui.label(local_time(job.created_at));
-                    ui.label(i18n::format_duration(job.duration_ms / 1000));
+                    ui.label(i18n::format_duration(job.duration_ms / MS_PER_SECOND));
                     let failed = job.state == JobState::Failed;
                     let state = i18n::job_state(lang, job.state);
                     if failed {
@@ -381,7 +385,7 @@ impl StatusTab {
             Ok(outcome) => outcome,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => ArchiveOutcome {
-                listing: Err(io::ErrorKind::Other),
+                listing: Err(()),
                 delete_failed: false,
             },
         };
@@ -402,15 +406,12 @@ fn read_archive(root: PathBuf, delete: Vec<PathBuf>, ctx: &egui::Context) -> Arc
                     .inspect_err(|e| tracing::warn!(kind = ?e.kind(), "archived notes not deleted"))
                     .is_err();
             let listing = archive::list_entries(&root)
-                .and_then(|mut entries| {
+                .map(|mut entries| {
                     entries.reverse();
-                    let bytes = archive::total_bytes(&root)?;
-                    Ok(ArchiveListing { entries, bytes })
+                    let bytes = archive::entries_bytes(&entries);
+                    ArchiveListing { entries, bytes }
                 })
-                .map_err(|e| {
-                    tracing::warn!(kind = ?e.kind(), "archive not read");
-                    e.kind()
-                });
+                .map_err(|e| tracing::warn!(kind = ?e.kind(), "archive not read"));
             let _ = tx.send(ArchiveOutcome {
                 listing,
                 delete_failed,

@@ -15,7 +15,7 @@ use crate::i18n::{self, Lang, T};
 use crate::theme::Theme;
 use crate::ui::draft::Draft;
 use crate::ui::main_window::MoveState;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, SECTION_GAP};
 use crate::win::{self, Hwnd};
 
 /// Thresholds are edited in decimal megabytes, the unit the sizes are shown in.
@@ -26,8 +26,6 @@ const MAX_THRESHOLD_MB: u64 = 1_000_000;
 const MAX_ARCHIVE_DAYS: u32 = 3_650;
 /// The most archive entries the field offers.
 const MAX_ARCHIVE_ENTRIES: u32 = 100_000;
-/// Space between sections.
-const SECTION_GAP: f32 = 8.0;
 
 /// What the tab uses besides the draft.
 pub struct StorageView<'a> {
@@ -101,20 +99,12 @@ pub fn draw(ui: &mut egui::Ui, draft: &mut Draft, view: StorageView<'_>) -> Opti
         egui::Grid::new("storage_archive")
             .num_columns(2)
             .show(ui, |ui| {
-                let days = format!(" {}", i18n::t(lang, T::Days));
                 ui.label(i18n::t(lang, T::ArchiveMaxDays));
-                ui.add(
-                    egui::DragValue::new(&mut s.archive.max_days)
-                        .range(0..=MAX_ARCHIVE_DAYS)
-                        .suffix(days),
-                );
+                ui.add(egui::DragValue::new(&mut s.archive.max_days).range(0..=MAX_ARCHIVE_DAYS));
                 ui.end_row();
-                let notes = format!(" {}", i18n::t(lang, T::Notes));
                 ui.label(i18n::t(lang, T::ArchiveMaxEntries));
                 ui.add(
-                    egui::DragValue::new(&mut s.archive.max_entries)
-                        .range(0..=MAX_ARCHIVE_ENTRIES)
-                        .suffix(notes),
+                    egui::DragValue::new(&mut s.archive.max_entries).range(0..=MAX_ARCHIVE_ENTRIES),
                 );
                 ui.end_row();
             });
@@ -160,7 +150,7 @@ fn folder_row(
     ui.vertical(|ui| {
         ui.label(dir.display().to_string());
         ui.horizontal(|ui| {
-            let change = egui::Button::new(i18n::t(lang, T::ChangeFolder));
+            let change = egui::Button::new(i18n::t(lang, T::Change));
             let picked = if ui.add_enabled(can_change, change).clicked() {
                 win::pick_folder(owner, dir)
             } else {

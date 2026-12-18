@@ -97,11 +97,11 @@ keys! {
     TestTranscribing, TranscriptHeading, TestBusy, TestNoMicrophone, TestNoAudio,
     TestTempFolder, TestCancelled,
     // Storage tab
-    WorkFolder, ArchiveFolder, ChangeFolder, ArchiveEnabled, ArchiveMaxDays, ArchiveMaxEntries,
-    Days, Notes, NoLimitHint, DiskWarnBelow, BlockModeLabel, BlockFixed, BlockFromLimit,
+    WorkFolder, ArchiveFolder, Change, ArchiveEnabled, ArchiveMaxDays, ArchiveMaxEntries,
+    NoLimitHint, DiskWarnBelow, BlockModeLabel, BlockFixed, BlockFromLimit,
     BlockComputed, MovingQueue, MoveAfterRecording, MoveFailed, WorkDirRejected,
     // General tab
-    UiLanguageLabel, HotkeyLabel, HotkeyRecord, HotkeyPress, HotkeyHint, FailedReminder,
+    UiLanguageLabel, HotkeyLabel, HotkeyPress, HotkeyHint, FailedReminder,
     SourceLabel, SourceHint, Autostart, StartMinimized, CloseToTray, NotifyOnSuccess,
     AboutHeading, Version,
     // Status tab

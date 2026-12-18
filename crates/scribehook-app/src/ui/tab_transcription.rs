@@ -16,7 +16,7 @@ use crate::runtime::test_transcription::{TEST_SECONDS, TestError, TestEvent, Tes
 use crate::theme::Theme;
 use crate::ui::draft::Draft;
 use crate::ui::secret_field::{StoredSecrets, secret_field};
-use crate::ui::widgets;
+use crate::ui::widgets::{self, SECTION_GAP};
 
 /// The quality choices, in selector order.
 const QUALITIES: [Quality; 3] = [Quality::Khz16, Quality::Khz24, Quality::Khz48];
@@ -24,8 +24,6 @@ const QUALITIES: [Quality; 3] = [Quality::Khz16, Quality::Khz24, Quality::Khz48]
 const MAX_RECORDING_LIMIT_MIN: u32 = 240;
 /// How often the tab redraws while a test runs (its events come from another thread).
 const TEST_REFRESH: Duration = Duration::from_millis(100);
-/// Space between sections.
-const SECTION_GAP: f32 = 8.0;
 
 /// Where a test is.
 enum TestState {

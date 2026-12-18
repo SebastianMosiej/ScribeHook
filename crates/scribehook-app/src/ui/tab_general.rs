@@ -8,6 +8,7 @@ use crate::hotkey;
 use crate::i18n::{self, Lang, T};
 use crate::theme::Theme;
 use crate::ui::draft::Draft;
+use crate::ui::widgets::SECTION_GAP;
 
 /// The language choices, in selector order.
 const LANGUAGES: [(UiLanguage, T); 3] = [
@@ -17,8 +18,6 @@ const LANGUAGES: [(UiLanguage, T); 3] = [
 ];
 /// The longest reminder delay the field offers, in days.
 const MAX_REMINDER_DAYS: u32 = 365;
-/// Space between sections.
-const SECTION_GAP: f32 = 8.0;
 
 /// The tab's state: whether the next key press becomes the shortcut.
 #[derive(Default)]
@@ -28,6 +27,11 @@ pub struct GeneralTab {
 }
 
 impl GeneralTab {
+    /// The tab was left (or the window hidden): a capture in progress is given up.
+    pub fn leave(&mut self) {
+        self.capturing = false;
+    }
+
     /// Draws the tab; edits go to `draft`.
     pub fn draw(&mut self, ui: &mut egui::Ui, draft: &mut Draft, lang: Lang, theme: &Theme) {
         let s = &mut draft.settings;
@@ -46,7 +50,7 @@ impl GeneralTab {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         ui.add_enabled(!self.capturing, egui::TextEdit::singleline(&mut s.hotkey));
-                        let record = egui::Button::new(i18n::t(lang, T::HotkeyRecord));
+                        let record = egui::Button::new(i18n::t(lang, T::Change));
                         if ui.add_enabled(!self.capturing, record).clicked() {
                             self.capturing = true;
                         }
@@ -68,9 +72,7 @@ impl GeneralTab {
 
                 ui.label(i18n::t(lang, T::FailedReminder));
                 ui.add(
-                    egui::DragValue::new(&mut s.failed_reminder_days)
-                        .range(1..=MAX_REMINDER_DAYS)
-                        .suffix(format!(" {}", i18n::t(lang, T::Days))),
+                    egui::DragValue::new(&mut s.failed_reminder_days).range(1..=MAX_REMINDER_DAYS),
                 );
                 ui.end_row();
 
@@ -134,7 +136,7 @@ impl GeneralTab {
 
 /// The shortcut text for `key` pressed with `modifiers`, if [`hotkey::parse`] accepts it
 /// (in its canonical form). The Win key is not reported by egui: such shortcuts are typed.
-pub fn captured(modifiers: egui::Modifiers, key: egui::Key) -> Option<String> {
+fn captured(modifiers: egui::Modifiers, key: egui::Key) -> Option<String> {
     let mut parts: Vec<&str> = [
         (modifiers.ctrl, "Ctrl"),
         (modifiers.alt, "Alt"),

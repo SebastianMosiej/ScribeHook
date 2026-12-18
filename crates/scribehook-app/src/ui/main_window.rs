@@ -146,8 +146,10 @@ pub struct WindowView<'a> {
     pub owner: Option<Hwnd>,
     /// A queue move started by a save, if one runs or waits.
     pub moving: Option<MoveState>,
-    /// Every job the pipeline holds (copied only while the Status tab is shown).
+    /// Every job the pipeline holds.
     pub jobs: &'a [JobRow],
+    /// The queue moved but the settings were not written: Save stays available.
+    pub unsaved_move: bool,
 }
 
 /// Where a queue move started by a save stands (§6.8a).
@@ -279,6 +281,7 @@ impl MainWindow {
     pub fn on_hide(&mut self) {
         self.mics.stop();
         self.status.leave();
+        self.general.leave();
     }
 
     /// A save wrote to the secret store (even if it then failed): which secrets are
@@ -336,6 +339,7 @@ impl MainWindow {
             owner,
             moving,
             jobs,
+            unsaved_move,
         } = view;
         let mut action = None;
         egui::Panel::left("main_tabs")
@@ -375,7 +379,7 @@ impl MainWindow {
         egui::Panel::bottom("main_save").show(ui, |ui| {
             ui.horizontal(|ui| {
                 // While the queue moves, the save it belongs to is not finished.
-                let dirty = self.draft.is_dirty() && moving.is_none();
+                let dirty = (self.draft.is_dirty() || unsaved_move) && moving.is_none();
                 if ui
                     .add_enabled(dirty, egui::Button::new(i18n::t(lang, T::Save)))
                     .clicked()
@@ -404,6 +408,9 @@ impl MainWindow {
             // The archive is read again when the tab is opened again.
             if self.tab != MainTab::Status {
                 self.status.leave();
+            }
+            if self.tab != MainTab::General {
+                self.general.leave();
             }
             match self.tab {
                 MainTab::Status => {

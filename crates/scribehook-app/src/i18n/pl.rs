@@ -141,12 +141,10 @@ impl Catalog for Pl {
             T::TestCancelled => "Anulowano",
             T::WorkFolder => "Folder roboczy",
             T::ArchiveFolder => "Folder archiwum",
-            T::ChangeFolder => "Zmień…",
+            T::Change => "Zmień…",
             T::ArchiveEnabled => "Zachowuj dostarczone notatki w archiwum",
-            T::ArchiveMaxDays => "Przechowuj najwyżej",
-            T::ArchiveMaxEntries => "Przechowuj najwyżej",
-            T::Days => "dni",
-            T::Notes => "notatek",
+            T::ArchiveMaxDays => "Najdłużej przechowuj (dni)",
+            T::ArchiveMaxEntries => "Najwięcej notatek",
             T::NoLimitHint => {
                 "0 = bez limitu. Notatka znika z archiwum po osiągnięciu któregokolwiek limitu."
             }
@@ -167,14 +165,15 @@ impl Catalog for Pl {
             }
             T::UiLanguageLabel => "Język",
             T::HotkeyLabel => "Skrót",
-            T::HotkeyRecord => "Naciśnij nowy…",
             T::HotkeyPress => "Naciśnij nową kombinację (Esc anuluje).",
             T::HotkeyHint => {
-                "Ctrl, Alt lub Win z literą, cyfrą albo F1–F24; F13–F24 także same. Skróty z Win wpisz ręcznie."
+                "Ctrl, Alt lub Win (można dodać Shift) z literą, cyfrą albo F1–F24; F13–F24 także bez modyfikatora. Skróty z Win trzeba wpisać ręcznie."
             }
-            T::FailedReminder => "Przypominaj o nagraniach z błędem po",
+            T::FailedReminder => "Przypominaj o nagraniach z błędem po (dniach)",
             T::SourceLabel => "Źródło",
-            T::SourceHint => "Wysyłane z każdą notatką jako \"source\".",
+            T::SourceHint => {
+                "Wysyłane z każdą notatką jako \"source\". Zmiana działa po ponownym uruchomieniu."
+            }
             T::Autostart => "Uruchamiaj z systemem Windows",
             T::StartMinimized => "Uruchamiaj w zasobniku, bez okna",
             T::CloseToTray => "Zamknięcie okna zostawia aplikację w zasobniku",
@@ -200,7 +199,7 @@ impl Catalog for Pl {
             T::Refresh => "Odśwież",
             T::Newer => "Nowsze",
             T::Older => "Starsze",
-            T::OpenLog => "Otwórz dziennik",
+            T::OpenLog => "Otwórz log",
             T::OpenWorkFolder => "Otwórz folder roboczy",
             T::Open => "Otwórz",
             T::SecretSaved => "Zapisano; wpisz, aby zastąpić",

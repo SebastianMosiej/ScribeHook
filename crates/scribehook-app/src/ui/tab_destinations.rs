@@ -19,7 +19,7 @@ use crate::theme::Theme;
 use crate::ui::destination_list;
 use crate::ui::draft::{Draft, SecretField};
 use crate::ui::secret_field::{StoredSecrets, secret_field};
-use crate::ui::widgets;
+use crate::ui::widgets::{self, SECTION_GAP};
 
 /// Name of the thread that sends a test message.
 const TEST_THREAD: &str = "destination-test";
@@ -27,8 +27,6 @@ const TEST_THREAD: &str = "destination-test";
 const DEFAULT_TOKEN_HEADER: &str = "Authorization";
 /// Width of the list column.
 const LIST_WIDTH: f32 = 220.0;
-/// Space between sections of the details.
-const SECTION_GAP: f32 = 8.0;
 
 /// The authentication modes the selector offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
