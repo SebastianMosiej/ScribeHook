@@ -202,3 +202,31 @@ fn archive_effective_dir_ignores_enabled() {
     a.dir = Some(PathBuf::from("D:/notes"));
     assert_eq!(a.effective_dir(), PathBuf::from("D:/notes"));
 }
+
+#[test]
+fn old_settings_without_main_tab_default_to_status() {
+    let s: Settings = serde_json::from_str(r#"{"schema_version":1}"#).unwrap();
+    assert_eq!(s.main_tab, MainTab::Status);
+    assert_eq!(Settings::default().main_tab, MainTab::Status);
+}
+
+#[test]
+fn main_tab_roundtrips_as_snake_case() {
+    let s = Settings {
+        main_tab: MainTab::Destinations,
+        ..Settings::default()
+    };
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(json.contains(r#""main_tab":"destinations""#));
+    assert_eq!(
+        serde_json::from_str::<Settings>(&json).unwrap().main_tab,
+        MainTab::Destinations
+    );
+}
+
+#[test]
+fn window_keys_are_distinct() {
+    let keys = [WIN_WIDGET, WIN_MAIN, WIN_MISSING_MIC];
+    let set: std::collections::BTreeSet<_> = keys.iter().collect();
+    assert_eq!(set.len(), keys.len());
+}

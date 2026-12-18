@@ -121,6 +121,27 @@ pub enum UiLanguage {
     En,
 }
 
+/// The tabs of the main window; the last one shown is remembered.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MainTab {
+    #[default]
+    Status,
+    Microphones,
+    Transcription,
+    Destinations,
+    Storage,
+    General,
+}
+
+/// Key of the widget's placement in [`Settings::windows`].
+pub const WIN_WIDGET: &str = "widget";
+/// Key of the main window's placement in [`Settings::windows`].
+pub const WIN_MAIN: &str = "main";
+/// Key of the missing-microphone window's placement in [`Settings::windows`].
+pub const WIN_MISSING_MIC: &str = "missing_mic";
+
+/// A window's position and size in physical pixels, and the monitor it was on.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct WindowPlacement {
     pub x: i32,
@@ -151,7 +172,10 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub notify_on_success: bool,
     pub ui_language: UiLanguage,
+    /// Window placements by key ([`WIN_WIDGET`], [`WIN_MAIN`], [`WIN_MISSING_MIC`]).
     pub windows: BTreeMap<String, WindowPlacement>,
+    /// The main window's last tab.
+    pub main_tab: MainTab,
     #[serde(default = "default_destinations")]
     pub destinations: Vec<Destination>,
     #[serde(default = "DestinationId::default_id")]
@@ -188,6 +212,7 @@ impl Default for Settings {
             notify_on_success: false,
             ui_language: UiLanguage::default(),
             windows: BTreeMap::new(),
+            main_tab: MainTab::default(),
             destinations: default_destinations(),
             active_destination: DestinationId::default_id(),
         }
