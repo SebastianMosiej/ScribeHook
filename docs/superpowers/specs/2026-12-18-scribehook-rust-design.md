@@ -18,6 +18,7 @@ The user chose: **a single native Windows application in Rust** (instead of hard
 - Secrets (API key, webhook URL, HMAC secret) never in plain text on disk, in logs or on the command line.
 - Configuration through a settings window, without editing files; all missing items shown at once (a requirement from the prototype).
 - Architecture ready for further features (other transcription providers, other targets, profiles).
+- Versioned releases of ready-to-use Windows binaries built by a GitHub Actions workflow, starting at **1.0.0** (user requirement 2026-12-18, §8a).
 
 **Non-goals (for now)**
 - Systems other than Windows 10/11 x64.
@@ -254,6 +255,15 @@ Proposal: `winit` + `egui` (via `eframe` or manual integration) + `tray-icon` + 
 - Git repo in `<repo>` (not a repository today – to be initialized). The AHK prototype moved to `prototype/` as a reference.
 - `cargo build --release`, `windows_subsystem = "windows"`, icon and manifest (DPI-aware, `asInvoker`).
 - Output: a single `scribehook.exe`. Installation = copying + enabling autostart in settings.
+
+### 8a. Versioning and releases (user requirement 2026-12-18)
+- **Semantic Versioning.** One source of truth: `[workspace.package] version` in the root `Cargo.toml`; every crate inherits it, and the app shows it (About / tray tooltip) via `env!("CARGO_PKG_VERSION")`. Development stays on `0.x`; the first public release is **`1.0.0`**, cut when the desktop app (Plan 2) passes its manual checks.
+- **Release = a git tag `vX.Y.Z`** on `main`. The release workflow refuses a tag that does not equal the Cargo version.
+- **GitHub Actions**, two workflows on `windows-latest`:
+  - `ci.yml` – on push and pull request: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (tests that need a real microphone or Credential Manager stay `#[ignore]`d). Toolchain pinned by `rust-toolchain.toml`.
+  - `release.yml` – on a `v*` tag: build `--release` for `x86_64-pc-windows-msvc`, package `ScribeHook-X.Y.Z-windows-x64.zip` (`scribehook.exe`, README, LICENSE, CHANGELOG excerpt) plus a `.sha256` file, and publish a GitHub Release with notes taken from `CHANGELOG.md`.
+- **Ready to use** = unzip and run: a static CRT (`+crt-static`), no runtime installers, no secrets or personal settings in the package; first run opens settings (§6.6).
+- Still non-goals: MSI installer, auto-update, code signing (an unsigned exe shows a SmartScreen warning on first run; documented in the README).
 
 ## 9. Decisions left to the implementer
 - Modules vs workspace split; the choice of a specific resampler; exact crate versions.

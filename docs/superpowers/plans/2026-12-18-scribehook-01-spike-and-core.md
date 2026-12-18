@@ -456,3 +456,5 @@ CLI `scribehook-dev` subcommands: `devices` (list with group from settings), `se
 ## After Plan 1
 
 Write **Plan 2 – desktop app** from spec §6.6–6.9 and §6.8b using Task 0's findings: tray + hotkey + widget, main/settings window (mic groups with live level, quality, thresholds, archive, flags, language PL/EN/System), no-preferred-mic dialog, low-disk dialogs, destinations page (list, add from a preset — Generic/Make/Zapier/n8n —, set active, "Test" button, URL + auth secret fields stored in Credential Manager), window position persistence, autostart, single instance, notifications, i18n module with compile-time-complete PL/EN tables.
+
+**At the end (user requirement 2026-12-18, spec §8a):** the last task of Plan 2 adds GitHub Actions — `ci.yml` (fmt, clippy, tests on `windows-latest`) and `release.yml` (tag `vX.Y.Z` must equal the workspace version → `--release` build with static CRT → `ScribeHook-X.Y.Z-windows-x64.zip` + `.sha256` → GitHub Release with CHANGELOG notes) — plus `CHANGELOG.md`, and bumps the workspace version to **1.0.0** for the first release once the manual checks pass. Plan 1 does not change the version (stays `0.1.0`).
