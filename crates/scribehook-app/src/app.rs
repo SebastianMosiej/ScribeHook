@@ -36,6 +36,7 @@ use scribehook_core::validate::{Problem, has_errors, validate};
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, TrayIconEvent};
 
+use crate::autostart;
 use crate::controller::{Effect, Input};
 use crate::hotkey::{HotkeyBinding, HotkeyIssue};
 use crate::i18n::{self, Lang, T};
@@ -417,6 +418,8 @@ impl App {
             .inspect_err(|e| tracing::warn!(error = ?e, "device changes not watched"))
             .ok();
 
+        // Also fixes the entry after the exe was moved.
+        sync_autostart(s.settings.autostart);
         let (tray, tray_tx, tray_actions) = start_tray(ctx, &theme, lang, &to_control);
         // A second start opens the main window, like a double-click on the tray icon.
         let activate_ctx = ctx.clone();
@@ -722,6 +725,10 @@ impl App {
             panic::set_lang(self.lang);
             ctx.request_repaint_of(widget_id());
         }
+        // The settings are saved either way; the window says the Run key did not follow.
+        if applied.autostart && !sync_autostart(saved.autostart) {
+            self.main.save_error = Some(T::AutostartFailed);
+        }
         tracing::info!(?applied, "settings saved");
         // Fails only once the controller has ended (quitting).
         let _ = self.to_control.send(ControlMsg::Settings {
@@ -731,6 +738,7 @@ impl App {
             settings: Box::new(saved),
         });
     }
+
     /// Runs a Status tab request (the same paths as the tray's).
     fn on_status_action(&mut self, a: StatusAction) {
         match a {
@@ -951,6 +959,17 @@ impl App {
         self.log_guard = None;
         std::process::exit(0);
     }
+}
+
+/// Makes the Run key start this exe with Windows (or not); false when that failed (logged
+/// by kind, never the path).
+fn sync_autostart(enabled: bool) -> bool {
+    let result = std::env::current_exe()
+        .and_then(|exe| autostart::sync(enabled, &exe, &autostart::RegistryRunKey));
+    if let Err(e) = &result {
+        tracing::warn!(kind = ?e.kind(), enabled, "start with Windows not updated");
+    }
+    result.is_ok()
 }
 
 /// Puts the widget in its default place: the primary work area's bottom-right corner.

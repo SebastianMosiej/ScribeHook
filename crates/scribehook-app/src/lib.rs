@@ -2,6 +2,7 @@
 //! (`main.rs`) only wires it together.
 
 pub mod app;
+pub mod autostart;
 pub mod controller;
 pub mod debounce;
 mod glyph;

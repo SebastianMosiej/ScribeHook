@@ -83,7 +83,7 @@ keys! {
     // Shortcut problems
     HotkeyUnparsable, HotkeyInUse, HotkeyUnavailable,
     // Main window
-    GoTo, UnsavedChanges, SaveFailedSecret, SaveFailedFile, SaveCleanupFailed,
+    GoTo, UnsavedChanges, SaveFailedSecret, SaveFailedFile, SaveCleanupFailed, AutostartFailed,
     SettingsUnreadable,
     // Microphones tab
     MicsHint, MicPrefer, MicMakeNeutral, MicBlock, MicUnblock, MoveUp, MoveDown, MicDisconnected,

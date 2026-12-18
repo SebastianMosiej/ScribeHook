@@ -65,6 +65,9 @@ impl Catalog for En {
             T::SaveFailedFile => {
                 "The settings file could not be written; the settings were not saved"
             }
+            T::AutostartFailed => {
+                "Settings saved, but Windows did not accept the start-with-Windows change."
+            }
             T::SaveCleanupFailed => {
                 "The settings were saved, but a removed secret is still in Windows Credential Manager"
             }

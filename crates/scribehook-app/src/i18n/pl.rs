@@ -83,6 +83,9 @@ impl Catalog for Pl {
             T::SaveFailedFile => {
                 "Nie udało się zapisać pliku ustawień; ustawienia nie zostały zapisane"
             }
+            T::AutostartFailed => {
+                "Ustawienia zapisano, ale Windows nie przyjął zmiany uruchamiania z systemem."
+            }
             T::SaveCleanupFailed => {
                 "Ustawienia zapisano, ale usunięty sekret nadal jest w Menedżerze poświadczeń Windows"
             }
