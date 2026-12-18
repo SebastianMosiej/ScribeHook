@@ -31,14 +31,21 @@ fn downmix_mono_is_copy() {
 }
 
 #[test]
-#[should_panic]
-fn downmix_zero_channels_panics() {
-    downmix(&[0.0], 0);
+fn downmix_zero_channels_is_empty() {
+    assert!(downmix(&[0.0, 1.0], 0).is_empty());
+}
+
+#[test]
+fn resampler_zero_rate_is_invalid_input() {
+    for (a, b) in [(0, 16_000), (48_000, 0)] {
+        let e = Resampler::new(a, b).err().expect("must fail");
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+    }
 }
 
 #[test]
 fn resample_48k_to_16k_length() {
-    let mut rs = Resampler::new(48_000, 16_000);
+    let mut rs = Resampler::new(48_000, 16_000).unwrap();
     let out = run(&mut rs, &sine(440.0, 48_000, 1.0), 1024);
     assert!((out.len() as i64 - 16_000).abs() <= 32, "len {}", out.len());
 }
@@ -46,7 +53,7 @@ fn resample_48k_to_16k_length() {
 #[test]
 fn resample_suppresses_alias() {
     let input = sine(12_000.0, 48_000, 1.0);
-    let mut rs = Resampler::new(48_000, 16_000);
+    let mut rs = Resampler::new(48_000, 16_000).unwrap();
     let out = run(&mut rs, &input, 1024);
     let ratio = rms(&out[1000..out.len() - 1000]) / rms(&input);
     assert!(ratio < 0.01, "alias ratio {ratio}");
@@ -55,7 +62,7 @@ fn resample_suppresses_alias() {
 #[test]
 fn resample_keeps_passband_and_alignment() {
     let input = sine(1000.0, 48_000, 1.0);
-    let mut rs = Resampler::new(48_000, 16_000);
+    let mut rs = Resampler::new(48_000, 16_000).unwrap();
     let out = run(&mut rs, &input, 777);
     let want = sine(1000.0, 16_000, 1.0);
     let n = 8000;
@@ -69,7 +76,7 @@ fn resample_keeps_passband_and_alignment() {
 fn downmix_and_resample_44100_stereo_to_16k() {
     let mono = sine(440.0, 44_100, 1.0);
     let stereo: Vec<f32> = mono.iter().flat_map(|&s| [s, s]).collect();
-    let mut rs = Resampler::new(44_100, 16_000);
+    let mut rs = Resampler::new(44_100, 16_000).unwrap();
     let out = run(&mut rs, &downmix(&stereo, 2), 1000);
     assert!((out.len() as i64 - 16_000).abs() <= 32, "len {}", out.len());
 }
@@ -77,7 +84,7 @@ fn downmix_and_resample_44100_stereo_to_16k() {
 #[test]
 fn resample_chunked_equals_length() {
     let input = sine(300.0, 48_000, 1.0);
-    let mut rs = Resampler::new(48_000, 16_000);
+    let mut rs = Resampler::new(48_000, 16_000).unwrap();
     let mut out = Vec::new();
     let mut seed = 12345u32;
     let mut pos = 0;
@@ -95,7 +102,7 @@ fn resample_chunked_equals_length() {
 
 #[test]
 fn passthrough_when_rates_equal() {
-    let mut rs = Resampler::new(16_000, 16_000);
+    let mut rs = Resampler::new(16_000, 16_000).unwrap();
     let x = vec![0.1, -0.2, 0.3];
     assert_eq!(rs.process(&x), x);
     assert!(rs.flush().is_empty());
@@ -103,7 +110,7 @@ fn passthrough_when_rates_equal() {
 
 #[test]
 fn upsample_16k_to_48k_length() {
-    let mut rs = Resampler::new(16_000, 48_000);
+    let mut rs = Resampler::new(16_000, 48_000).unwrap();
     let out = run(&mut rs, &sine(440.0, 16_000, 1.0), 333);
     assert!((out.len() as i64 - 48_000).abs() <= 32, "len {}", out.len());
 }

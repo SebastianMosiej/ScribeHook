@@ -1,5 +1,7 @@
 //! Mono downmix and streaming, anti-aliased sample-rate conversion.
 
+use std::io;
+
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler as _};
 
@@ -9,10 +11,11 @@ const CHUNK_FRAMES: usize = 1024;
 
 /// Average of all channels per frame. A trailing partial frame is dropped.
 ///
-/// # Panics
-/// Panics if `channels` is 0.
+/// `channels == 0` yields an empty Vec (never panics: this runs on the recorder thread).
 pub fn downmix(interleaved: &[f32], channels: u16) -> Vec<f32> {
-    assert!(channels > 0, "downmix: channels must be > 0");
+    if channels == 0 {
+        return Vec::new();
+    }
     let ch = usize::from(channels);
     if ch == 1 {
         return interleaved.to_vec();
@@ -26,6 +29,9 @@ pub fn downmix(interleaved: &[f32], channels: u16) -> Vec<f32> {
 /// Streaming mono resampler (rubato FFT resampler, band-limited). Passthrough when the
 /// rates are equal. Output is delay-compensated and its total length is
 /// `round(total_in * out / in)` after `flush`.
+///
+/// `flush` is terminal: create a new `Resampler` per recording. Calling `process` after
+/// `flush` is unspecified.
 pub struct Resampler {
     inner: Option<Inner>,
 }
@@ -42,12 +48,17 @@ struct Inner {
 }
 
 impl Resampler {
-    /// # Panics
-    /// Panics if either rate is 0.
-    pub fn new(in_rate: u32, out_rate: u32) -> Self {
-        assert!(in_rate > 0 && out_rate > 0, "sample rates must be > 0");
+    /// # Errors
+    /// `InvalidInput` for a zero rate or if rubato rejects the rate pair.
+    pub fn new(in_rate: u32, out_rate: u32) -> io::Result<Self> {
+        if in_rate == 0 || out_rate == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "sample rates must be > 0",
+            ));
+        }
         if in_rate == out_rate {
-            return Self { inner: None };
+            return Ok(Self { inner: None });
         }
         let fft = Fft::<f32>::new(
             in_rate as usize,
@@ -56,10 +67,10 @@ impl Resampler {
             1,
             FixedSync::Input,
         )
-        .expect("valid resampler parameters");
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
         let out_buf = vec![0.0; fft.output_frames_max()];
         let delay_left = fft.output_delay();
-        Self {
+        Ok(Self {
             inner: Some(Inner {
                 fft,
                 in_rate: u64::from(in_rate),
@@ -70,7 +81,7 @@ impl Resampler {
                 total_in: 0,
                 total_out: 0,
             }),
-        }
+        })
     }
 
     /// Feed any number of samples (including 0); returns the output that is ready.
@@ -128,7 +139,3 @@ impl Inner {
         self.total_out += (produced - skip) as u64;
     }
 }
-
-#[allow(dead_code)]
-const fn assert_send<T: Send>() {}
-const _: () = assert_send::<Resampler>();

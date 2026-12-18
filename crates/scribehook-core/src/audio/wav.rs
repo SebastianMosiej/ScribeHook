@@ -4,8 +4,23 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-/// Incremental 16-bit mono WAV writer. The header is checkpointed at least once per
-/// second of audio, so a crash loses at most about 1 s.
+const CHANNELS: u16 = 1;
+const BITS: u16 = 16;
+const BYTES_PER_SAMPLE: u64 = 2;
+const I16_SCALE: f32 = 32767.0;
+const WAVE_PCM: u16 = 1;
+
+fn duration_ms(samples: u64, rate: u32) -> u64 {
+    samples * 1000 / u64::from(rate)
+}
+
+/// Incremental 16-bit mono WAV writer.
+///
+/// Crash safety: a valid header is on disk from `create`; `write` checkpoints the header
+/// (and flushes buffered data) once at least `sample_rate` samples have accumulated since
+/// the last checkpoint, not on every call, so a crash loses at most about 1 s. Drop
+/// finalizes the file. After a crash, `repair_wav` recovers audio even past the last
+/// checkpoint.
 pub struct WavSink {
     writer: hound::WavWriter<io::BufWriter<File>>,
     sample_rate: u32,
@@ -21,14 +36,25 @@ fn to_io(e: hound::Error) -> io::Error {
 }
 
 impl WavSink {
+    /// Create (truncating any existing file) and write the header to disk immediately.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a zero sample rate, otherwise I/O errors.
     pub fn create(path: &Path, sample_rate: u32) -> io::Result<Self> {
+        if sample_rate == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "sample rate must be > 0",
+            ));
+        }
         let spec = hound::WavSpec {
-            channels: 1,
+            channels: CHANNELS,
             sample_rate,
-            bits_per_sample: 16,
+            bits_per_sample: BITS,
             sample_format: hound::SampleFormat::Int,
         };
-        let writer = hound::WavWriter::create(path, spec).map_err(to_io)?;
+        let mut writer = hound::WavWriter::create(path, spec).map_err(to_io)?;
+        writer.flush().map_err(to_io)?;
         Ok(Self {
             writer,
             sample_rate,
@@ -42,7 +68,7 @@ impl WavSink {
         for &x in mono {
             let v = if x.is_nan() { 0.0 } else { x.clamp(-1.0, 1.0) };
             self.writer
-                .write_sample((v * 32767.0).round() as i16)
+                .write_sample((v * I16_SCALE).round() as i16)
                 .map_err(to_io)?;
             self.samples += 1;
             self.since_flush += 1;
@@ -54,6 +80,11 @@ impl WavSink {
         Ok(())
     }
 
+    /// Duration of the samples written so far, in ms (rounded down).
+    pub fn duration_ms(&self) -> u64 {
+        duration_ms(self.samples, self.sample_rate)
+    }
+
     /// Finalize the header and return the duration in ms (rounded down).
     pub fn finish(self) -> io::Result<u64> {
         let Self {
@@ -63,7 +94,7 @@ impl WavSink {
             ..
         } = self;
         writer.finalize().map_err(to_io)?;
-        Ok(samples * 1000 / u64::from(sample_rate))
+        Ok(duration_ms(samples, sample_rate))
     }
 }
 
@@ -139,27 +170,42 @@ fn walk(f: &mut File) -> io::Result<Layout> {
     }
 }
 
-/// (offset, len) of the `data` chunk, parsed from the header. `len` is clamped to the
-/// actual file length.
+/// (offset, len) of the `data` chunk, parsed from the header. A claimed size of 0 or
+/// 0xFFFFFFFF means "runs to EOF"; otherwise `len` is clamped to the actual file length.
+/// `len` is rounded down to whole 16-bit samples.
+///
+/// # Errors
+/// `InvalidData` if the file is not RIFF/WAVE or has no `data` chunk; other I/O errors.
 pub fn pcm_data_range(path: &Path) -> io::Result<(u64, u64)> {
     let mut f = File::open(path)?;
     let l = walk(&mut f)?;
     let avail = l.file_len.saturating_sub(l.data_offset);
-    Ok((l.data_offset, u64::from(l.data_size_claimed).min(avail)))
+    let len = match l.data_size_claimed {
+        0 | u32::MAX => avail,
+        n => u64::from(n).min(avail),
+    };
+    Ok((l.data_offset, len & !(BYTES_PER_SAMPLE - 1)))
 }
 
 /// Rewrite the RIFF and `data` sizes from the file length (a crashed recording has a
-/// stale header). Only our own format (PCM 16-bit mono) is repairable. Returns the
-/// duration in ms.
+/// stale header) and return the duration in ms.
+///
+/// Requires a `fmt ` chunk of PCM 16-bit mono. The data chunk runs to EOF whatever size
+/// it claims; an odd trailing byte is truncated. Bytes after `data` are treated as audio,
+/// so use this only on our own files.
+///
+/// # Errors
+/// `InvalidData` if the file is not RIFF/WAVE, has no `fmt ` or `data` chunk, or is not
+/// PCM 16-bit mono; other I/O errors.
 pub fn repair_wav(path: &Path) -> io::Result<u64> {
     let mut f = OpenOptions::new().read(true).write(true).open(path)?;
     let l = walk(&mut f)?;
     let fmt = l.fmt.ok_or_else(|| invalid("no fmt chunk"))?;
-    if fmt.tag != 1 || fmt.channels != 1 || fmt.bits != 16 || fmt.sample_rate == 0 {
+    if fmt.tag != WAVE_PCM || fmt.channels != CHANNELS || fmt.bits != BITS || fmt.sample_rate == 0 {
         return Err(invalid("only PCM 16-bit mono WAV can be repaired"));
     }
     // A claimed size of 0 or 0xFFFFFFFF (or anything else) is replaced by "runs to EOF".
-    let data_len = l.file_len.saturating_sub(l.data_offset) & !1;
+    let data_len = l.file_len.saturating_sub(l.data_offset) & !(BYTES_PER_SAMPLE - 1);
     let end = l.data_offset + data_len;
     if end != l.file_len {
         f.set_len(end)?;
@@ -171,9 +217,5 @@ pub fn repair_wav(path: &Path) -> io::Result<u64> {
     f.seek(SeekFrom::Start(l.data_size_pos))?;
     f.write_all(&data_size.to_le_bytes())?;
     f.sync_all()?;
-    Ok(data_len / 2 * 1000 / u64::from(fmt.sample_rate))
+    Ok(duration_ms(data_len / BYTES_PER_SAMPLE, fmt.sample_rate))
 }
-
-#[allow(dead_code)]
-const fn assert_send<T: Send>() {}
-const _: () = assert_send::<WavSink>();

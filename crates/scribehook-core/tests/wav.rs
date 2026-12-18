@@ -63,11 +63,16 @@ fn crash_keeps_audio_up_to_last_header_flush() {
     for c in tone(16_000, 2.5).chunks(1600) {
         s.write(c).unwrap();
     }
+    // hound's Drop finalizes the header, so a plain drop would not simulate a crash.
+    // Leaking the handle skips every finalize; std opens files share-read on Windows,
+    // so the leaked handle does not block the reads below.
     std::mem::forget(s);
     let r = hound::WavReader::open(&p).unwrap();
     assert!(r.duration() >= 32_000, "duration {}", r.duration());
     drop(r);
-    assert!(repair_wav(&p).unwrap() >= 2000);
+    // At most 8 KiB (~256 ms) is still buffered after the 2.0 s checkpoint, so repair
+    // must recover bytes beyond the checkpointed header.
+    assert!(repair_wav(&p).unwrap() >= 2200);
 }
 
 #[test]
@@ -198,16 +203,63 @@ fn pcm_data_range_pads_odd_chunks() {
 fn pcm_data_range_clamps_to_file_and_rejects_non_riff() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("c.wav");
-    let mut v = wav_with(&[], &[1, 0, 2, 0]);
-    let m = v.len();
-    v[m - 8..m - 4].copy_from_slice(b"data");
-    v[m - 4..].copy_from_slice(&[0xFF; 4]);
+    let mut v = wav_with(&[], &[1, 0, 2, 0, 3, 0, 4, 0]);
+    let hdr = v.len() - 8 - 4;
+    v[hdr..hdr + 4].copy_from_slice(&[0xFF; 4]);
     std::fs::write(&p, &v).unwrap();
-    // data size field claims 4 GiB - 1, but only 4 bytes exist
-    assert_eq!(pcm_data_range(&p).unwrap().1, 4);
+    // 0xFFFFFFFF means "to EOF"
+    assert_eq!(pcm_data_range(&p).unwrap(), (44, 8));
+    // a large but finite claim is clamped to the file
+    v[hdr..hdr + 4].copy_from_slice(&1_000_000u32.to_le_bytes());
+    std::fs::write(&p, &v).unwrap();
+    assert_eq!(pcm_data_range(&p).unwrap(), (44, 8));
     std::fs::write(&p, b"RIFX....WAVE").unwrap();
     assert_eq!(
         pcm_data_range(&p).unwrap_err().kind(),
         std::io::ErrorKind::InvalidData
     );
+}
+
+#[test]
+fn crash_before_first_second_is_repairable() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("a.wav");
+    let mut s = WavSink::create(&p, 16_000).unwrap();
+    s.write(&tone(16_000, 0.3)).unwrap();
+    std::mem::forget(s);
+    hound::WavReader::open(&p).unwrap();
+    repair_wav(&p).unwrap();
+
+    let p2 = dir.path().join("b.wav");
+    let s = WavSink::create(&p2, 16_000).unwrap();
+    std::mem::forget(s);
+    assert_eq!(repair_wav(&p2).unwrap(), 0);
+}
+
+#[test]
+fn create_rejects_zero_rate_and_duration_accessor() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("a.wav");
+    let e = WavSink::create(&p, 0).err().expect("must fail");
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+    let mut s = WavSink::create(&p, 16_000).unwrap();
+    assert_eq!(s.duration_ms(), 0);
+    s.write(&tone(16_000, 0.5)).unwrap();
+    assert_eq!(s.duration_ms(), 500);
+    assert_eq!(s.finish().unwrap(), 500);
+}
+
+#[test]
+fn pcm_data_range_size_zero_runs_to_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("z.wav");
+    let mut v = wav_with(&[], &[1u8; 3200]);
+    let hdr = v.len() - 3200 - 4;
+    v[hdr..hdr + 4].copy_from_slice(&0u32.to_le_bytes());
+    std::fs::write(&p, &v).unwrap();
+    assert_eq!(pcm_data_range(&p).unwrap(), (44, 3200));
+    // odd trailing byte is not a whole sample
+    v.push(9);
+    std::fs::write(&p, &v).unwrap();
+    assert_eq!(pcm_data_range(&p).unwrap(), (44, 3200));
 }
