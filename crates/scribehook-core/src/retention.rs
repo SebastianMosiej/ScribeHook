@@ -75,11 +75,18 @@ pub fn expired_archive_entries(
 /// `Failed`; a legacy job without the stamp (written before that rule) is never reported.
 pub fn overdue_failed(jobs: &[Job], now: DateTime<Utc>, days: u32) -> Vec<JobId> {
     jobs.iter()
-        .filter(|j| j.state == JobState::Failed)
-        .filter(|j| {
-            j.first_failure_at
-                .is_some_and(|t| now - t > Duration::days(days.into()))
-        })
+        .filter(|j| is_overdue_failed(j.state, j.first_failure_at, now, days))
         .map(|j| j.id)
         .collect()
+}
+
+/// One job's test for [`overdue_failed`], for callers holding job summaries.
+pub fn is_overdue_failed(
+    state: JobState,
+    first_failure_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    days: u32,
+) -> bool {
+    state == JobState::Failed
+        && first_failure_at.is_some_and(|t| now - t > Duration::days(days.into()))
 }

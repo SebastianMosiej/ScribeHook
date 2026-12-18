@@ -6,6 +6,7 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 use scribehook_core::audio::DeviceInfo;
 use scribehook_core::destination::DestinationId;
+use scribehook_core::disk::DiskStatus;
 use scribehook_core::errors::StageError;
 use scribehook_core::jobs::{FailureClass, Job, JobId, JobState};
 use scribehook_core::pipeline::QueueSummary;
@@ -118,4 +119,8 @@ pub struct UiSnapshot {
     pub devices: Vec<DeviceInfo>,
     /// A transcription test is recording (the microphone is in use; Record is disabled).
     pub testing: bool,
+    /// Free space on the volumes of the queue and the archive, as last checked.
+    pub disk: DiskStatus,
+    /// Failed jobs waiting longer than the reminder days.
+    pub overdue_failed: usize,
 }

@@ -14,7 +14,7 @@ use scribehook_core::audio::recorder::{RecorderCommand, RecorderEvent, RecorderH
 use scribehook_core::audio::watch::DeviceChange;
 use scribehook_core::audio::{AudioError, DeviceInfo};
 use scribehook_core::clock::Clock;
-use scribehook_core::disk::block_threshold;
+use scribehook_core::disk::{DiskStatus, block_threshold};
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::jobs::{Job, JobId, JobState, complete_recording};
 use scribehook_core::pipeline::WorkerEvent;
@@ -23,15 +23,19 @@ use scribehook_core::transcribe::Transcriber;
 use scribehook_core::validate::Problem;
 use tokio::sync::mpsc::UnboundedSender;
 
+use super::disk::{self, DiskSchedule, OncePerDay};
 use super::join_logged;
 use super::pipeline_host::{PipelineCommand, PipelineStatus};
 use super::snapshot::{RecPhaseView, UiSnapshot};
 use super::test_transcription::{Step, TestError, TestEvent, TestRecording, TestRequest};
-use crate::controller::{Controller, Effect, Input, TestRefusal};
+use crate::controller::{Controller, Effect, Input, Notice, TestRefusal};
 use crate::debounce::{Debouncer, SAVE_DELAY};
 
 /// How often the removal of a discarded job is retried.
 const REMOVE_RETRY: Duration = Duration::from_millis(100);
+/// How often overdue failed jobs are counted again (they become overdue as time passes,
+/// with no queue change).
+const OVERDUE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// Messages for the controller thread. (No `Debug`: it carries settings and a
 /// transcriber, which must never reach a log.)
@@ -176,6 +180,16 @@ struct ControlLoop {
     /// Cancels the transcription test's upload, once its recording has ended.
     test_cancel: Option<Arc<tokio::sync::Notify>>,
     exited: bool,
+    /// When free space is checked next (Â§6.8a).
+    disk_schedule: DiskSchedule,
+    /// The low-space reminder of the periodic checks.
+    disk_notice: OncePerDay,
+    /// The overdue failed jobs reminder (Â§6.2).
+    overdue_notice: OncePerDay,
+    /// When overdue failed jobs are counted next.
+    next_overdue: Instant,
+    /// The queue holds recordings to send (from the pipeline's last status).
+    queue_nonempty: bool,
 }
 
 impl ControlLoop {
@@ -193,6 +207,11 @@ impl ControlLoop {
             test: None,
             test_cancel: None,
             exited: false,
+            disk_schedule: DiskSchedule::default(),
+            disk_notice: OncePerDay::default(),
+            overdue_notice: OncePerDay::default(),
+            next_overdue: Instant::now() + OVERDUE_EVERY,
+            queue_nonempty: false,
         }
     }
 
@@ -208,6 +227,8 @@ impl ControlLoop {
                 self.controller.next_deadline(),
                 self.debouncer.deadline(),
                 retry,
+                self.next_disk_check(Instant::now()),
+                Some(self.next_overdue),
             ]
             .into_iter()
             .flatten()
@@ -260,8 +281,67 @@ impl ControlLoop {
             if self.controller.next_deadline().is_some_and(|d| now >= d) {
                 self.handle(Input::Tick);
             }
+            if self.next_disk_check(now).is_some_and(|d| now >= d) {
+                self.check_disk(now);
+            }
+            if now >= self.next_overdue {
+                self.next_overdue = now + OVERDUE_EVERY;
+                self.check_overdue(now);
+            }
         }
         self.abort_test();
+    }
+
+    /// When free space is checked next: at startup, then by what is going on.
+    fn next_disk_check(&self, now: Instant) -> Option<Instant> {
+        let recording = RecPhaseView::from(self.controller.phase()).is_active();
+        self.disk_schedule.next(now, recording, self.queue_nonempty)
+    }
+
+    /// Checks the volumes of the queue and the archive against the live settings. The
+    /// result goes to the snapshot (the tray); the low-space reminder at most once a day.
+    /// Never through the controller: it only acts on free space before a recording. A
+    /// block while recording is only shown: the recorder ends the recording itself.
+    fn check_disk(&mut self, now: Instant) {
+        self.disk_schedule.checked(now);
+        let s = self.controller.settings();
+        let block = block_threshold(&s.disk.block, s.quality, s.max_recording_min);
+        let archive = s.archive.enabled.then(|| s.archive.effective_dir());
+        let mut paths = vec![self.deps.store.root()];
+        paths.extend(archive.as_deref());
+        let status = disk::worst_status(&paths, self.deps.free_bytes, s.disk.warn_bytes, block);
+        let changed = self.deps.snapshot.write().is_ok_and(|mut snap| {
+            let changed = snap.disk != status;
+            snap.disk = status;
+            changed
+        });
+        if changed {
+            tracing::info!(?status, "free space");
+            (self.deps.repaint)();
+        }
+        let recording = RecPhaseView::from(self.controller.phase()).is_active();
+        let shown_by_recorder = recording && status == DiskStatus::Block;
+        if status != DiskStatus::Ok && !shown_by_recorder && self.disk_notice.allow(now) {
+            (self.deps.ui)(UiEvent::Effect(Effect::Notify(Notice::DiskLow)));
+        }
+    }
+
+    /// Counts the failed jobs waiting longer than the reminder days; reminds at most
+    /// once a day while there are any.
+    fn check_overdue(&mut self, now: Instant) {
+        let days = self.controller.settings().failed_reminder_days;
+        let today = self.deps.clock.now();
+        let n = match self.deps.snapshot.write() {
+            Ok(mut snap) => {
+                let n = disk::overdue_failed(&snap.jobs, today, days);
+                snap.overdue_failed = n;
+                n
+            }
+            Err(_) => return,
+        };
+        if n > 0 && self.overdue_notice.allow(now) {
+            (self.deps.ui)(UiEvent::Effect(Effect::Notify(Notice::FailedOverdue { n })));
+        }
     }
 
     /// A recorder event belongs to the transcription test while its recording runs
@@ -374,11 +454,13 @@ impl ControlLoop {
     }
 
     fn on_pipeline(&mut self, status: PipelineStatus) {
+        self.queue_nonempty = status.summary.pending > 0;
         if let Ok(mut s) = self.deps.snapshot.write() {
             s.queue = status.summary;
             s.jobs = status.jobs;
             s.store_root = Some(status.store_root);
         }
+        self.check_overdue(Instant::now());
         if !status.events.is_empty() {
             (self.deps.ui)(UiEvent::Queue(status.events));
         }

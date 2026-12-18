@@ -7,19 +7,21 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
-use scribehook_app::controller::{Effect, Input};
+use scribehook_app::controller::{Effect, Input, Notice};
 use scribehook_app::runtime::control::{ControlDeps, ControlMsg, ControlThread, UiEvent, channel};
 use scribehook_app::runtime::pipeline_host::{PipelineCommand, PipelineStatus};
-use scribehook_app::runtime::snapshot::{RecPhaseView, UiSnapshot};
+use scribehook_app::runtime::snapshot::{JobRow, RecPhaseView, UiSnapshot};
 use scribehook_app::runtime::test_transcription::{TestError, TestEvent, TestRequest};
 use scribehook_core::audio::capture::{CaptureFormat, CaptureSource, ReadOutcome};
 use scribehook_core::audio::recorder::spawn_recorder;
 use scribehook_core::audio::{AudioError, DeviceInfo};
 use scribehook_core::clock::SystemClock;
+use scribehook_core::destination::DestinationId;
+use scribehook_core::disk::DiskStatus;
 use scribehook_core::errors::{Stage, StageError};
-use scribehook_core::jobs::JobState;
 use scribehook_core::jobs::Transcript;
 use scribehook_core::jobs::store::JobStore;
+use scribehook_core::jobs::{JobId, JobState};
 use scribehook_core::pipeline::{QueueSummary, WorkerEvent};
 use scribehook_core::settings::{MicEntry, MicGroup, Quality, Settings};
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
@@ -63,6 +65,11 @@ fn plenty(_: &Path) -> io::Result<u64> {
     Ok(1 << 40)
 }
 
+/// Below the default warning (2 GB), above the default block (500 MB).
+fn low(_: &Path) -> io::Result<u64> {
+    Ok(1_000_000_000)
+}
+
 fn settings() -> Settings {
     Settings {
         microphones: vec![MicEntry {
@@ -84,6 +91,10 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::with_free_space(plenty)
+    }
+
+    fn with_free_space(free_bytes: fn(&Path) -> io::Result<u64>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (ui_tx, ui) = crossbeam_channel::unbounded();
         let (pipe_tx, pipeline) = tokio::sync::mpsc::unbounded_channel();
@@ -99,7 +110,7 @@ impl Rig {
                 pipeline: pipe_tx,
                 clock: Arc::new(SystemClock),
                 list_devices: devices,
-                free_bytes: plenty,
+                free_bytes,
                 snapshot: snapshot.clone(),
                 ui: Box::new(move |e| {
                     let _ = ui_tx.send(e);
@@ -202,6 +213,70 @@ fn discard_removes_the_job_directory() {
     while std::fs::read_dir(&jobs).unwrap().next().is_some() {
         assert!(Instant::now() < deadline, "job directory never removed");
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn startup_disk_check_fills_the_snapshot_and_warns() {
+    let rig = Rig::with_free_space(low);
+    rig.wait_snapshot(|s| s.disk == DiskStatus::Warn);
+    rig.wait_ui(&Effect::Notify(Notice::DiskLow));
+}
+
+#[test]
+fn plenty_of_space_is_ok_and_silent() {
+    let rig = Rig::new();
+    rig.input(Input::Hotkey);
+    rig.wait_snapshot(recording);
+    let s = rig.snapshot.read().unwrap();
+    assert_eq!(s.disk, DiskStatus::Ok);
+}
+
+#[test]
+fn overdue_failed_jobs_fill_the_snapshot_and_remind_once() {
+    let rig = Rig::new();
+    let now = chrono::Utc::now();
+    let failed = |n: u128, days: i64| JobRow {
+        id: JobId::from_u128(n),
+        state: JobState::Failed,
+        created_at: now,
+        duration_ms: 1_000,
+        failure: None,
+        last_error: None,
+        next_attempt_at: None,
+        first_failure_at: Some(now - chrono::Duration::days(days)),
+        destination_id: DestinationId::new("default").unwrap(),
+    };
+    let status = |jobs: Vec<JobRow>| PipelineStatus {
+        summary: QueueSummary {
+            failed: jobs.len(),
+            ..QueueSummary::default()
+        },
+        jobs,
+        store_root: rig.dir.path().join("jobs"),
+        events: Vec::new(),
+    };
+    rig.control.send(ControlMsg::Pipeline(status(vec![
+        failed(1, 10),
+        failed(2, 1),
+    ])));
+    rig.wait_snapshot(|s| s.overdue_failed == 1);
+    rig.wait_ui(&Effect::Notify(Notice::FailedOverdue { n: 1 }));
+
+    rig.control.send(ControlMsg::Pipeline(status(vec![
+        failed(1, 10),
+        failed(3, 9),
+    ])));
+    rig.wait_snapshot(|s| s.overdue_failed == 2);
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while let Ok(e) = rig.ui.recv_deadline(deadline) {
+        assert!(
+            !matches!(
+                e,
+                UiEvent::Effect(Effect::Notify(Notice::FailedOverdue { .. }))
+            ),
+            "a second reminder on the same day"
+        );
     }
 }
 

@@ -69,10 +69,6 @@ const WIDGET_MARGIN: i32 = 16;
 /// (eframe shows it after its first painted frame; only then can it be hidden for good).
 const ROOT_SETTLE: Duration = Duration::from_secs(3);
 
-/// Disk state for the tray until the background checks (Task 19) report it.
-const NO_DISK_CHECK_YET: DiskStatus = DiskStatus::Ok;
-/// Overdue failed jobs for the tray until the failed-job reminder (Task 19) counts them.
-const NO_OVERDUE_FAILED_YET: usize = 0;
 /// How often a queue move refused during a recording is tried again once the recorder
 /// looks idle (the controller may still be finishing the job).
 const MOVE_RETRY: Duration = Duration::from_secs(1);
@@ -1043,11 +1039,17 @@ impl App {
         let Some(tray) = self.tray.as_mut() else {
             return;
         };
-        let (phase, queue, testing) = match self.snapshot.read() {
-            Ok(s) => (s.phase.clone(), s.queue, s.testing),
+        let (phase, queue, testing, disk, overdue) = match self.snapshot.read() {
+            Ok(s) => (
+                s.phase.clone(),
+                s.queue,
+                s.testing,
+                s.disk,
+                s.overdue_failed,
+            ),
             Err(_) => return,
         };
-        let state = tray::tray_state(&phase, &queue, NO_DISK_CHECK_YET, NO_OVERDUE_FAILED_YET);
+        let state = tray::tray_state(&phase, &queue, disk, overdue);
         tray.sync(
             &self.theme,
             tray::menu_model(self.lang, &phase, &queue, testing),
@@ -1235,7 +1237,8 @@ fn start_tray(
     let tray = Tray::new(
         theme,
         tray::menu_model(lang, &phase, &queue, false),
-        tray::tray_state(&phase, &queue, NO_DISK_CHECK_YET, NO_OVERDUE_FAILED_YET),
+        // Nothing checked yet: the first snapshot sync shows the startup checks.
+        tray::tray_state(&phase, &queue, DiskStatus::Ok, 0),
         tray::tooltip(lang, &queue),
     )
     .inspect_err(|e| tracing::error!(error = ?e, "tray icon unavailable"))

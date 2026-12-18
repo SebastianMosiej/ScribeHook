@@ -65,6 +65,7 @@ impl From<controller::Notice> for Notice {
             C::DiskFull => Notice::DiskBlockedStopped,
             C::RecordingInterrupted(e) => Notice::RecordingInterrupted(e),
             C::RecordingFailed(e) => Notice::RecordingFailed(e),
+            C::FailedOverdue { n } => Notice::FailedOverdue { n },
         }
     }
 }

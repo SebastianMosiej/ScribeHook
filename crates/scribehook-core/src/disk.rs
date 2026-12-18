@@ -9,8 +9,9 @@ use windows::core::PCWSTR;
 /// Minimum block threshold for [`BlockMode::FromLimit`].
 pub const BLOCK_FLOOR_BYTES: u64 = 200_000_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiskStatus {
+    #[default]
     Ok,
     Warn,
     Block,

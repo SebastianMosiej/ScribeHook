@@ -81,6 +81,9 @@ pub enum Notice {
     RecordingInterrupted(AudioError),
     /// The recording could not start; nothing was kept.
     RecordingFailed(AudioError),
+    /// `n` failed jobs have waited longer than the reminder days (from the periodic
+    /// check, at most once a day).
+    FailedOverdue { n: usize },
 }
 
 /// Something the runtime must do.
