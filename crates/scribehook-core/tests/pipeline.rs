@@ -879,3 +879,105 @@ async fn unreadable_recording_is_stamped_for_the_reminder() {
         vec![job.id]
     );
 }
+
+/// Three jobs: `failed` (Failed/Content), `retrying` (a retry scheduled), `queued` (Recorded).
+async fn three_states(env: &Env, w: &mut Worker) -> (JobId, JobId, JobId) {
+    let failed = env.recorded(0, "a").id;
+    let retrying = env.recorded(1, "a").id;
+    let queued = env.recorded(2, "a").id;
+    w.resume().unwrap();
+    hook_status(env, 422).await;
+    assert_eq!(w.run_once().await, Some(failed));
+    hook_status(env, 503).await;
+    assert_eq!(w.run_once().await, Some(retrying));
+    (failed, retrying, queued)
+}
+
+#[tokio::test]
+async fn summary_counts_states() {
+    let env = Env::new().await;
+    let (mut w, _rx) = env.worker(false);
+    let empty = w.summary();
+    assert_eq!(
+        (
+            empty.pending,
+            empty.failed,
+            empty.retrying,
+            empty.oldest_failed_at
+        ),
+        (0, 0, 0, None)
+    );
+    three_states(&env, &mut w).await;
+    let s = w.summary();
+    assert_eq!((s.pending, s.failed, s.retrying), (2, 1, 1));
+    assert_eq!(s.oldest_failed_at, Some(t0()));
+}
+
+#[tokio::test]
+async fn delete_failed_one_and_all() {
+    let env = Env::new().await;
+    let (mut w, mut rx) = env.worker(false);
+    let (failed, retrying, queued) = three_states(&env, &mut w).await;
+    drain(&mut rx);
+
+    assert_eq!(w.delete_failed(Some(queued)).unwrap(), 0, "not Failed");
+    assert_eq!(w.delete_failed(Some(retrying)).unwrap(), 0, "not Failed");
+    assert!(env.load(queued).is_some() && env.load(retrying).is_some());
+    assert!(
+        drain(&mut rx).is_empty(),
+        "nothing changed, nothing announced"
+    );
+
+    assert_eq!(w.delete_failed(Some(failed)).unwrap(), 1);
+    assert!(!env.store().job_dir(failed).exists());
+    assert!(w.jobs().iter().all(|j| j.id != failed));
+    assert_eq!(
+        drain(&mut rx).last(),
+        Some(&WorkerEvent::QueueChanged {
+            pending: 2,
+            failed: 0
+        })
+    );
+}
+
+#[tokio::test]
+async fn delete_all_failed_keeps_other_jobs() {
+    let env = Env::new().await;
+    hook_status(&env, 422).await;
+    let a = env.recorded(0, "a").id;
+    let b = env.recorded(1, "a").id;
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    w.run_once().await;
+    let c = env.recorded(2, "a");
+    w.enqueue(c.clone()).unwrap();
+    assert_eq!(w.delete_failed(None).unwrap(), 2);
+    assert!(env.load(a).is_none() && env.load(b).is_none());
+    assert_eq!(env.load(c.id).unwrap().state, JobState::Recorded);
+    assert_eq!(w.summary().failed, 0);
+}
+
+#[tokio::test]
+async fn relocate_moves_queue_and_keeps_processing() {
+    let env = Env::new().await;
+    let (mut w, _rx) = env.worker(false);
+    let (failed, retrying, queued) = three_states(&env, &mut w).await;
+    let to = env.dir.path().join("moved");
+    w.relocate(&to).unwrap();
+    assert_eq!(w.store_root(), to.as_path());
+    for id in [failed, retrying, queued] {
+        assert!(to.join(id.to_string()).join("job.json").is_file());
+        assert!(!env.jobs_dir().join(id.to_string()).exists());
+    }
+    hook_status(&env, 200).await;
+    assert_eq!(
+        w.run_once().await,
+        Some(queued),
+        "processing reads the new root"
+    );
+    assert!(
+        !to.join(queued.to_string()).exists(),
+        "delivered and removed there"
+    );
+}

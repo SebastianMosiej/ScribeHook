@@ -48,6 +48,19 @@ pub enum WorkerEvent {
     ArchiveError { id: JobId },
 }
 
+/// Counts of the queue for the UI (tray, Status tab).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct QueueSummary {
+    /// Recorded + Transcribed jobs (including those waiting for a retry).
+    pub pending: usize,
+    /// Failed jobs.
+    pub failed: usize,
+    /// Pending jobs with a retry scheduled after a failure.
+    pub retrying: usize,
+    /// The earliest `first_failure_at` among Failed jobs (drives the reminder).
+    pub oldest_failed_at: Option<DateTime<Utc>>,
+}
+
 /// Everything the worker needs from the outside.
 pub struct WorkerDeps {
     /// Job storage; the worker is its only writer of job state.
@@ -185,6 +198,78 @@ impl Worker {
     /// The jobs the worker currently holds, oldest first.
     pub fn jobs(&self) -> &[Job] {
         &self.jobs
+    }
+
+    /// The queue counts; the one place that counts job states.
+    pub fn summary(&self) -> QueueSummary {
+        let mut s = QueueSummary::default();
+        for j in &self.jobs {
+            if is_queued(j) {
+                s.pending += 1;
+                if j.next_attempt_at.is_some() {
+                    s.retrying += 1;
+                }
+            } else if j.state == JobState::Failed {
+                s.failed += 1;
+                if let Some(t) = j.first_failure_at {
+                    s.oldest_failed_at = Some(s.oldest_failed_at.map_or(t, |o| o.min(t)));
+                }
+            }
+        }
+        s
+    }
+
+    /// The directory that holds the job directories.
+    pub fn store_root(&self) -> &std::path::Path {
+        self.deps.store.root()
+    }
+
+    /// Manual "Delete" (spec §6.2a): removes one Failed job, or every Failed job for
+    /// `None`, with its audio (no Recycle Bin). Other states are never touched; an id that
+    /// is not Failed counts 0. Returns how many were removed.
+    ///
+    /// # Errors
+    /// The first removal error, after every target was attempted; a job whose directory
+    /// could not be removed stays in the queue as it was.
+    pub fn delete_failed(&mut self, id: Option<JobId>) -> io::Result<usize> {
+        let targets: Vec<JobId> = self
+            .jobs
+            .iter()
+            .filter(|j| j.state == JobState::Failed && id.is_none_or(|id| id == j.id))
+            .map(|j| j.id)
+            .collect();
+        let mut removed = 0;
+        let mut first_err = None;
+        for id in targets {
+            match self.deps.store.remove(id) {
+                Ok(()) => {
+                    self.jobs.retain(|j| j.id != id);
+                    self.dirty.remove(&id);
+                    removed += 1;
+                    tracing::info!(job = %id, "failed job deleted by the user");
+                }
+                Err(e) => {
+                    tracing::warn!(job = %id, kind = ?e.kind(), "could not delete failed job");
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        if removed > 0 {
+            self.emit_queue_changed();
+        }
+        first_err.map_or(Ok(removed), Err)
+    }
+
+    /// Moves the whole queue (every job directory, Failed included) to `to` and continues
+    /// there (spec §6.8a, "the queue is moved only when idle"). The worker is idle between
+    /// its calls, because its owner serialises them; the caller must make sure no
+    /// recording is being written into the old root. On error nothing moved (see
+    /// [`JobStore::relocate`]).
+    pub fn relocate(&mut self, to: &std::path::Path) -> io::Result<()> {
+        self.flush_dirty();
+        self.deps.store.relocate(to)?;
+        tracing::info!("job queue moved to a new working folder");
+        Ok(())
     }
 
     /// Replaces the transcriber and the archive root after a settings save. Call before
@@ -470,7 +555,7 @@ impl Worker {
     }
 
     fn queued_count(&self) -> usize {
-        self.jobs.iter().filter(|j| is_queued(j)).count()
+        self.summary().pending
     }
 
     fn emit(&self, ev: WorkerEvent) {
@@ -479,13 +564,10 @@ impl Worker {
     }
 
     fn emit_queue_changed(&self) {
+        let s = self.summary();
         self.emit(WorkerEvent::QueueChanged {
-            pending: self.queued_count(),
-            failed: self
-                .jobs
-                .iter()
-                .filter(|j| j.state == JobState::Failed)
-                .count(),
+            pending: s.pending,
+            failed: s.failed,
         });
     }
 }
