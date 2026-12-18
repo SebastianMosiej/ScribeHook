@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use scribehook_core::errors::{ErrorClass, Stage};
-use scribehook_core::jobs::UploadMode;
+use scribehook_core::errors::{ErrorClass, Stage, StageError};
+use scribehook_core::jobs::{Transcript, UploadMode};
+use scribehook_core::settings::Settings;
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use scribehook_core::transcribe::{AudioUpload, Transcriber};
 use wiremock::matchers::{header, method, path};
@@ -49,6 +50,15 @@ fn upload(path: PathBuf, mode: UploadMode) -> AudioUpload {
     }
 }
 
+/// Asserts a full multipart text part: `name="X"\r\n\r\nvalue\r\n`.
+fn field(body: &[u8], name: &str, value: &str) {
+    let needle = format!("name=\"{name}\"\r\n\r\n{value}\r\n");
+    assert!(
+        contains(body, needle.as_bytes()),
+        "missing field {name}={value}"
+    );
+}
+
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
@@ -73,10 +83,7 @@ async fn status_server(code: u16) -> MockServer {
     server
 }
 
-async fn run_raw(
-    server: &MockServer,
-    language: &str,
-) -> Result<scribehook_core::jobs::Transcript, scribehook_core::errors::StageError> {
+async fn run_raw(server: &MockServer, language: &str) -> Result<Transcript, StageError> {
     let dir = tempfile::tempdir().unwrap();
     let wav = write_wav(dir.path(), 16_000);
     client(server, language)
@@ -102,6 +109,10 @@ async fn sends_expected_fields_and_header_raw_pcm() {
     ] {
         assert!(contains(body, needle.as_bytes()), "missing {needle}");
     }
+    field(body, "timestamps_granularity", "none");
+    field(body, "file_format", "pcm_s16le_16");
+    field(body, "model_id", "scribe_v1");
+    field(body, "language_code", "pl");
     assert!(!contains(body, b"RIFF"));
     assert!(contains(body, &pcm_bytes()));
 }
@@ -118,7 +129,7 @@ async fn wav_mode_sends_whole_file_with_other() {
         .unwrap();
     let reqs = server.received_requests().await.unwrap();
     let body = &reqs[0].body;
-    assert!(contains(body, b"other"));
+    field(body, "file_format", "other");
     assert!(contains(body, b"audio.wav"));
     assert!(contains(body, b"audio/wav"));
     assert!(contains(body, &whole));
@@ -266,4 +277,47 @@ fn debug_redacts_api_key() {
     assert!(s.contains("<redacted>"));
     let s = format!("{:?}", ElevenLabs::new(cfg));
     assert!(!s.contains("super-secret-key"));
+}
+
+#[tokio::test]
+async fn whitespace_language_is_omitted_and_language_is_trimmed() {
+    let server = ok_server(r#"{"text":"hi"}"#).await;
+    run_raw(&server, "  ").await.unwrap();
+    run_raw(&server, " en ").await.unwrap();
+    let reqs = server.received_requests().await.unwrap();
+    assert!(!contains(&reqs[0].body, b"language_code"));
+    field(&reqs[1].body, "language_code", "en");
+}
+
+#[tokio::test]
+async fn redirect_is_not_followed_and_key_not_forwarded() {
+    let b = MockServer::start().await;
+    let a = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "Location",
+            format!("{}/v1/speech-to-text", b.uri()).as_str(),
+        ))
+        .mount(&a)
+        .await;
+    let e = run_raw(&a, "").await.unwrap_err();
+    assert_eq!(e.class, ErrorClass::Config);
+    assert_eq!(e.http_status, Some(302));
+    assert_eq!(b.received_requests().await.unwrap().len(), 0);
+}
+
+#[test]
+fn from_settings_maps_fields_and_uses_default_url() {
+    let s = Settings {
+        transcription_language: "de".into(),
+        model_id: "scribe_x".into(),
+        tag_audio_events: true,
+        ..Settings::default()
+    };
+    let c = ElevenLabsConfig::from_settings(&s, "key".into());
+    assert_eq!(c.language, "de");
+    assert_eq!(c.model_id, "scribe_x");
+    assert!(c.tag_audio_events);
+    assert_eq!(c.api_key, "key");
+    assert!(c.base_url.is_empty());
 }

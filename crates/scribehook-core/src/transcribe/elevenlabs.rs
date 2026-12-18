@@ -13,21 +13,39 @@ use tokio_util::io::ReaderStream;
 
 use super::{AudioUpload, Transcriber};
 use crate::audio::wav::pcm_data_range;
-use crate::errors::{ErrorClass, Stage, StageError, classify_http, classify_transport};
+use crate::errors::{ErrorClass, Stage, StageError, classify_transport, transport_kind};
 use crate::jobs::{Transcript, UploadMode};
+use crate::settings::Settings;
 
 const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
 const PATH: &str = "/v1/speech-to-text";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// ElevenLabs client configuration. `Debug` redacts the API key.
 #[derive(Clone)]
 pub struct ElevenLabsConfig {
-    /// Empty means the public API (`https://api.elevenlabs.io`).
+    /// Empty = [`DEFAULT_BASE_URL`] (`https://api.elevenlabs.io`). Tests override it.
     pub base_url: String,
+    /// Secret. Never logged, never in errors; redacted in `Debug`.
     pub api_key: String,
     pub model_id: String,
+    /// Language code; empty (or whitespace) lets the service auto-detect.
     pub language: String,
     pub tag_audio_events: bool,
+}
+
+impl ElevenLabsConfig {
+    /// THE mapping from [`Settings`] (plus the secret key) to a config. `base_url` is
+    /// left empty so the single default applies.
+    pub fn from_settings(s: &Settings, api_key: String) -> Self {
+        Self {
+            base_url: String::new(),
+            api_key,
+            model_id: s.model_id.clone(),
+            language: s.transcription_language.clone(),
+            tag_audio_events: s.tag_audio_events,
+        }
+    }
 }
 
 impl fmt::Debug for ElevenLabsConfig {
@@ -42,6 +60,11 @@ impl fmt::Debug for ElevenLabsConfig {
     }
 }
 
+/// Scribe speech-to-text client. Cheap to share behind `Arc<dyn Transcriber>`.
+///
+/// Secrecy: the key is redacted in `Debug`, never logged, and errors carry only fixed
+/// text or a transport kind, never the URL or response body. Transcript text is never
+/// logged.
 pub struct ElevenLabs {
     cfg: ElevenLabsConfig,
     /// `None` if the HTTP client could not be built (reported as a Config error).
@@ -57,11 +80,23 @@ impl fmt::Debug for ElevenLabs {
 }
 
 impl ElevenLabs {
+    /// Builds the HTTP client (15 s connect timeout, redirects disabled so the API key is
+    /// never forwarded to another host).
     pub fn new(cfg: ElevenLabsConfig) -> Self {
-        let client = Client::builder()
+        let client = match Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
-            .ok();
+        {
+            Ok(c) => Some(c),
+            Err(e) => {
+                tracing::error!(
+                    kind = transport_kind(&e),
+                    "failed to build ElevenLabs HTTP client"
+                );
+                None
+            }
+        };
         Self { cfg, client }
     }
 
@@ -75,47 +110,41 @@ impl ElevenLabs {
     }
 }
 
-/// Total request timeout: `max(120 s, 2 x duration + 60 s)`.
+/// Total request timeout: `max(120 s, 2 x duration + 60 s)`, exact in milliseconds.
 fn request_timeout(duration_ms: u64) -> Duration {
-    let secs = (duration_ms / 1000).saturating_mul(2).saturating_add(60);
-    Duration::from_secs(secs.max(120))
+    Duration::from_millis(
+        duration_ms
+            .saturating_mul(2)
+            .saturating_add(60_000)
+            .max(120_000),
+    )
 }
 
-fn err(class: ErrorClass, http_status: Option<u16>, detail: &str) -> StageError {
-    StageError {
-        stage: Stage::Transcription,
-        class,
-        http_status,
-        detail: detail.to_string(),
-    }
+fn err(class: ErrorClass, detail: &str) -> StageError {
+    StageError::new(Stage::Transcription, class, None, detail)
 }
 
 fn io_err(e: &io::Error) -> StageError {
     match e.kind() {
-        io::ErrorKind::NotFound => err(ErrorClass::Content, None, "audio file missing"),
-        io::ErrorKind::InvalidData => err(ErrorClass::Content, None, "invalid audio file"),
-        _ => err(ErrorClass::Retryable, None, "audio file unreadable"),
+        io::ErrorKind::NotFound => err(ErrorClass::Content, "audio file missing"),
+        io::ErrorKind::InvalidData => err(ErrorClass::Content, "invalid audio file"),
+        _ => err(ErrorClass::Retryable, "audio file unreadable"),
     }
 }
 
 fn transport_err(e: reqwest::Error) -> StageError {
-    let class = classify_transport(&e);
-    let kind = if e.is_timeout() {
-        "timeout"
-    } else if e.is_connect() {
-        "connect"
-    } else if e.is_builder() {
-        "builder"
-    } else if e.is_redirect() {
-        "redirect"
-    } else if e.is_body() {
-        "body"
-    } else if e.is_decode() {
-        "decode"
-    } else {
-        "request"
-    };
-    err(class, None, kind)
+    let e = e.without_url();
+    err(classify_transport(&e), transport_kind(&e))
+}
+
+/// Wire values for one upload mode. The filenames are multipart-only labels, not the
+/// on-disk name (`jobs::AUDIO_FILE`).
+struct UploadSpec {
+    file_format: &'static str,
+    filename: &'static str,
+    mime: Option<&'static str>,
+    /// (offset, len) of the bytes to send.
+    range: (u64, u64),
 }
 
 #[derive(Deserialize)]
@@ -124,21 +153,39 @@ struct Response {
     language_code: Option<String>,
 }
 
+/// Uploads the audio and returns the transcript. Errors are classified for the retry
+/// policy: `Retryable` (network, 408/429/5xx, unreadable file), `Config` (401/403/404,
+/// redirects, unusable client), `Content` (rejected payload, missing/invalid/empty audio,
+/// bad or empty response).
 #[async_trait]
 impl Transcriber for ElevenLabs {
     async fn transcribe(&self, a: &AudioUpload) -> Result<Transcript, StageError> {
-        let (offset, len) = match a.mode {
-            UploadMode::RawPcm16k => pcm_data_range(&a.path).map_err(|e| io_err(&e))?,
-            UploadMode::WavFile => {
-                let meta = tokio::fs::metadata(&a.path).await.map_err(|e| io_err(&e))?;
-                (0, meta.len())
-            }
+        let spec = match a.mode {
+            UploadMode::RawPcm16k => UploadSpec {
+                file_format: "pcm_s16le_16",
+                filename: "audio.pcm",
+                mime: None,
+                range: pcm_data_range(&a.path).map_err(|e| io_err(&e))?,
+            },
+            UploadMode::WavFile => UploadSpec {
+                file_format: "other",
+                filename: "audio.wav",
+                mime: Some("audio/wav"),
+                range: (
+                    0,
+                    tokio::fs::metadata(&a.path)
+                        .await
+                        .map_err(|e| io_err(&e))?
+                        .len(),
+                ),
+            },
         };
+        let (offset, len) = spec.range;
         if len == 0 {
-            return Err(err(ErrorClass::Content, None, "empty audio"));
+            return Err(err(ErrorClass::Content, "empty audio"));
         }
         let Some(client) = &self.client else {
-            return Err(err(ErrorClass::Config, None, "http client unavailable"));
+            return Err(err(ErrorClass::Config, "http client unavailable"));
         };
 
         let mut file = tokio::fs::File::open(&a.path)
@@ -149,17 +196,13 @@ impl Transcriber for ElevenLabs {
                 .await
                 .map_err(|e| io_err(&e))?;
         }
-        let body = Body::wrap_stream(ReaderStream::new(file.take(len)));
-        let part = Part::stream_with_length(body, len);
-        let (part, file_format) = match a.mode {
-            UploadMode::RawPcm16k => (part.file_name("audio.pcm"), "pcm_s16le_16"),
-            UploadMode::WavFile => (
-                part.file_name("audio.wav")
-                    .mime_str("audio/wav")
-                    .map_err(|_| err(ErrorClass::Config, None, "invalid mime type"))?,
-                "other",
-            ),
-        };
+        let body = Body::wrap_stream(ReaderStream::with_capacity(file.take(len), 64 * 1024));
+        let mut part = Part::stream_with_length(body, len).file_name(spec.filename);
+        if let Some(mime) = spec.mime {
+            // Constant, valid MIME string: cannot fail.
+            part = part.mime_str(mime).expect("constant MIME type is valid");
+        }
+        let file_format = spec.file_format;
 
         let mut form = Form::new()
             .text("model_id", self.cfg.model_id.clone())
@@ -173,14 +216,18 @@ impl Transcriber for ElevenLabs {
                 },
             )
             .text("timestamps_granularity", "none");
-        if !self.cfg.language.is_empty() {
-            form = form.text("language_code", self.cfg.language.clone());
+        let language = self.cfg.language.trim();
+        if !language.is_empty() {
+            form = form.text("language_code", language.to_string());
         }
         form = form.part("file", part);
 
+        let mut key = reqwest::header::HeaderValue::from_str(&self.cfg.api_key)
+            .map_err(|_| err(ErrorClass::Config, "invalid api key"))?;
+        key.set_sensitive(true);
         let resp = client
             .post(self.url())
-            .header("xi-api-key", &self.cfg.api_key)
+            .header("xi-api-key", key)
             .timeout(request_timeout(a.duration_ms))
             .multipart(form)
             .send()
@@ -189,25 +236,21 @@ impl Transcriber for ElevenLabs {
 
         let status = resp.status();
         if !status.is_success() {
-            let code = status.as_u16();
-            return Err(StageError {
-                stage: Stage::Transcription,
-                class: classify_http(code),
-                http_status: Some(code),
-                detail: format!("HTTP {code} from ElevenLabs"),
-            });
+            return Err(StageError::http(
+                Stage::Transcription,
+                status.as_u16(),
+                "ElevenLabs",
+            ));
         }
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| transport_err(e.without_url()))?;
+            .map_err(|e| err(classify_transport(&e), "body read"))?;
         let parsed: Response = serde_json::from_slice(&bytes)
-            .map_err(|_| err(ErrorClass::Content, None, "invalid response"))?;
+            .map_err(|_| err(ErrorClass::Content, "invalid response"))?;
         match parsed.text {
-            None => Err(err(ErrorClass::Content, None, "invalid response")),
-            Some(t) if t.trim().is_empty() => {
-                Err(err(ErrorClass::Content, None, "empty transcript"))
-            }
+            None => Err(err(ErrorClass::Content, "invalid response")),
+            Some(t) if t.trim().is_empty() => Err(err(ErrorClass::Content, "empty transcript")),
             Some(text) => Ok(Transcript {
                 text,
                 language: parsed.language_code,

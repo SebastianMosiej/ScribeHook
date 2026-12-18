@@ -33,6 +33,33 @@ pub struct StageError {
     pub detail: String,
 }
 
+impl StageError {
+    pub fn new(
+        stage: Stage,
+        class: ErrorClass,
+        http_status: Option<u16>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            stage,
+            class,
+            http_status,
+            detail: detail.into(),
+        }
+    }
+
+    /// Non-success HTTP status of `service`, classified by [`classify_http`]. The detail
+    /// is fixed text; the response body is never included.
+    pub fn http(stage: Stage, status: u16, service: &str) -> Self {
+        Self::new(
+            stage,
+            classify_http(status),
+            Some(status),
+            format!("HTTP {status} from {service}"),
+        )
+    }
+}
+
 /// THE HTTP status table. Callers pass only non-success statuses; 1xx, 2xx and
 /// codes >= 600 are not expected and map to `Content`.
 pub fn classify_http(status: u16) -> ErrorClass {
@@ -57,4 +84,64 @@ pub fn classify_transport(e: &reqwest::Error) -> ErrorClass {
     // timeout / connect / request / body / decode / anything else: retry;
     // retries are bounded by the 24 h give-up.
     ErrorClass::Retryable
+}
+
+/// Short fixed label for a transport failure. Never the URL or the Display text
+/// (reqwest errors embed the URL).
+pub fn transport_kind(e: &reqwest::Error) -> &'static str {
+    if e.is_timeout() {
+        "timeout"
+    } else if e.is_connect() {
+        "connect"
+    } else if e.is_builder() {
+        "builder"
+    } else if e.is_redirect() {
+        "redirect"
+    } else if e.is_body() {
+        "body"
+    } else if e.is_decode() {
+        "decode"
+    } else {
+        "request"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_error_http_classifies_and_hides_body() {
+        let e = StageError::http(Stage::Transcription, 401, "ElevenLabs");
+        assert_eq!(e.class, ErrorClass::Config);
+        assert_eq!(e.http_status, Some(401));
+        assert_eq!(e.stage, Stage::Transcription);
+        assert_eq!(e.detail, "HTTP 401 from ElevenLabs");
+    }
+
+    #[test]
+    fn stage_error_new_sets_fields() {
+        let e = StageError::new(Stage::Delivery, ErrorClass::Content, None, "x");
+        assert_eq!(
+            (e.stage, e.class, e.http_status, e.detail.as_str()),
+            (Stage::Delivery, ErrorClass::Content, None, "x")
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_kind_is_label_without_url() {
+        let e = reqwest::Client::new()
+            .get("http://127.0.0.1:1/secret-path")
+            .send()
+            .await
+            .unwrap_err();
+        let k = transport_kind(&e);
+        assert_eq!(k, "connect");
+        let b = reqwest::Client::new()
+            .get("not a url")
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(transport_kind(&b), "builder");
+    }
 }
