@@ -156,7 +156,7 @@ pub fn contrast_ratio(a: Color32, b: Color32) -> f32 // WCAG relative luminance
 
 ---
 
-### Task 6: Win32 window layer
+### Task 6: Win32 window layer — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/win/mod.rs`, `win/widget.rs`, `win/placement.rs`; Test unit tests for `placement`
 
@@ -180,9 +180,9 @@ pub fn restore(saved: Option<&WindowPlacement>, size: (u32, u32), monitors: &[Mo
 pub fn widget_default(work: Rect, size: (u32, u32), margin: i32) -> Rect  // bottom-right of the work area
 pub struct Debouncer { /* 500 ms */ } impl Debouncer { pub fn touch(&mut self, now: Instant); pub fn due(&mut self, now: Instant) -> bool; } // fires once 500 ms after the last touch
 ```
-- [ ] **Step 1:** Tests (pure): `restore_uses_saved_on_same_monitor`; `restore_falls_back_when_monitor_gone`; `restore_falls_back_when_mostly_off_screen` (49 % visible → default); `widget_default_bottom_right_inside_work_area`; `debouncer_fires_once_after_quiet_period`.
-- [ ] **Step 2–4:** FAIL → implement → PASS. A `#[ignore]` smoke `widget_styles_survive_show_hide` creates a plain Win32 test window, calls `prepare_widget`, toggles visibility and asserts the ex-styles (as in the spike self-test).
-- [ ] **Step 5:** Commit `Add Win32 window layer: focus-free widget, manual drag, placement`.
+- [x] **Step 1:** Tests (pure): `restore_uses_saved_on_same_monitor`; `restore_falls_back_when_monitor_gone`; `restore_falls_back_when_mostly_off_screen` (49 % visible → default); `widget_default_bottom_right_inside_work_area`; `debouncer_fires_once_after_quiet_period`.
+- [x] **Step 2–4:** FAIL → implement → PASS. A `#[ignore]` smoke `widget_styles_survive_show_hide` creates a plain Win32 test window, calls `prepare_widget`, toggles visibility and asserts the ex-styles (as in the spike self-test).
+- [x] **Step 5:** Commit `Add Win32 window layer: focus-free widget, manual drag, placement`.
 
 ---
 
