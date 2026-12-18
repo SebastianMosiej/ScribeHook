@@ -76,7 +76,7 @@ impl Catalog for Pl {
             T::MicUnblock => "Odblokuj",
             T::MoveUp => "W górę",
             T::MoveDown => "W dół",
-            T::MicDisconnected => "niepodłączony",
+            T::MicDisconnected => "odłączony",
             T::SettingsUnreadable => {
                 "Nie udało się odczytać pliku ustawień, więc nie zostanie nadpisany; napraw lub usuń go i uruchom ponownie"
             }

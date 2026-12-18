@@ -17,10 +17,11 @@ use scribehook_core::validate::{Problem, Severity, validate};
 use crate::debounce::Debouncer;
 use crate::hotkey::HotkeyIssue;
 use crate::i18n::{self, Lang, T};
-use crate::runtime::snapshot::UiSnapshot;
 use crate::theme::Theme;
 use crate::ui::draft::{Draft, DraftSecretView, SecretEdits};
 use crate::ui::tab_mics::MicsTab;
+use scribehook_core::audio::DeviceInfo;
+use scribehook_core::pipeline::QueueSummary;
 
 /// Name of the live-validation thread.
 const VALIDATE_THREAD: &str = "validate";
@@ -116,9 +117,15 @@ pub struct WindowView<'a> {
     /// Colors.
     pub theme: &'a Theme,
     /// Why the shortcut does not work, if it does not.
-    pub hotkey: Option<HotkeyIssue>,
-    /// The runtime's state (queue, devices, jobs).
-    pub snapshot: &'a UiSnapshot,
+    pub hotkey_issue: Option<HotkeyIssue>,
+    /// The window is visible and not minimised: things measured live may run.
+    pub shown: bool,
+    /// A recording is being started, made or saved: the microphones are left to it.
+    pub recording: bool,
+    /// Queue counts.
+    pub queue: QueueSummary,
+    /// Connected microphones.
+    pub devices: &'a [DeviceInfo],
 }
 
 /// What the window asks the app to do.
@@ -261,8 +268,11 @@ impl MainWindow {
         let WindowView {
             lang,
             theme,
-            hotkey,
-            snapshot,
+            hotkey_issue,
+            shown,
+            recording,
+            queue,
+            devices,
         } = view;
         let mut action = None;
         egui::Panel::left("main_tabs")
@@ -279,7 +289,7 @@ impl MainWindow {
             });
         egui::Panel::top("main_problems").show(ui, |ui| {
             ui.strong(i18n::t(lang, T::ProblemsHeading));
-            let items = banner(lang, &self.problems, hotkey);
+            let items = banner(lang, &self.problems, hotkey_issue);
             if items.is_empty() {
                 ui.colored_label(theme.success, i18n::t(lang, T::NoProblems));
             }
@@ -322,17 +332,18 @@ impl MainWindow {
         });
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading(tab_label(lang, self.tab));
+            // Levels are measured only while this tab is seen.
             if self.tab != MainTab::Microphones {
                 self.mics.stop();
             }
             match self.tab {
                 MainTab::Status => {
-                    let q = snapshot.queue;
-                    ui.label(i18n::queue_summary(lang, q.pending, q.failed));
+                    ui.label(i18n::queue_summary(lang, queue.pending, queue.failed));
                 }
                 MainTab::Microphones => {
+                    let measure = shown && !recording;
                     self.mics
-                        .draw(ui, &mut self.draft, &snapshot.devices, lang, theme);
+                        .draw(ui, &mut self.draft, devices, measure, lang, theme);
                 }
                 // Not built yet.
                 MainTab::Transcription

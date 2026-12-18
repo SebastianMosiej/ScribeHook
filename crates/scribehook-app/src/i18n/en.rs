@@ -67,7 +67,9 @@ impl Catalog for En {
             T::SaveCleanupFailed => {
                 "The settings were saved, but a removed secret is still in Windows Credential Manager"
             }
-            T::MicsHint => "Recording uses the first connected preferred microphone, from the top",
+            T::MicsHint => {
+                "Recording uses the first connected preferred microphone, counting from the top"
+            }
             T::MicPrefer => "Prefer",
             T::MicMakeNeutral => "Make neutral",
             T::MicBlock => "Block",

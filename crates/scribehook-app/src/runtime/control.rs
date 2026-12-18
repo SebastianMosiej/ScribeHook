@@ -337,15 +337,20 @@ impl ControlLoop {
                 }
             }
             Effect::ListDevices => {
-                let devices = (self.deps.list_devices)().unwrap_or_else(|e| {
-                    tracing::warn!(error = ?e, "could not list microphones");
-                    Vec::new()
-                });
-                // The Microphones tab shows them without listing on the UI thread.
-                if let Ok(mut s) = self.deps.snapshot.write() {
+                let listed = (self.deps.list_devices)();
+                // The Microphones tab reads this list instead of listing devices on the
+                // UI thread. A failed listing keeps the last one there: showing every
+                // microphone as unplugged would be wrong.
+                if let Ok(devices) = &listed
+                    && let Ok(mut s) = self.deps.snapshot.write()
+                {
                     s.devices = devices.clone();
                 }
                 (self.deps.repaint)();
+                let devices = listed.unwrap_or_else(|e| {
+                    tracing::warn!(error = ?e, "could not list microphones");
+                    Vec::new()
+                });
                 return Some(Input::DevicesListed(devices));
             }
             Effect::CheckFreeSpace => {

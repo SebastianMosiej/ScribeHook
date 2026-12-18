@@ -89,6 +89,12 @@ pub fn is_visible(h: Hwnd) -> bool {
     unsafe { IsWindowVisible(h.raw()).as_bool() }
 }
 
+/// Whether the window is visible and not minimised: what the user can actually see of it.
+pub fn is_shown(h: Hwnd) -> bool {
+    // SAFETY: as in `show_no_activate`.
+    is_visible(h) && !unsafe { IsIconic(h.raw()).as_bool() }
+}
+
 /// Shows the window, restores it if minimised and makes it the foreground window (the
 /// settings window, opened from the tray or a dialog). When Windows refuses the
 /// foreground change (another app holds the foreground lock), this thread's input is

@@ -1,6 +1,7 @@
 //! The Microphones tab (§6.4): groups, priority order and a live level per connected
-//! device. Levels are measured only while the tab is shown.
+//! device. Levels are measured only while the tab is seen and no recording is running.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use eframe::egui::{self, RichText};
@@ -19,46 +20,57 @@ const LEVEL_REFRESH: Duration = Duration::from_millis(100);
 const LEVEL_FLOOR_DBFS: f32 = -60.0;
 /// Width of a level bar.
 const LEVEL_WIDTH: f32 = 120.0;
+/// Space above a group's heading.
+const GROUP_GAP: f32 = 6.0;
+/// Name of the thread that closes a stopped monitor's devices.
+const STOP_THREAD: &str = "level-stop";
 
-/// An edit asked for by a row's button.
+/// An edit asked for by a row's button: the endpoint id and what to do with it.
 enum RowAction {
     Group(String, MicGroup),
     Up(String),
     Down(String),
 }
 
-/// The tab's state: the level monitor for the devices connected when it started.
+/// The tab's state.
 #[derive(Default)]
 pub struct MicsTab {
+    /// The running monitor and the device ids it measures (sorted, unique).
     monitor: Option<(Vec<String>, LevelMonitor)>,
 }
 
 impl MicsTab {
-    /// Stops measuring levels (the tab or the window is hidden).
+    /// Stops measuring levels (the tab or the window is hidden, or a recording started).
     pub fn stop(&mut self) {
-        self.monitor = None;
+        if let Some((_, m)) = self.monitor.take() {
+            retire(m);
+        }
     }
 
     /// Measures `ids`, restarting the monitor when the device set changed (its device
-    /// list is fixed at start).
-    fn monitor(&mut self, ids: Vec<String>) -> &LevelMonitor {
+    /// list is fixed at start). The same devices listed in another order are no change.
+    fn monitor(&mut self, mut ids: Vec<String>) -> &LevelMonitor {
+        ids.sort();
+        ids.dedup();
         if self
             .monitor
             .as_ref()
             .is_none_or(|(watched, _)| *watched != ids)
         {
-            self.monitor = None; // the old one closes its devices first
+            self.stop();
             self.monitor = Some((ids.clone(), LevelMonitor::start(ids)));
         }
         &self.monitor.as_ref().expect("started above").1
     }
 
-    /// Draws the tab for the connected `devices`; edits go to `draft`.
+    /// Draws the tab for the connected `devices`; edits go to `draft`. Levels are
+    /// measured only when `measure` is set.
     pub fn draw(
         &mut self,
         ui: &mut egui::Ui,
         draft: &mut Draft,
         devices: &[DeviceInfo],
+        measure: bool,
         lang: Lang,
         theme: &Theme,
     ) {
@@ -69,10 +81,14 @@ impl MicsTab {
         if known != draft.base().microphones {
             draft.rebase(|s| merge_known(&mut s.microphones, devices));
         }
-        let levels = self
-            .monitor(devices.iter().map(|d| d.id.clone()).collect())
-            .levels();
-        ui.ctx().request_repaint_after(LEVEL_REFRESH);
+        let levels = if measure {
+            ui.ctx().request_repaint_after(LEVEL_REFRESH);
+            self.monitor(devices.iter().map(|d| d.id.clone()).collect())
+                .levels()
+        } else {
+            self.stop();
+            HashMap::new()
+        };
 
         ui.label(RichText::new(i18n::t(lang, T::MicsHint)).color(theme.muted_text));
         let mut action = None;
@@ -81,7 +97,7 @@ impl MicsTab {
             row.level_dbfs = levels.get(&row.id).copied().flatten();
             if group != Some(row.group) {
                 group = Some(row.group);
-                ui.add_space(6.0);
+                ui.add_space(GROUP_GAP);
                 ui.strong(i18n::mic_group(lang, row.group));
             }
             ui.horizontal(|ui| {
@@ -114,6 +130,7 @@ fn draw_row(
     if row.connected {
         ui.label(name);
         // No level yet means the device is still opening: an empty bar, not an error.
+        // The bar runs linearly from LEVEL_FLOOR_DBFS (empty) to 0 dBFS (full).
         let fill = row.level_dbfs.map_or(0.0, |db| {
             ((db - LEVEL_FLOOR_DBFS) / -LEVEL_FLOOR_DBFS).clamp(0.0, 1.0)
         });
@@ -144,5 +161,17 @@ fn draw_row(
             button(T::MicBlock, RowAction::Group(id(), MicGroup::Blocked));
         }
         MicGroup::Blocked => button(T::MicUnblock, RowAction::Group(id(), MicGroup::Neutral)),
+    }
+}
+
+/// Drops a stopped monitor on its own thread: closing its devices waits for the capture
+/// thread, which a slow device could hold for long, and the UI thread must not wait.
+fn retire(m: LevelMonitor) {
+    if let Err(e) = std::thread::Builder::new()
+        .name(STOP_THREAD.into())
+        .spawn(move || drop(m))
+    {
+        // The monitor went down with the failed spawn's closure, on this thread.
+        tracing::warn!(kind = ?e.kind(), "could not stop level monitor in the background");
     }
 }

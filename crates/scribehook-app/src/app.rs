@@ -386,10 +386,10 @@ impl App {
         self.widget = Some(h);
     }
 
-    /// Notices the main window being hidden (by Windows or by the app) and stops what
-    /// only runs while it is seen.
+    /// Notices the main window being hidden or minimised (by Windows or by the app) and
+    /// stops what only runs while it is seen.
     fn track_root_visibility(&mut self) {
-        let shown = self.root().is_some_and(win::is_visible);
+        let shown = self.root().is_some_and(win::is_shown);
         if self.root_shown && !shown {
             self.main.on_hide();
         }
@@ -702,15 +702,22 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // A copy, so the controller thread is never kept waiting by a frame.
-        let snapshot = self.snapshot.read().map(|s| s.clone()).unwrap_or_default();
+        // Copies of only what the window draws, taken under a short read lock.
+        let (queue, devices, recording) = self
+            .snapshot
+            .read()
+            .map(|s| (s.queue, s.devices.clone(), s.phase != RecPhaseView::Idle))
+            .unwrap_or_default();
         let action = self.main.draw(
             ui,
             WindowView {
                 lang: self.lang,
                 theme: &self.theme,
-                hotkey: self.hotkey_error,
-                snapshot: &snapshot,
+                hotkey_issue: self.hotkey_error,
+                shown: self.root_shown,
+                recording,
+                queue,
+                devices: &devices,
             },
         );
         if action == Some(WindowAction::Save) {
