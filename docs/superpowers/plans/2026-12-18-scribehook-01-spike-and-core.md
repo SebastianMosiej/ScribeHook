@@ -344,7 +344,7 @@ pub fn delete_entries(paths:&[PathBuf]) -> io::Result<()>
 
 ---
 
-### Task 11: Pipeline worker
+### Task 11: Pipeline worker — 🔄 in progress on `feat/core`
 
 **Files:** Create `src/pipeline.rs`, `src/clock.rs`; Test `tests/pipeline.rs` (wiremock for both services)
 
