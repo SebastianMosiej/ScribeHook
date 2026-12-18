@@ -42,6 +42,8 @@ fn glyph(size: u32) -> Vec<[u8; 4]> {
             // Dot in the middle.
             let d = ((fx - half).powi(2) + (fy - half).powi(2)).sqrt() - s * 0.27;
             let dot = (0.5 - d).clamp(0.0, 1.0);
+            // Brand colors of the exe icon, fixed at build time and deliberately separate from
+            // the runtime theme (theme.rs); the tray states take their colors from the theme.
             let bg = [32.0, 34.0, 40.0];
             let red = [222.0, 48.0, 48.0];
             let c: Vec<u8> = (0..3)

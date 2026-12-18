@@ -6,8 +6,9 @@
 
 use eframe::egui::{self, Color32, Stroke};
 
-/// Minimum sRGB distance (0–441) between any two status colors, so recording, busy,
-/// success and error stay distinguishable in every theme.
+/// Minimum sRGB distance (the range is 0 to about 441.7) between any two status colors,
+/// so recording, busy, success, warning and error stay distinguishable (§10.1; checked
+/// for the built-in theme, and the check for loaded themes later).
 pub const MIN_STATUS_DISTANCE: f32 = 60.0;
 
 /// One color per semantic role.
@@ -17,6 +18,7 @@ pub struct Theme {
     pub background: Color32,
     /// Raised areas: the widget body, frames, popups.
     pub surface: Color32,
+    /// Primary text.
     pub text: Color32,
     /// Secondary text: hints, labels, timestamps.
     pub muted_text: Color32,
@@ -28,7 +30,12 @@ pub struct Theme {
     pub busy: Color32,
     /// Saved or delivered (green).
     pub success: Color32,
+    /// Needs attention but still works: low disk, settings warnings (amber, apart from
+    /// `busy`).
+    pub warning: Color32,
+    /// Failed or blocked (pink-red, apart from `recording`).
     pub error: Color32,
+    /// Hairlines and the fill of inactive controls.
     pub border: Color32,
     /// Whole-window opacity of the widget (layered window alpha; per-pixel alpha does not
     /// work with the glow renderer, spike quirk 6).
@@ -47,15 +54,22 @@ impl Theme {
             recording: Color32::from_rgb(235, 64, 64),
             busy: Color32::from_rgb(240, 210, 70),
             success: Color32::from_rgb(80, 200, 120),
-            error: Color32::from_rgb(255, 140, 60),
+            warning: Color32::from_rgb(255, 150, 40),
+            error: Color32::from_rgb(255, 90, 140),
             border: Color32::from_rgb(64, 68, 78),
             widget_alpha: 215,
         }
     }
 
-    /// The four status colors, which must stay pairwise distinguishable.
-    pub fn status_colors(&self) -> [Color32; 4] {
-        [self.recording, self.busy, self.success, self.error]
+    /// The status colors, which must stay pairwise distinguishable.
+    pub fn status_colors(&self) -> [Color32; 5] {
+        [
+            self.recording,
+            self.busy,
+            self.success,
+            self.warning,
+            self.error,
+        ]
     }
 
     /// The tokens mapped onto egui's dark visuals.
@@ -68,10 +82,11 @@ impl Theme {
         v.faint_bg_color = self.surface;
         v.window_stroke = Stroke::new(1.0, self.border);
         v.hyperlink_color = self.accent;
-        v.warn_fg_color = self.busy;
+        v.warn_fg_color = self.warning;
         v.error_fg_color = self.error;
         v.selection.bg_fill = self.accent;
-        v.selection.stroke = Stroke::new(1.0, self.text);
+        // Selected text sits on the accent: dark text keeps it readable.
+        v.selection.stroke = Stroke::new(1.0, self.background);
         v.widgets.noninteractive.bg_fill = self.surface;
         v.widgets.noninteractive.weak_bg_fill = self.surface;
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.border);
@@ -80,7 +95,9 @@ impl Theme {
         v
     }
 
-    /// Makes this theme the context's (dark) look for every viewport.
+    /// Sets the context to egui's dark theme with this theme's visuals. The style is shared
+    /// by every viewport of the context. `widget_alpha` is not part of it: the Win32 layer
+    /// applies that to the widget window.
     pub fn apply(&self, ctx: &egui::Context) {
         ctx.set_theme(egui::Theme::Dark);
         ctx.set_visuals_of(egui::Theme::Dark, self.visuals());
@@ -112,16 +129,20 @@ pub fn srgb_distance(a: Color32, b: Color32) -> f32 {
     let d = |x: u8, y: u8| f32::from(x) - f32::from(y);
     (d(a.r(), b.r()).powi(2) + d(a.g(), b.g()).powi(2) + d(a.b(), b.b()).powi(2)).sqrt()
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn text_contrast_on_background_at_least_4_5() {
+    fn text_colors_meet_wcag_aa_contrast() {
         let t = Theme::default_dark();
         assert!(contrast_ratio(t.text, t.background) >= 4.5);
         assert!(contrast_ratio(t.text, t.surface) >= 4.5);
         assert!(contrast_ratio(t.muted_text, t.background) >= 4.5);
+        assert!(contrast_ratio(t.muted_text, t.surface) >= 4.5);
+        let v = t.visuals();
+        assert!(contrast_ratio(v.selection.stroke.color, v.selection.bg_fill) >= 4.5);
     }
 
     #[test]
@@ -140,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn widget_alpha_is_215() {
+    fn default_widget_alpha_matches_spike_quirk_6() {
         assert_eq!(Theme::default_dark().widget_alpha, 215);
     }
 

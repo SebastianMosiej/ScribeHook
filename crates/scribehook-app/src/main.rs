@@ -6,6 +6,7 @@
 #[allow(dead_code)]
 mod i18n;
 mod probe;
+// Not wired up yet: the widget is the first consumer.
 #[allow(dead_code)]
 mod theme;
 
