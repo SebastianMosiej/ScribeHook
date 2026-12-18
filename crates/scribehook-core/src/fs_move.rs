@@ -28,18 +28,62 @@ fn ensure_absent(dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Leftover names are `.<name>` + one of these suffixes.
+const LEFTOVER_PREFIX: &str = ".";
+const ASIDE_SUFFIX: &str = ".moved";
+const PARTIAL_SUFFIX: &str = ".partial";
+
+fn sibling_with_suffix(p: &Path, suffix: &str) -> PathBuf {
+    let mut name = std::ffi::OsString::from(LEFTOVER_PREFIX);
+    name.push(p.file_name().unwrap_or_default());
+    name.push(suffix);
+    p.with_file_name(name)
+}
+
 fn aside_path(src: &Path) -> PathBuf {
-    let mut name = std::ffi::OsString::from(".");
-    name.push(src.file_name().unwrap_or_default());
-    name.push(".moved");
-    src.with_file_name(name)
+    sibling_with_suffix(src, ASIDE_SUFFIX)
 }
 
 fn partial_path(dst: &Path) -> PathBuf {
-    let mut name = std::ffi::OsString::from(".");
-    name.push(dst.file_name().unwrap_or_default());
-    name.push(".partial");
-    dst.with_file_name(name)
+    sibling_with_suffix(dst, PARTIAL_SUFFIX)
+}
+
+/// True for the names [`aside_path`] and [`partial_path`] produce.
+pub(crate) fn is_leftover_name(name: &str) -> bool {
+    name.starts_with(LEFTOVER_PREFIX)
+        && (name.ends_with(ASIDE_SUFFIX) || name.ends_with(PARTIAL_SUFFIX))
+}
+
+/// Best-effort removal of interrupted-move leftovers (files and directories) directly
+/// under `dir`. Both kinds are copies whose original is safe. Warnings carry names only.
+pub(crate) fn sweep_leftovers(dir: &Path) {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound {
+                tracing::warn!(kind = ?e.kind(), "could not scan for move leftovers");
+            }
+            return;
+        }
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_leftover_name(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        match removed {
+            Ok(()) => tracing::warn!(entry = %name, "removed leftover of an interrupted move"),
+            Err(e) => {
+                tracing::warn!(entry = %name, kind = ?e.kind(), "could not remove leftover");
+            }
+        }
+    }
 }
 
 /// The copy is built in the sibling `.<dst name>.partial` and renamed to `dst` only when
@@ -125,6 +169,35 @@ fn verify_tree(src: &Path, dst: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leftover_names_match_what_the_move_creates() {
+        let p = Path::new("jobs").join("abc");
+        assert!(is_leftover_name(
+            &aside_path(&p).file_name().unwrap().to_string_lossy()
+        ));
+        assert!(is_leftover_name(
+            &partial_path(&p).file_name().unwrap().to_string_lossy()
+        ));
+        assert!(!is_leftover_name("abc"));
+        assert!(!is_leftover_name(".keep"));
+        assert!(!is_leftover_name("notes.partial"));
+    }
+
+    #[test]
+    fn sweep_removes_only_leftovers_and_tolerates_missing_dir() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        std::fs::create_dir_all(d.join(".a.moved")).unwrap();
+        std::fs::write(d.join(".a.moved").join("x"), b"x").unwrap();
+        std::fs::write(d.join(".b.partial"), b"x").unwrap();
+        std::fs::write(d.join("keep.partial"), b"x").unwrap();
+        sweep_leftovers(d);
+        assert!(!d.join(".a.moved").exists());
+        assert!(!d.join(".b.partial").exists());
+        assert!(d.join("keep.partial").exists());
+        sweep_leftovers(&d.join("missing"));
+    }
 
     #[test]
     fn copy_fallback_moves_tree_and_removes_source() {

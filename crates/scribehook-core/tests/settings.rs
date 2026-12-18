@@ -191,7 +191,10 @@ fn archive_effective_dir_ignores_enabled() {
         enabled: false,
         ..ArchiveSettings::default()
     };
-    assert_eq!(a.effective_dir(), scribehook_core::paths::default_archive_dir());
+    assert_eq!(
+        a.effective_dir(),
+        scribehook_core::paths::default_archive_dir()
+    );
     a.dir = Some(PathBuf::from("D:/notes"));
     assert_eq!(a.effective_dir(), PathBuf::from("D:/notes"));
 }
