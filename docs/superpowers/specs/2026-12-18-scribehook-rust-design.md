@@ -35,7 +35,7 @@ Użytkownik wybrał: **jedna natywna aplikacja Windows w Rust** (zamiast wzmacni
 
 - Rust stable (zainstalowany: cargo 1.91). Windows x64. Jeden plik `.exe`, bez runtime'ów i zewnętrznych programów.
 - Mikrofon docelowy: Ünicode USB Mic (USB); musi działać z dowolnym urządzeniem wejściowym.
-- API: `POST https://api.elevenlabs.io/v1/speech-to-text`, nagłówek `xi-api-key`, multipart (`model_id`, `file`, opcjonalnie `language_code`, `tag_audio_events`, `timestamps_granularity`).
+- API: `POST https://api.elevenlabs.io/v1/speech-to-text`, nagłówek `xi-api-key`, multipart (`model_id`, `file`, `file_format` = `pcm_s16le_16` | `other`, opcjonalnie `language_code`, `tag_audio_events`, `timestamps_granularity`).
 - Webhook: HTTP POST JSON UTF-8; sukces = 2xx.
 - Użytkownik ma inne skrypty AHK: zajęte `^!q`, `^+r`, `F13`, `F14`. Domyślny skrót `Ctrl+Alt+R` jest wolny.
 
@@ -62,7 +62,7 @@ Jeden proces, trzy wątki logiczne:
  ┌──────────┴─────────┐  ┌──────▼─────────────────────────┐
  │ Recorder (wątek)   │  │ Pipeline worker (wątek/tokio)  │
  │ WASAPI → WAV na    │  │ kolejka zadań na dysku:        │
- │ dysk na bieżąco    │  │ FLAC → Transcriber → Sink      │
+ │ dysk na bieżąco    │  │ Transcriber → Sink             │
  └────────────────────┘  │ ponawianie z backoffem         │
                          └────────────────────────────────┘
 ```
@@ -70,7 +70,7 @@ Jeden proces, trzy wątki logiczne:
 Moduły (crate binarny z wewnętrznymi modułami; podział na workspace – decyzja wykonawcy):
 - `config` – ustawienia (JSON) + walidacja zwracająca **listę wszystkich** problemów.
 - `secrets` – sekrety w Windows Credential Manager (DPAPI pod spodem).
-- `audio` – enumeracja urządzeń, nagrywanie, konwersja do FLAC.
+- `audio` – enumeracja urządzeń, nagrywanie, resampling, zapis WAV.
 - `pipeline` – kolejka zadań, maszyna stanów, ponawianie.
 - `transcribe` – trait `Transcriber` + implementacja `ElevenLabs`.
 - `sink` – trait `Sink` + implementacja `Webhook`.
@@ -92,13 +92,24 @@ Traity `Transcriber` i `Sink` to punkty rozszerzeń pod przyszłe funkcje (lokal
   - **Brak podłączonego preferowanego mikrofonu → nagrywanie NIE startuje (decyzja użytkownika).** Pokazuje się okienko: „Żaden z preferowanych mikrofonów nie jest podłączony” + lista aktualnie podłączonych (z grupą: neutralny/zablokowany) i przyciski **„Ustawienia mikrofonów”** (otwiera okno główne od razu na sekcji mikrofonów, gdzie można zmienić grupy, w tym odblokować urządzenie) oraz **„Zamknij”**. Neutralne mikrofony nigdy nie są używane automatycznie – tylko po dodaniu ich do preferowanych. Ponowne wciśnięcie skrótu przy otwartym okienku nie otwiera drugiego, tylko je przywołuje.
   - Ustawienia: lista wszystkich znanych mikrofonów z poziomem na żywo, przyciskami ↑/↓ (kolejność preferowanych) i wyborem grupy.
 - **Klient audio otwierany przy starcie aplikacji i przy zmianie urządzenia, ale strumień startowany dopiero skrótem** (cel < 300 ms). Mikrofon nie jest aktywny między nagraniami (ikona prywatności Windows nie świeci stale). Jeśli pomiar w spike'u pokaże, że samo `Start()` jest wolne, decyzję wraca do użytkownika (patrz §9).
-- Konwersja do 16 kHz mono (resampling `rubato` lub prosty, decyzja wykonawcy) i **zapis WAV 16-bit przyrostowo na dysk w trakcie nagrania** (`hound`) – awaria aplikacji nie traci nagrania.
-- Po stopie: WAV → FLAC (`flacenc`). Błąd kodowania → wysyłamy WAV (ElevenLabs przyjmuje oba).
+- **Jakość nagrania – wybór w ustawieniach (wymóg użytkownika):**
+
+  | Jakość | Plik na dysku | Wysyłka do ElevenLabs | Rozmiar |
+  |---|---|---|---|
+  | **16 kHz (domyślna, zalecana)** | WAV 16-bit mono | surowe PCM, `file_format=pcm_s16le_16` (format rekomendowany przez ElevenLabs, niższe opóźnienie) | ≈ 1,9 MB/min |
+  | 24 kHz | WAV 16-bit mono | cały plik WAV, `file_format=other` | ≈ 2,9 MB/min |
+  | 48 kHz | WAV 16-bit mono | cały plik WAV, `file_format=other` | ≈ 5,8 MB/min |
+
+  Uzasadnienie domyślnej: pasmo do 8 kHz zawiera informację potrzebną do rozpoznania mowy; ElevenLabs wskazuje 16 kHz/16-bit/mono jako jedyny natywny format batch i „najlepszy balans” w API realtime. Wyższe jakości mają sens głównie dla odsłuchu/archiwum. W ustawieniach przy wyborze krótki opis tych kompromisów.
+  - Zmiana jakości dotyczy kolejnych nagrań; `job.json` zapisuje częstotliwość i sposób wysyłki każdego zadania, więc kolejka działa niezależnie od bieżącego ustawienia.
+- **Resampling z natywnej częstotliwości urządzenia (np. 48 kHz) obowiązkowo przez `rubato` z filtrem antyaliasingowym** (resampler sinc / FFT). Prymitywne decymowanie jest niedozwolone – aliasing pogarsza transkrypcję. Przy jakości równej częstotliwości urządzenia resampling pomijany. Downmix do mono: średnia kanałów.
+- **Zapis WAV 16-bit przyrostowo na dysk w trakcie nagrania** (`hound`) – awaria aplikacji nie traci nagrania; WAV pozostaje odtwarzalny.
+- **Bez kodowania do FLAC** (decyzja użytkownika): mniej elementów i ścieżek błędu. Przy 16 kHz wysyłane są same próbki z chunka `data` pliku WAV (offset odczytany z nagłówka, nie zakładany na sztywno 44 B).
 - Limit długości nagrania: konfigurowalny (domyślnie 30 min), po nim automatyczny stop i wysyłka.
 - Odłączenie mikrofonu w trakcie: stop, zachowanie tego co nagrane, zadanie trafia do kolejki, powiadomienie.
 
 ### 6.2 Kolejka i ponawianie (serce stabilności)
-- Katalog `%LOCALAPPDATA%\ScribeHook\jobs\<id>\` per nagranie: `audio.wav`/`audio.flac`, `job.json` (stan, próby, ostatni błąd, transkrypcja).
+- Katalog `%LOCALAPPDATA%\ScribeHook\jobs\<id>\` per nagranie: `audio.wav`, `job.json` (stan, próby, ostatni błąd, transkrypcja).
 - `id` = UUID v7 (sortowalny czasowo).
 - Stany: `Recording → Recorded → Transcribed → Delivered` (+ `Failed` po wyczerpaniu prób, + `Discarded`). Zapis `job.json` atomowo (zapis do pliku tymczasowego + rename).
 - **Transkrypcja zapisywana w zadaniu** – ponowienie webhooka nie wywołuje ponownie ElevenLabs (koszt).
@@ -173,13 +184,13 @@ Payload (zgodny wstecznie z prototypem – pierwsze cztery pola bez zmian):
 - Walidacja folderu przy wyborze: zapisywalny; **dysk sieciowy odrzucany dla folderu roboczego**; ostrzeżenie dla folderów synchronizowanych z chmurą (OneDrive/Dropbox/Google Drive – wykrycie po znanych ścieżkach/zmiennych środowiskowych, np. `%OneDrive%`).
 - Zmiana folderu roboczego: przeniesienie kolejki tylko w stanie bezczynności; ten sam wolumen → rename, inny → kopia + weryfikacja (rozmiar/sumy) + usunięcie źródła.
 
-**Zapotrzebowanie:** WAV 16 kHz mono ≈ 1,9 MB/min; po stopie chwilowo WAV + FLAC ≈ 1,5× nagrania; najgorszy przypadek przy limicie 30 min ≈ 90 MB na zadanie.
+**Zapotrzebowanie:** WAV mono 16-bit ≈ 1,9 / 2,9 / 5,8 MB/min (16 / 24 / 48 kHz); brak plików pośrednich (bez FLAC). Najgorszy przypadek przy limicie 30 min: ≈ 58 / 86 / 173 MB na zadanie.
 
 **Dwa progi wolnego miejsca (decyzja użytkownika):**
 - **Ostrzeżenie** – stała wartość, domyślnie **2 GB**: żółta ikona traya + powiadomienie; nagrywanie dalej możliwe.
 - **Blokada** – tryb do wyboru w ustawieniach:
   - **Stała wartość** – domyślnie **500 MB** (wartość użytkownika; tryb domyślny),
-  - **Obliczana z limitu nagrania** – 2 × najgorszy przypadek jednego zadania (≈ 1,9 MB/min × limit min × 1,5 × 2; przy 30 min ≈ 170 MB), nigdy poniżej 200 MB (moja decyzja – minimum bezpieczeństwa dla systemu).
+  - **Obliczana z limitu nagrania** – 2 × najgorszy przypadek jednego zadania przy **bieżącej jakości** (MB/min jakości × limit min × 2; przy 30 min: ≈ 115 / 173 / 346 MB dla 16 / 24 / 48 kHz), nigdy poniżej 200 MB (moja decyzja – minimum bezpieczeństwa dla systemu).
   - Poniżej blokady: nowe nagranie nie startuje (okienko z informacją i przyciskiem „Otwórz folder roboczy”); trwające nagranie jest automatycznie zatrzymywane, zapisywane i trafia do kolejki + powiadomienie.
 - Walidacja: próg ostrzeżenia musi być większy od (obliczonej) blokady – inaczej błąd w zbiorczej liście problemów ustawień. Ustawienia pokazują obliczoną wartość blokady na żywo.
 - Sprawdzanie: przy starcie, przed każdym nagraniem, co 30 s w trakcie nagrania, co 5 min gdy kolejka nie jest pusta; dla każdego wolumenu z folderem roboczym/archiwum.
@@ -192,7 +203,7 @@ Propozycja: `winit` + `egui` (przez `eframe` lub ręczną integrację) + `tray-i
 ## 7. Testy
 - Jednostkowe: walidacja konfiguracji (wszystkie błędy naraz), maszyna stanów zadań, harmonogram backoffu, klasyfikacja błędów (ponawialny / nie), budowa payloadu i escapowanie UTF-8, podpis HMAC (wektor testowy), migracje `settings.json`.
 - Integracyjne: `wiremock` udający ElevenLabs i webhook (sukces, 429, 500, 401, timeout, pusta transkrypcja), wznowienie kolejki po „restarcie” (nowa instancja workera na tym samym katalogu).
-- Audio: test kodowania WAV → FLAC na wygenerowanym sygnale; nagrywanie z prawdziwego mikrofonu – lista kontrolna ręczna.
+- Audio: resampling 48→16/24 kHz na wygenerowanym sinusie (brak aliasingu – sygnał powyżej nowego Nyquista wytłumiony), poprawny odczyt offsetu chunka `data`, długość nagrania po resamplingu; nagrywanie z prawdziwego mikrofonu – lista kontrolna ręczna.
 - Lista kontrolna ręczna w repo: fokus, przeciąganie, odłączenie mikrofonu, brak sieci → powrót sieci, restart komputera z zadaniem w kolejce.
 
 ## 8. Repozytorium i dystrybucja
