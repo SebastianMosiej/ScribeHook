@@ -4,5 +4,6 @@
 pub mod controller;
 pub mod debounce;
 pub mod i18n;
+pub mod runtime;
 pub mod theme;
 pub mod win;
