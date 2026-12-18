@@ -1,7 +1,7 @@
 use scribehook_core::paths::{FsProbe, default_archive_dir, default_work_dir};
 use scribehook_core::secrets::{MemoryStore, SecretError, SecretKey, SecretStore};
 use scribehook_core::settings::{BlockMode, MicEntry, MicGroup, Settings};
-use scribehook_core::validate::{Problem, Severity, validate};
+use scribehook_core::validate::{Problem, Severity, has_errors, validate};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -199,7 +199,13 @@ fn warn_must_exceed_block() {
         }]
     );
     s.disk.warn_bytes = 500_000_000;
-    assert_eq!(validate(&s, &store(HTTPS), &FakeFs::default()).len(), 1);
+    assert_eq!(
+        validate(&s, &store(HTTPS), &FakeFs::default()),
+        vec![Problem::WarnNotAboveBlock {
+            warn: 500_000_000,
+            block: 500_000_000
+        }]
+    );
     s.disk.warn_bytes = 500_000_001;
     assert!(validate(&s, &store(HTTPS), &FakeFs::default()).is_empty());
 }
@@ -249,10 +255,67 @@ fn severity_table_is_pinned() {
     }
 }
 
+/// Regression guard: `Problem` variants must never carry string data.
 #[test]
 fn problems_never_contain_secrets() {
-    let m = store("ftp://user:hunter2@example.com/x");
-    m.put(SecretKey::ElevenLabsApiKey, "hunter2key").unwrap();
-    let out = format!("{:?}", validate(&good_settings(), &m, &FakeFs::default()));
-    assert!(!out.contains("hunter2"));
+    for url in [
+        "https://user:hunter2@example.com/hook",
+        "http://user:hunter2@example.com/hook",
+    ] {
+        let m = store(url);
+        m.put(SecretKey::ElevenLabsApiKey, "hunter2").unwrap();
+        let mut s = Settings::default();
+        s.disk.warn_bytes = 1;
+        let p = validate(&s, &m, &FakeFs::default());
+        assert!(!p.is_empty());
+        let dbg = format!("{p:?}");
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!dbg.contains("hunter2") && !json.contains("hunter2"));
+    }
+}
+
+#[test]
+fn has_errors_only_for_error_severity() {
+    assert!(!has_errors(&[]));
+    assert!(!has_errors(&[
+        Problem::ArchiveUnbounded,
+        Problem::WorkDirCloudSynced
+    ]));
+    assert!(has_errors(&[
+        Problem::ArchiveUnbounded,
+        Problem::ApiKeyMissing
+    ]));
+}
+
+#[test]
+fn serialized_codes_are_stable() {
+    assert_eq!(
+        serde_json::to_string(&Problem::ApiKeyMissing).unwrap(),
+        "\"ApiKeyMissing\""
+    );
+    assert_eq!(
+        serde_json::to_string(&Problem::WarnNotAboveBlock { warn: 1, block: 2 }).unwrap(),
+        r#"{"WarnNotAboveBlock":{"warn":1,"block":2}}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&Severity::Error).unwrap(),
+        "\"Error\""
+    );
+    assert!(Severity::Error < Severity::Warning);
+}
+
+#[test]
+fn webhook_url_edge_cases() {
+    let cases: [(&str, Option<Problem>); 6] = [
+        ("  https://example.com/h  ", None),
+        ("HTTP://example.com", Some(Problem::WebhookUrlInsecureHttp)),
+        ("https://", Some(Problem::WebhookUrlInvalid)),
+        ("mailto:a@b.c", Some(Problem::WebhookUrlInvalid)),
+        ("file:///C:/x", Some(Problem::WebhookUrlInvalid)),
+        ("not a url", Some(Problem::WebhookUrlInvalid)),
+    ];
+    for (url, expected) in cases {
+        let p = validate(&good_settings(), &store(url), &FakeFs::default());
+        assert_eq!(p, expected.into_iter().collect::<Vec<_>>(), "{url:?}");
+    }
 }
