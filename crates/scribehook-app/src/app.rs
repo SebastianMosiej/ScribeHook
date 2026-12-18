@@ -72,6 +72,8 @@ const NO_OVERDUE_FAILED_YET: usize = 0;
 /// How often a queue move refused during a recording is tried again once the recorder
 /// looks idle (the controller may still be finishing the job).
 const MOVE_RETRY: Duration = Duration::from_secs(1);
+/// How long quitting waits for queued notifications to be shown.
+const NOTIFY_DRAIN: Duration = Duration::from_secs(2);
 /// How often a running queue move is checked (the controller answers without a repaint).
 const MOVE_POLL: Duration = Duration::from_millis(100);
 
@@ -113,7 +115,8 @@ fn disk_blocked_id() -> egui::ViewportId {
 }
 
 /// A dialog window and what it shows; declared every pass while it is open (a viewport
-/// that is not declared is closed by egui).
+/// that is not declared is closed by egui). Its title is the translated caption, which is
+/// also how its window is found.
 struct Dialog<C> {
     /// What the window shows.
     content: C,
@@ -490,7 +493,7 @@ impl App {
         }
         match &self.notifier {
             Some(notifier) => notifier.show(n, self.lang, base.archive.root()),
-            None => tracing::info!(notice = notice_name(&n), "notification not shown"),
+            None => tracing::info!(notice = n.name(), "notification not shown"),
         }
     }
 
@@ -745,8 +748,10 @@ impl App {
     /// Draws the open dialog windows and runs what the user chose in them.
     fn draw_dialogs(&mut self, ctx: &egui::Context) {
         let (lang, theme) = (self.lang, self.theme);
+        let mic_title = i18n::t(lang, T::MissingMicTitle);
+        let disk_title = i18n::t(lang, T::DiskBlockedTitle);
         if let Some(d) = &self.missing_mic {
-            let builder = dialog_builder(missing_mic::TITLE, missing_mic::SIZE);
+            let builder = dialog_builder(mic_title, missing_mic::SIZE);
             let action = ctx.show_viewport_immediate(missing_mic_id(), builder, |ui, _| {
                 missing_mic::draw(ui, &d.content, lang, &theme)
             });
@@ -760,11 +765,11 @@ impl App {
             }
         }
         if let Some(d) = &mut self.missing_mic {
-            d.place(ctx, missing_mic::TITLE);
+            d.place(ctx, mic_title);
         }
         if let Some(d) = &self.disk_blocked {
             let (free, block) = d.content;
-            let builder = dialog_builder(disk_blocked::TITLE, disk_blocked::SIZE);
+            let builder = dialog_builder(disk_title, disk_blocked::SIZE);
             let action = ctx.show_viewport_immediate(disk_blocked_id(), builder, |ui, _| {
                 disk_blocked::draw(ui, free, block, lang)
             });
@@ -775,7 +780,7 @@ impl App {
             }
         }
         if let Some(d) = &mut self.disk_blocked {
-            d.place(ctx, disk_blocked::TITLE);
+            d.place(ctx, disk_title);
         }
     }
 
@@ -877,7 +882,14 @@ impl App {
             // The controller already counts it as closed.
             UiEvent::Effect(Effect::CloseMissingMic) => self.missing_mic = None,
             UiEvent::Effect(Effect::ShowDiskBlocked { free, block }) => {
-                self.disk_blocked = Some(Dialog::new((free, block)));
+                match &mut self.disk_blocked {
+                    // Already open (the hotkey again): new numbers, and to the front.
+                    Some(d) => {
+                        d.content = (free, block);
+                        d.focus = true;
+                    }
+                    None => self.disk_blocked = Some(Dialog::new((free, block))),
+                }
                 ctx.request_repaint();
             }
             UiEvent::Effect(Effect::Notify(n)) => self.notify(n.into()),
@@ -906,6 +918,11 @@ impl App {
             p.shutdown();
         }
         self.hotkey = None;
+        // A notice of the last moments (a recording cut short) is shown before the tray,
+        // its balloon fallback, goes.
+        if let Some(n) = self.notifier.take() {
+            n.shutdown(NOTIFY_DRAIN);
+        }
         // process::exit skips destructors: without this the icon stays until hovered.
         self.tray = None;
         self._pump = None;
@@ -974,26 +991,6 @@ fn start_tray(
     (tray, rx)
 }
 
-/// The notice's variant name only, for the log.
-fn notice_name(n: &Notice) -> &'static str {
-    match n {
-        Notice::Delivered => "Delivered",
-        Notice::Failed(_) => "Failed",
-        Notice::ArchiveFailed => "ArchiveFailed",
-        Notice::DeviceLost => "DeviceLost",
-        Notice::LimitReached => "LimitReached",
-        Notice::DiskBlockedStopped => "DiskBlockedStopped",
-        Notice::DiskLow { .. } => "DiskLow",
-        Notice::FailedOverdue { .. } => "FailedOverdue",
-        Notice::RecordingInterrupted(_) => "RecordingInterrupted",
-        Notice::RecordingFailed(_) => "RecordingFailed",
-        Notice::ConfigIncomplete => "ConfigIncomplete",
-        Notice::SettingsRecovered => "SettingsRecovered",
-        Notice::WorkDirFallback => "WorkDirFallback",
-        Notice::Panic => "Panic",
-    }
-}
-
 /// The effect's variant name only: payloads (devices, notices) are not logged.
 fn effect_name(e: &Effect) -> &'static str {
     match e {
@@ -1019,6 +1016,14 @@ fn effect_name(e: &Effect) -> &'static str {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.declare_widget(ctx);
+        // The dialogs are drawn by `ui`, which eframe skips while the root is hidden (the
+        // app in the tray): this asks for it, one pass at a time.
+        if self.missing_mic.is_some() || self.disk_blocked.is_some() {
+            ctx.send_viewport_cmd_to(
+                egui::ViewportId::ROOT,
+                egui::ViewportCommand::RequestPaintWhileHidden,
+            );
+        }
         self.find_widget();
         if self.widget_pending_show {
             self.show_widget(ctx);

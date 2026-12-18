@@ -385,7 +385,7 @@ impl Catalog for En {
             ),
             Notice::ArchiveFailed => (
                 "Note not archived",
-                "The note was delivered but could not be moved to the archive. It stays in the working folder and is tried again later.".into(),
+                "The note was delivered but could not be archived. It stays in the working folder and is tried again later.".into(),
             ),
             Notice::DeviceLost => (
                 "Microphone disconnected",
@@ -406,8 +406,8 @@ impl Catalog for En {
             Notice::DiskLow { archive_bytes } => (
                 "Low disk space",
                 format!(
-                    "Free space on the drive of the working folder is running low. Recording still works. The archive holds {}.",
-                    super::format_bytes(Lang::En, *archive_bytes)
+                    "Free space on the drive of the working folder is running low. Recording still works. Archive: {}.",
+                    format_bytes(Lang::En, *archive_bytes)
                 ),
             ),
             Notice::FailedOverdue { n: 1 } => (
@@ -428,7 +428,7 @@ impl Catalog for En {
             ),
             Notice::ConfigIncomplete => (
                 "Settings need attention",
-                "Nothing was recorded. The settings window shows what to fix.".into(),
+                "Nothing was recorded. The Status tab shows what to fix.".into(),
             ),
             Notice::SettingsRecovered => (
                 "Settings restored",
@@ -440,7 +440,7 @@ impl Catalog for En {
             ),
             Notice::Panic => (
                 "ScribeHook error",
-                "An internal error occurred and was written to the log. Your recordings are kept; if ScribeHook stops working, start it again.".into(),
+                "An internal error was written to the log. Recordings are kept; if ScribeHook stops working, start it again.".into(),
             ),
         };
         (title.into(), body)

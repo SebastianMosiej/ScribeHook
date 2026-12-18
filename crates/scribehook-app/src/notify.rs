@@ -4,13 +4,13 @@
 //! A notice never carries note content: no transcript, no file path, no job id.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
 use scribehook_core::archive;
 use scribehook_core::audio::AudioError;
 use scribehook_core::jobs::FailureClass;
 use scribehook_core::pipeline::WorkerEvent;
-use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 
 use crate::controller;
 use crate::i18n::{self, Lang, T};
@@ -70,6 +70,26 @@ impl From<controller::Notice> for Notice {
 }
 
 impl Notice {
+    /// The variant's name only, for the log.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Notice::Delivered => "Delivered",
+            Notice::Failed(_) => "Failed",
+            Notice::ArchiveFailed => "ArchiveFailed",
+            Notice::DeviceLost => "DeviceLost",
+            Notice::LimitReached => "LimitReached",
+            Notice::DiskBlockedStopped => "DiskBlockedStopped",
+            Notice::DiskLow { .. } => "DiskLow",
+            Notice::FailedOverdue { .. } => "FailedOverdue",
+            Notice::RecordingInterrupted(_) => "RecordingInterrupted",
+            Notice::RecordingFailed(_) => "RecordingFailed",
+            Notice::ConfigIncomplete => "ConfigIncomplete",
+            Notice::SettingsRecovered => "SettingsRecovered",
+            Notice::WorkDirFallback => "WorkDirFallback",
+            Notice::Panic => "Panic",
+        }
+    }
+
     /// The notice for a pipeline event, if it has one. A retry has none: the tray shows
     /// it, and while offline a notice per retry would never stop.
     pub fn from_worker(ev: &WorkerEvent) -> Option<Notice> {
@@ -104,6 +124,8 @@ struct Request {
 /// notice reads the archive's size. Dropping it ends the thread once the queue is empty.
 pub struct Notifier {
     requests: Sender<Request>,
+    /// Disconnected when the thread ends.
+    finished: Receiver<()>,
 }
 
 impl Notifier {
@@ -113,10 +135,22 @@ impl Notifier {
     /// The thread could not be started.
     pub fn spawn(balloon: Option<BalloonTarget>) -> std::io::Result<Notifier> {
         let (requests, rx) = crossbeam_channel::unbounded();
+        let (done, finished) = crossbeam_channel::bounded::<()>(0);
         std::thread::Builder::new()
             .name(NOTIFY_THREAD.into())
-            .spawn(move || run(&rx, balloon))?;
-        Ok(Notifier { requests })
+            .spawn(move || {
+                run(&rx, balloon);
+                drop(done);
+            })?;
+        Ok(Notifier { requests, finished })
+    }
+
+    /// Lets the thread show what is queued, waiting at most `wait` (the process is about
+    /// to exit, which would cut it short).
+    pub fn shutdown(self, wait: Duration) {
+        let Notifier { requests, finished } = self;
+        drop(requests);
+        let _ = finished.recv_timeout(wait);
     }
 
     /// Shows `notice` in `lang`; `archive_root` is the archive (when it is on).
@@ -131,9 +165,7 @@ impl Notifier {
 
 /// The notifier thread: toasts until one fails, tray balloons from then on (logged once).
 fn run(requests: &Receiver<Request>, balloon: Option<BalloonTarget>) {
-    // SAFETY: called once on this thread before any WinRT use; an already initialised
-    // apartment is fine.
-    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+    toast::init_winrt();
     tracing::info!(balloon_fallback = balloon.is_some(), "notifier started");
     let mut toasts = match toast::register_app_id() {
         Ok(()) => true,
@@ -160,20 +192,12 @@ fn run(requests: &Receiver<Request>, balloon: Option<BalloonTarget>) {
             _ => None,
         };
         let (title, body) = render(lang, &notice);
-        if toasts {
-            let button = open_archive
-                .as_deref()
-                .map(|uri| (i18n::t(lang, T::OpenArchive), uri));
-            match toast::show_toast(&title, &body, button) {
-                Ok(()) => continue,
-                Err(e) => {
-                    tracing::warn!(code = e.code().0, "toast failed; using tray balloons");
-                    toasts = false;
-                }
-            }
-        }
-        if !balloon.is_some_and(|b| b.show(&title, &body)) {
-            tracing::warn!("notification not shown");
+        let button = open_archive
+            .as_deref()
+            .map(|uri| (i18n::t(lang, T::OpenArchive), uri));
+        if let Some(e) = toast::show_notice(&title, &body, button, toasts, balloon) {
+            tracing::warn!(code = e.code().0, "toast failed; using tray balloons");
+            toasts = false;
         }
     }
 }

@@ -10,9 +10,6 @@ use crate::i18n::{self, Lang, T};
 use crate::theme::Theme;
 use crate::ui::widgets::SECTION_GAP;
 
-/// The window's fixed internal title (to find its handle); the caption the user reads is
-/// drawn in the window, translated.
-pub const TITLE: &str = "ScribeHook - missing microphone";
 /// Logical size of the window.
 pub const SIZE: [f32; 2] = [440.0, 280.0];
 
@@ -34,7 +31,6 @@ pub fn draw(
 ) -> Option<MissingMicAction> {
     let mut action = None;
     egui::CentralPanel::default().show(ui, |ui| {
-        ui.heading(i18n::t(lang, T::MissingMicTitle));
         ui.label(i18n::t(lang, T::MissingMicBody));
         ui.add_space(SECTION_GAP);
         ui.strong(i18n::t(lang, T::ConnectedMicrophones));

@@ -11,12 +11,11 @@ use tray_icon::menu::{
 };
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-use crate::win::toast::BalloonTarget;
-
 use crate::glyph;
 use crate::i18n::{self, Lang, T};
 use crate::runtime::snapshot::RecPhaseView;
 use crate::theme::Theme;
+use crate::win::toast::BalloonTarget;
 
 /// What the icon shows, by priority: [`TrayState::Recording`] first, then
 /// [`TrayState::Error`], [`TrayState::Warning`], [`TrayState::Processing`], [`TrayState::Normal`].

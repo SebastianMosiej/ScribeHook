@@ -7,11 +7,12 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-
 use crate::i18n::Lang;
 use crate::notify::{self, Notice};
 use crate::win::toast::{self, BalloonTarget};
+
+const LANG_EN: u8 = 0;
+const LANG_PL: u8 = 1;
 
 /// Set once the app runs: where the notice goes when toasts fail. Unset (tests, the
 /// time before the window system), a panic is only logged.
@@ -20,9 +21,6 @@ static TARGET: OnceLock<Option<BalloonTarget>> = OnceLock::new();
 static LANG: AtomicU8 = AtomicU8::new(LANG_EN);
 /// The user is told once per run, however many threads panic.
 static TOLD: AtomicBool = AtomicBool::new(false);
-
-const LANG_EN: u8 = 0;
-const LANG_PL: u8 = 1;
 
 /// Installs the hook; call once, before the other threads start.
 pub fn install() {
@@ -44,6 +42,10 @@ pub fn install() {
 
 /// Lets the hook show a notice from now on; `balloon` is the fallback for toasts.
 pub fn arm(balloon: Option<BalloonTarget>, lang: Lang) {
+    // Now, not only on the notifier thread: a panic may come before it gets to it.
+    if let Err(e) = toast::register_app_id() {
+        tracing::warn!(code = e.code().0, "toast app id not registered");
+    }
     set_lang(lang);
     let _ = TARGET.set(balloon);
 }
@@ -71,11 +73,6 @@ fn tell_user() {
         _ => Lang::En,
     };
     let (title, body) = notify::render(lang, &Notice::Panic);
-    // SAFETY: an apartment this thread already has is kept (the call then fails).
-    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-    if toast::show_toast(&title, &body, None).is_err()
-        && !balloon.is_some_and(|b| b.show(&title, &body))
-    {
-        tracing::warn!("panic notice not shown");
-    }
+    toast::init_winrt();
+    let _ = toast::show_notice(&title, &body, None, true, *balloon);
 }

@@ -12,6 +12,7 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
     RegCreateKeyExW, RegSetValueExW,
 };
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::Shell::{
     NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
@@ -19,7 +20,7 @@ use windows::core::{HSTRING, w};
 
 /// The AppUserModelID toasts are shown under (and the name Windows lists them with).
 pub const APP_ID: &str = "ScribeHook";
-/// The registry key of [`APP_ID`], under `HKEY_CURRENT_USER`.
+/// The registry key of [`APP_ID`], under `HKEY_CURRENT_USER` (must end in `APP_ID`).
 const APP_ID_KEY: windows::core::PCWSTR = w!("Software\\Classes\\AppUserModelId\\ScribeHook");
 /// The highest tray icon id probed for (tray-icon numbers its icons from 1 per process).
 const MAX_TRAY_ID: u32 = 32;
@@ -55,6 +56,37 @@ pub fn register_app_id() -> windows::core::Result<()> {
     // SAFETY: `key` was opened above and is not used again.
     let _ = unsafe { RegCloseKey(key) };
     set.ok()
+}
+
+/// Makes WinRT usable on this thread (before the first toast).
+pub fn init_winrt() {
+    // SAFETY: no pointers. S_FALSE (already initialised) and RPC_E_CHANGED_MODE (the
+    // thread keeps its single-threaded apartment, where toasts work too) are both fine,
+    // so the result is ignored.
+    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+}
+
+/// Shows a notice as a toast when `try_toast`, otherwise (or when the toast fails) as a
+/// balloon on `balloon`. Returns the toast's error when one was tried and failed.
+pub fn show_notice(
+    title: &str,
+    body: &str,
+    button: Option<(&str, &str)>,
+    try_toast: bool,
+    balloon: Option<BalloonTarget>,
+) -> Option<windows::core::Error> {
+    let failed = if try_toast {
+        match show_toast(title, body, button) {
+            Ok(()) => return None,
+            Err(e) => Some(e),
+        }
+    } else {
+        None
+    };
+    if !balloon.is_some_and(|b| b.show(title, body)) {
+        tracing::warn!("notification not shown");
+    }
+    failed
 }
 
 /// Shows a toast with `title`, `body` and, if given, a button `(label, uri)` that opens
@@ -105,12 +137,25 @@ fn escape(text: &str) -> String {
     out
 }
 
-/// A `file:` URI for `dir` (`C:\a b` → `file:///C:/a%20b/`), percent-encoding everything
-/// but unreserved characters, `/` and `:`.
+/// A `file:` URI for `dir` (`C:\a b` → `file:///C:/a%20b/`, `\\srv\share` →
+/// `file://srv/share/`), percent-encoding everything but unreserved characters, `/` and
+/// `:`.
 pub fn file_uri(dir: &Path) -> String {
-    let mut out = String::from("file:///");
     let text = dir.to_string_lossy().replace('\\', "/");
-    for b in text.trim_end_matches('/').bytes() {
+    // `\\?\C:\x` is `C:\x`, `\\?\UNC\srv\share` is `\\srv\share`.
+    let text = match text.strip_prefix("//?/") {
+        Some(rest) => match rest.strip_prefix("UNC/") {
+            Some(unc) => format!("//{unc}"),
+            None => rest.to_owned(),
+        },
+        None => text,
+    };
+    let (mut out, path) = match text.strip_prefix("//") {
+        // A network share: the server is the URI's host.
+        Some(unc) => (String::from("file://"), unc.to_owned()),
+        None => (String::from("file:///"), text),
+    };
+    for b in path.trim_end_matches('/').bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
             out.push(char::from(b));
         } else {
@@ -164,13 +209,17 @@ impl BalloonTarget {
     }
 }
 
-/// Copies `text` into a fixed UTF-16 field, cut to fit with its NUL.
+/// Copies `text` into a fixed UTF-16 field, cut to fit with its NUL (never between the
+/// two halves of a character).
 fn copy_truncated(field: &mut [u16], text: &str) {
     let room = field.len() - 1;
     let mut n = 0;
     for (slot, unit) in field.iter_mut().zip(text.encode_utf16().take(room)) {
         *slot = unit;
         n += 1;
+    }
+    if n > 0 && (0xD800..=0xDBFF).contains(&field[n - 1]) {
+        n -= 1;
     }
     field[n] = 0;
 }
@@ -200,6 +249,22 @@ mod tests {
             "file:///C:/Notes%20archive/za%C5%BC%C3%B3%C5%82%C4%87/"
         );
         assert_eq!(file_uri(&PathBuf::from(r"D:\")), "file:///D:/");
+        assert_eq!(
+            file_uri(&PathBuf::from(r"\\srv\share\a b")),
+            "file://srv/share/a%20b/"
+        );
+        assert_eq!(
+            file_uri(&PathBuf::from(r"\\?\UNC\srv\share")),
+            "file://srv/share/"
+        );
+        assert_eq!(file_uri(&PathBuf::from(r"\\?\C:\x")), "file:///C:/x/");
+    }
+
+    #[test]
+    fn app_id_key_names_the_app_id() {
+        // SAFETY: a static NUL-terminated literal.
+        let key = unsafe { APP_ID_KEY.to_string() }.unwrap();
+        assert!(key.ends_with(&format!("\\{APP_ID}")), "{key}");
     }
 
     /// Shows a real toast (manual check: a "ScribeHook test" notification appears).
@@ -214,6 +279,7 @@ mod tests {
         )
         .expect("toast shown");
     }
+
     #[test]
     fn balloon_text_is_cut_to_its_field() {
         let mut field = [7u16; 4];
@@ -221,5 +287,8 @@ mod tests {
         assert_eq!(field, [97, 98, 99, 0]);
         copy_truncated(&mut field, "x");
         assert_eq!(field[..2], [120, 0]);
+        // "ab" then a character of two units: only its first half would fit.
+        copy_truncated(&mut field, "ab\u{1F600}");
+        assert_eq!(field[..3], [97, 98, 0]);
     }
 }

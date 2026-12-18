@@ -208,7 +208,7 @@ impl Catalog for Pl {
                 "Żaden z preferowanych mikrofonów nie jest podłączony, więc nic nie zostało nagrane. Podłącz jeden z nich albo oznacz podłączony mikrofon jako preferowany."
             }
             T::ConnectedMicrophones => "Podłączone mikrofony",
-            T::NoMicrophones => "Nie podłączono żadnego mikrofonu.",
+            T::NoMicrophones => "Żaden mikrofon nie jest podłączony.",
             T::MicrophoneSettings => "Ustawienia mikrofonów",
             T::DiskBlockedTitle => "Za mało wolnego miejsca",
             T::OpenArchive => "Otwórz archiwum",
@@ -411,7 +411,7 @@ impl Catalog for Pl {
         let (title, body): (&str, String) = match n {
             Notice::Delivered => ("Notatka dostarczona", "Notatka dotarła do celu.".into()),
             Notice::Failed(class) => (
-                "Notatka niedostarczona",
+                "Notatka nie została dostarczona",
                 format!(
                     "{}. Nagranie zostaje zachowane; szczegóły w zakładce Stan.",
                     self.failure(*class)
@@ -419,19 +419,19 @@ impl Catalog for Pl {
             ),
             Notice::ArchiveFailed => (
                 "Notatka nie trafiła do archiwum",
-                "Notatka została dostarczona, ale nie udało się przenieść jej do archiwum. Zostaje w folderze roboczym; kolejna próba nastąpi później.".into(),
+                "Notatka została dostarczona, ale nie trafiła do archiwum. Zostaje w folderze roboczym; kolejna próba nastąpi później.".into(),
             ),
             Notice::DeviceLost => (
                 "Odłączono mikrofon",
-                "Nagrywanie zatrzymane. Nagrany fragment zostaje zachowany i zostanie wysłany.".into(),
+                "Nagrywanie zostało zatrzymane. Nagrany fragment zostaje zachowany i zostanie wysłany.".into(),
             ),
             Notice::LimitReached => (
                 "Osiągnięto limit nagrania",
-                "Nagrywanie zatrzymane. Notatka zostanie wysłana.".into(),
+                "Nagrywanie zostało zatrzymane. Notatka zostanie wysłana.".into(),
             ),
             Notice::DiskBlockedStopped => (
                 "Za mało wolnego miejsca",
-                "Nagrywanie zatrzymane, aby dysk się nie zapełnił. Nagrany fragment zostaje zachowany i zostanie wysłany.".into(),
+                "Nagrywanie zostało zatrzymane, aby dysk się nie zapełnił. Nagrany fragment zostaje zachowany i zostanie wysłany.".into(),
             ),
             Notice::DiskLow { archive_bytes: 0 } => (
                 "Mało miejsca na dysku",
@@ -440,8 +440,8 @@ impl Catalog for Pl {
             Notice::DiskLow { archive_bytes } => (
                 "Mało miejsca na dysku",
                 format!(
-                    "Na dysku folderu roboczego kończy się wolne miejsce. Nagrywanie nadal działa. Archiwum zajmuje {}.",
-                    super::format_bytes(Lang::Pl, *archive_bytes)
+                    "Na dysku folderu roboczego kończy się wolne miejsce. Nagrywanie nadal działa. Archiwum: {}.",
+                    format_bytes(Lang::Pl, *archive_bytes)
                 ),
             ),
             Notice::FailedOverdue { n } => {
@@ -465,7 +465,7 @@ impl Catalog for Pl {
             ),
             Notice::ConfigIncomplete => (
                 "Ustawienia wymagają uwagi",
-                "Nic nie zostało nagrane. Okno ustawień pokazuje, co poprawić.".into(),
+                "Nic nie zostało nagrane. Zakładka Stan pokazuje, co poprawić.".into(),
             ),
             Notice::SettingsRecovered => (
                 "Przywrócono ustawienia",
@@ -477,7 +477,7 @@ impl Catalog for Pl {
             ),
             Notice::Panic => (
                 "Błąd ScribeHook",
-                "Wystąpił błąd wewnętrzny; zapisano go w logu. Nagrania zostają zachowane; jeśli ScribeHook przestanie działać, uruchom go ponownie.".into(),
+                "Błąd wewnętrzny zapisano w logu. Nagrania są bezpieczne; jeśli ScribeHook przestanie działać, uruchom go ponownie.".into(),
             ),
         };
         (title.into(), body)
