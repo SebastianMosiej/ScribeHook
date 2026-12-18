@@ -76,6 +76,11 @@ impl JobStore {
         Ok(job)
     }
 
+    /// The directory that directly holds the job directories.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn job_file(&self, id: JobId) -> PathBuf {
         self.job_dir(id).join(JOB_FILE)
     }

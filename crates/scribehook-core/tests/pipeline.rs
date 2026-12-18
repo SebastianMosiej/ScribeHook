@@ -1,0 +1,606 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, FixedOffset, TimeZone, Utc};
+use scribehook_core::archive::{META_FILE, TRANSCRIPT_FILE};
+use scribehook_core::audio::wav::WavSink;
+use scribehook_core::clock::FakeClock;
+use scribehook_core::destination::{AuthMode, DestinationId, PayloadFormat};
+use scribehook_core::errors::{ErrorClass, Stage, StageError};
+use scribehook_core::jobs::store::JobStore;
+use scribehook_core::jobs::{AUDIO_FILE, FailureClass, Job, JobId, JobState, Transcript};
+use scribehook_core::pipeline::{Worker, WorkerDeps, WorkerEvent};
+use scribehook_core::settings::Quality;
+use scribehook_core::sink::{HttpSink, Sink, SinkResolver};
+use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
+use scribehook_core::transcribe::{AudioUpload, Transcriber};
+use tokio::sync::mpsc::UnboundedReceiver;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn t0() -> DateTime<Utc> {
+    Utc.timestamp_opt(1_800_000_000, 0).unwrap()
+}
+
+fn local(now: DateTime<Utc>) -> DateTime<FixedOffset> {
+    now.with_timezone(&FixedOffset::east_opt(3600).unwrap())
+}
+
+fn dest(s: &str) -> DestinationId {
+    DestinationId::new(s).unwrap()
+}
+
+/// Resolver over a mutable table of real `HttpSink`s keyed by destination.
+#[derive(Default)]
+struct Table(Mutex<HashMap<DestinationId, String>>);
+
+impl Table {
+    fn set(&self, id: &DestinationId, url: &str) {
+        self.0.lock().unwrap().insert(id.clone(), url.to_owned());
+    }
+    fn unset(&self, id: &DestinationId) {
+        self.0.lock().unwrap().remove(id);
+    }
+}
+
+#[async_trait]
+impl SinkResolver for Table {
+    async fn sink_for(&self, id: &DestinationId) -> Result<Arc<dyn Sink>, StageError> {
+        let url = self.0.lock().unwrap().get(id).cloned();
+        match url {
+            Some(u) => Ok(Arc::new(HttpSink::new(
+                u,
+                PayloadFormat::ScribeHookV1,
+                AuthMode::None,
+                None,
+            ))),
+            None => Err(StageError::config(Stage::Delivery, "destination not found")),
+        }
+    }
+}
+
+struct Counting(Arc<AtomicUsize>);
+
+#[async_trait]
+impl Transcriber for Counting {
+    async fn transcribe(&self, _: &AudioUpload) -> Result<Transcript, StageError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(Transcript {
+            text: "counted".into(),
+            language: None,
+        })
+    }
+}
+
+struct Env {
+    dir: tempfile::TempDir,
+    clock: Arc<FakeClock>,
+    table: Arc<Table>,
+    stt: MockServer,
+    hook: MockServer,
+    archive: std::path::PathBuf,
+}
+
+impl Env {
+    async fn new() -> Self {
+        let stt = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/speech-to-text"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(r#"{"text":"hello world","language_code":"pl"}"#),
+            )
+            .mount(&stt)
+            .await;
+        let hook = MockServer::start().await;
+        let table = Arc::new(Table::default());
+        table.set(&dest("a"), &hook.uri());
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("archive");
+        Self {
+            dir,
+            clock: Arc::new(FakeClock::new(t0())),
+            table,
+            stt,
+            hook,
+            archive,
+        }
+    }
+
+    fn jobs_dir(&self) -> std::path::PathBuf {
+        self.dir.path().join("jobs")
+    }
+
+    fn store(&self) -> JobStore {
+        JobStore::open(&self.jobs_dir()).unwrap()
+    }
+
+    fn elevenlabs(&self) -> Arc<dyn Transcriber> {
+        Arc::new(ElevenLabs::new(ElevenLabsConfig {
+            base_url: self.stt.uri(),
+            api_key: "k".into(),
+            model_id: "scribe_v1".into(),
+            language: "pl".into(),
+            tag_audio_events: false,
+        }))
+    }
+
+    fn worker_with(
+        &self,
+        transcriber: Arc<dyn Transcriber>,
+        archive: bool,
+    ) -> (Worker, UnboundedReceiver<WorkerEvent>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let w = Worker::new(WorkerDeps {
+            store: self.store(),
+            transcriber,
+            sinks: self.table.clone(),
+            source: "test-src".into(),
+            archive_root: archive.then(|| self.archive.clone()),
+            clock: self.clock.clone(),
+            events: tx,
+        });
+        (w, rx)
+    }
+
+    fn worker(&self, archive: bool) -> (Worker, UnboundedReceiver<WorkerEvent>) {
+        self.worker_with(self.elevenlabs(), archive)
+    }
+
+    /// A job with real audio, in state `Recorded`, created `secs` after t0.
+    fn recorded(&self, secs: i64, destination: &str) -> Job {
+        let store = self.store();
+        let now = t0() + Duration::seconds(secs);
+        let mut job = store
+            .create(now, local(now), Quality::Khz16, "Mic", &dest(destination))
+            .unwrap();
+        let mut w = WavSink::create(&store.audio_path(job.id), 16_000).unwrap();
+        w.write(&vec![0.25f32; 16_000]).unwrap();
+        job.duration_ms = w.finish().unwrap();
+        job.state = JobState::Recorded;
+        store.save(&job).unwrap();
+        job
+    }
+
+    fn load(&self, id: JobId) -> Option<Job> {
+        self.store()
+            .load_all()
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == id)
+    }
+}
+
+fn drain(rx: &mut UnboundedReceiver<WorkerEvent>) -> Vec<WorkerEvent> {
+    let mut v = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        v.push(e);
+    }
+    v
+}
+
+async fn hook_status(env: &Env, status: u16) {
+    env.hook.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(status))
+        .mount(&env.hook)
+        .await;
+}
+
+fn archive_entries(root: &Path) -> Vec<std::path::PathBuf> {
+    scribehook_core::archive::list_entries(root)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.dir)
+        .collect()
+}
+
+#[tokio::test]
+async fn happy_path_delivers_and_archives() {
+    let env = Env::new().await;
+    hook_status(&env, 200).await;
+    let job = env.recorded(0, "a");
+    let (mut w, mut rx) = env.worker(true);
+    assert_eq!(w.resume().unwrap(), 1);
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert_eq!(w.run_once().await, None);
+    assert!(env.load(job.id).is_none());
+    let entries = archive_entries(&env.archive);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(entries[0].join(TRANSCRIPT_FILE)).unwrap(),
+        "hello world"
+    );
+    assert!(entries[0].join(META_FILE).is_file());
+    assert!(entries[0].join(AUDIO_FILE).is_file());
+    let evs = drain(&mut rx);
+    assert!(evs.contains(&WorkerEvent::Delivered { id: job.id }));
+    assert_eq!(
+        evs.last(),
+        Some(&WorkerEvent::QueueChanged {
+            pending: 0,
+            failed: 0
+        })
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&env.hook.received_requests().await.unwrap()[0].body).unwrap();
+    assert_eq!(body["text"], "hello world");
+    assert_eq!(body["source"], "test-src");
+}
+
+#[tokio::test]
+async fn happy_path_without_archive_removes_job() {
+    let env = Env::new().await;
+    hook_status(&env, 200).await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert!(!env.store().job_dir(job.id).exists());
+    assert!(!env.archive.exists());
+}
+
+#[tokio::test]
+async fn webhook_500_then_ok_does_not_retranscribe() {
+    let env = Env::new().await;
+    hook_status(&env, 500).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let job = env.recorded(0, "a");
+    let (mut w, mut rx) = env.worker_with(Arc::new(Counting(calls.clone())), false);
+    w.resume().unwrap();
+    assert_eq!(w.run_once().await, Some(job.id));
+    let saved = env.load(job.id).unwrap();
+    assert_eq!(saved.state, JobState::Transcribed);
+    assert_eq!(saved.attempts, 1);
+    assert_eq!(saved.transcript.unwrap().text, "counted");
+    assert!(
+        drain(&mut rx)
+            .iter()
+            .any(|e| matches!(e, WorkerEvent::Retrying { id, .. } if *id == job.id))
+    );
+    assert_eq!(w.run_once().await, None, "not due yet");
+    hook_status(&env, 200).await;
+    env.clock.advance(Duration::seconds(10));
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(env.load(job.id).is_none());
+}
+
+#[tokio::test]
+async fn retry_schedule_applied() {
+    let env = Env::new().await;
+    hook_status(&env, 503).await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    assert_eq!(
+        env.load(job.id).unwrap().next_attempt_at,
+        Some(t0() + Duration::seconds(10))
+    );
+    assert_eq!(w.next_due_at(), Some(t0() + Duration::seconds(10)));
+    env.clock.advance(Duration::seconds(10));
+    w.run_once().await;
+    let j = env.load(job.id).unwrap();
+    assert_eq!(j.attempts, 2);
+    assert_eq!(j.first_failure_at, Some(t0()));
+    assert_eq!(j.next_attempt_at, Some(t0() + Duration::seconds(40)));
+}
+
+#[tokio::test]
+async fn job_due_after_sleep_runs_immediately() {
+    let env = Env::new().await;
+    hook_status(&env, 503).await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    hook_status(&env, 200).await;
+    env.clock.advance(Duration::hours(5));
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert!(env.load(job.id).is_none());
+}
+
+#[tokio::test]
+async fn exhausted_moves_to_failed() {
+    let env = Env::new().await;
+    hook_status(&env, 503).await;
+    let job = env.recorded(0, "a");
+    let (mut w, mut rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    env.clock.advance(Duration::hours(25));
+    assert_eq!(w.run_once().await, Some(job.id));
+    let j = env.load(job.id).unwrap();
+    assert_eq!(j.state, JobState::Failed);
+    assert_eq!(j.failure, Some(FailureClass::Exhausted));
+    assert_eq!(j.next_attempt_at, None);
+    assert!(drain(&mut rx).contains(&WorkerEvent::Failed {
+        id: job.id,
+        class: FailureClass::Exhausted
+    }));
+    assert_eq!(w.next_due_at(), None);
+    assert_eq!(w.run_once().await, None);
+}
+
+#[tokio::test]
+async fn config_error_then_requeue_after_settings_fix() {
+    let env = Env::new().await;
+    hook_status(&env, 401).await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    let j = env.load(job.id).unwrap();
+    assert_eq!(
+        (j.state, j.failure),
+        (JobState::Failed, Some(FailureClass::Config))
+    );
+    assert!(j.transcript.is_some());
+    assert_eq!(w.run_once().await, None);
+
+    hook_status(&env, 200).await;
+    assert_eq!(w.requeue_config_failures().unwrap(), 1);
+    let j = env.load(job.id).unwrap();
+    assert_eq!(j.state, JobState::Transcribed);
+    assert_eq!(
+        (j.attempts, j.first_failure_at, j.failure, j.last_error),
+        (0, None, None, None)
+    );
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert!(env.load(job.id).is_none());
+}
+
+#[tokio::test]
+async fn content_error_is_terminal_until_manual_retry() {
+    let env = Env::new().await;
+    hook_status(&env, 422).await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    let j = env.load(job.id).unwrap();
+    assert_eq!(j.failure, Some(FailureClass::Content));
+    assert_eq!(
+        w.requeue_config_failures().unwrap(),
+        0,
+        "content is manual only"
+    );
+    assert_eq!(w.run_once().await, None);
+
+    hook_status(&env, 200).await;
+    assert_eq!(w.retry_failed(Some(JobId::nil())).unwrap(), 0);
+    assert_eq!(w.retry_failed(Some(job.id)).unwrap(), 1);
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert!(env.load(job.id).is_none());
+}
+
+#[tokio::test]
+async fn retry_failed_all_requeues_every_failed_job() {
+    let env = Env::new().await;
+    hook_status(&env, 422).await;
+    env.recorded(0, "a");
+    env.recorded(1, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    w.run_once().await;
+    assert_eq!(w.retry_failed(None).unwrap(), 2);
+}
+
+#[tokio::test]
+async fn fifo_order() {
+    let env = Env::new().await;
+    hook_status(&env, 200).await;
+    let a = env.recorded(0, "a");
+    let b = env.recorded(1, "a");
+    let c = env.recorded(2, "a");
+    let (mut w, _rx) = env.worker(false);
+    assert_eq!(w.resume().unwrap(), 3);
+    assert_eq!(w.run_once().await, Some(a.id));
+    assert_eq!(w.run_once().await, Some(b.id));
+    assert_eq!(w.run_once().await, Some(c.id));
+    assert_eq!(w.run_once().await, None);
+}
+
+#[tokio::test]
+async fn resume_turns_recording_into_recorded_and_repairs_wav() {
+    let env = Env::new().await;
+    let store = env.store();
+    let now = t0();
+    let job = store
+        .create(now, local(now), Quality::Khz16, "Mic", &dest("a"))
+        .unwrap();
+    assert_eq!(job.state, JobState::Recording);
+    let mut sink = WavSink::create(&store.audio_path(job.id), 16_000).unwrap();
+    sink.write(&vec![0.1f32; 24_000]).unwrap();
+    drop(sink); // simulated crash: never finished
+    let (mut w, _rx) = env.worker(false);
+    assert_eq!(w.resume().unwrap(), 1);
+    let j = env.load(job.id).unwrap();
+    assert_eq!(j.state, JobState::Recorded);
+    assert_eq!(j.duration_ms, 1500);
+}
+
+#[tokio::test]
+async fn resume_discards_recording_with_empty_audio() {
+    let env = Env::new().await;
+    let store = env.store();
+    let empty = store
+        .create(t0(), local(t0()), Quality::Khz16, "Mic", &dest("a"))
+        .unwrap();
+    drop(WavSink::create(&store.audio_path(empty.id), 16_000).unwrap());
+    let t1 = t0() + Duration::seconds(1);
+    let missing = store
+        .create(t1, local(t1), Quality::Khz16, "Mic", &dest("a"))
+        .unwrap();
+    let (mut w, _rx) = env.worker(false);
+    assert_eq!(w.resume().unwrap(), 0);
+    assert!(!store.job_dir(empty.id).exists());
+    assert!(!store.job_dir(missing.id).exists());
+}
+
+#[tokio::test]
+async fn resume_marks_unreadable_recording_failed_and_keeps_audio() {
+    let env = Env::new().await;
+    let store = env.store();
+    let job = store
+        .create(t0(), local(t0()), Quality::Khz16, "Mic", &dest("a"))
+        .unwrap();
+    std::fs::write(store.audio_path(job.id), b"not a wav at all").unwrap();
+    let (mut w, _rx) = env.worker(false);
+    assert_eq!(w.resume().unwrap(), 0);
+    let j = env.load(job.id).unwrap();
+    assert_eq!(
+        (j.state, j.failure),
+        (JobState::Failed, Some(FailureClass::Content))
+    );
+    assert_eq!(j.last_error.unwrap().detail, "unreadable recording");
+    assert!(store.audio_path(job.id).is_file());
+}
+
+#[tokio::test]
+async fn job_keeps_its_destination_after_switch() {
+    let env = Env::new().await;
+    let other = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&other)
+        .await;
+    hook_status(&env, 200).await;
+    env.table.set(&dest("b"), &other.uri());
+    let job = env.recorded(0, "a");
+    let _active_is_now_b = env.recorded(1, "b");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert_eq!(env.hook.received_requests().await.unwrap().len(), 1);
+    assert_eq!(other.received_requests().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn deleted_destination_fails_config_then_requeues() {
+    let env = Env::new().await;
+    hook_status(&env, 200).await;
+    let job = env.recorded(0, "a");
+    env.table.unset(&dest("a"));
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    assert_eq!(w.run_once().await, Some(job.id));
+    let j = env.load(job.id).unwrap();
+    assert_eq!(
+        (j.state, j.failure),
+        (JobState::Failed, Some(FailureClass::Config))
+    );
+    assert_eq!(j.last_error.unwrap().stage, Stage::Delivery);
+    assert!(j.transcript.is_some());
+
+    env.table.set(&dest("a"), &env.hook.uri());
+    assert_eq!(w.requeue_config_failures().unwrap(), 1);
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert!(env.load(job.id).is_none());
+}
+
+#[tokio::test]
+async fn restart_resumes_queue() {
+    let env = Env::new().await;
+    hook_status(&env, 503).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let job = env.recorded(0, "a");
+    {
+        let (mut w, _rx) = env.worker_with(Arc::new(Counting(calls.clone())), false);
+        w.resume().unwrap();
+        w.run_once().await;
+    }
+    hook_status(&env, 200).await;
+    env.clock.advance(Duration::minutes(1));
+    let (mut w2, _rx) = env.worker_with(Arc::new(Counting(calls.clone())), false);
+    assert_eq!(w2.resume().unwrap(), 1);
+    assert_eq!(w2.next_due_at(), Some(t0() + Duration::seconds(10)));
+    assert_eq!(w2.run_once().await, Some(job.id));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(env.load(job.id).is_none());
+}
+
+#[tokio::test]
+async fn empty_transcription_fails_content_and_keeps_audio() {
+    let env = Env::new().await;
+    env.stt.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"text":"  "}"#))
+        .mount(&env.stt)
+        .await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(true);
+    w.resume().unwrap();
+    assert_eq!(w.run_once().await, Some(job.id));
+    let j = env.load(job.id).unwrap();
+    assert_eq!(
+        (j.state, j.failure),
+        (JobState::Failed, Some(FailureClass::Content))
+    );
+    assert_eq!(j.last_error.unwrap().class, ErrorClass::Content);
+    assert!(env.store().audio_path(job.id).is_file());
+    assert!(env.hook.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn transcription_retryable_error_backs_off() {
+    let env = Env::new().await;
+    env.stt.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&env.stt)
+        .await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    let j = env.load(job.id).unwrap();
+    assert_eq!(j.state, JobState::Recorded);
+    assert_eq!(j.next_attempt_at, Some(t0() + Duration::seconds(10)));
+}
+
+#[tokio::test]
+async fn delivered_but_archive_failed_is_retried_on_resume() {
+    let env = Env::new().await;
+    hook_status(&env, 200).await;
+    let job = env.recorded(0, "a");
+    // A plain file where the archive root should be makes archiving fail.
+    std::fs::write(&env.archive, b"blocker").unwrap();
+    let (mut w, mut rx) = env.worker(true);
+    w.resume().unwrap();
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert_eq!(env.load(job.id).unwrap().state, JobState::Delivered);
+    assert!(drain(&mut rx).contains(&WorkerEvent::ArchiveError { id: job.id }));
+    assert_eq!(w.retry_archives(), 0);
+
+    std::fs::remove_file(&env.archive).unwrap();
+    let (mut w2, _rx) = env.worker(true);
+    assert_eq!(w2.resume().unwrap(), 0);
+    assert!(env.load(job.id).is_none());
+    assert_eq!(archive_entries(&env.archive).len(), 1);
+    assert_eq!(env.hook.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn resume_sweeps_moved_and_partial_leftovers() {
+    let env = Env::new().await;
+    let root = env.jobs_dir();
+    std::fs::create_dir_all(root.join(".abc.moved")).unwrap();
+    std::fs::write(root.join(".abc.moved").join("audio.wav"), b"x").unwrap();
+    std::fs::create_dir_all(root.join(".def.partial")).unwrap();
+    std::fs::write(root.join(".ghi.partial"), b"x").unwrap();
+    std::fs::write(root.join(".keep"), b"x").unwrap();
+    std::fs::write(root.join("notes.partial"), b"x").unwrap();
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    assert!(!root.join(".abc.moved").exists());
+    assert!(!root.join(".def.partial").exists());
+    assert!(!root.join(".ghi.partial").exists());
+    assert!(root.join(".keep").exists());
+    assert!(root.join("notes.partial").exists());
+}
