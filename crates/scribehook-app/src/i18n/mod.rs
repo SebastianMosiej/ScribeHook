@@ -74,6 +74,8 @@ keys! {
     ProblemsHeading, NoProblems, SeverityError, SeverityWarning,
     // Labels
     UnnamedDevice, LanguageSystem, LanguageEnglish, LanguagePolish,
+    // Shortcut problems
+    HotkeyUnparsable, HotkeyInUse,
 }
 
 /// Everything one language provides. A new key or core code is added to every language
@@ -142,6 +144,17 @@ pub fn audio_error(lang: Lang, e: &AudioError) -> String {
 /// A microphone group name.
 pub fn mic_group(lang: Lang, g: MicGroup) -> &'static str {
     catalog(lang).mic_group(g)
+}
+
+/// Why the shortcut cannot be used.
+pub fn hotkey_issue(lang: Lang, i: crate::hotkey::HotkeyIssue) -> &'static str {
+    t(
+        lang,
+        match i {
+            crate::hotkey::HotkeyIssue::Unparsable => T::HotkeyUnparsable,
+            crate::hotkey::HotkeyIssue::InUse => T::HotkeyInUse,
+        },
+    )
 }
 
 /// A job state name.

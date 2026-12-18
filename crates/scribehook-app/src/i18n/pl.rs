@@ -51,6 +51,8 @@ impl Catalog for Pl {
             T::LanguageSystem => "Systemowy",
             T::LanguageEnglish => "English",
             T::LanguagePolish => "Polski",
+            T::HotkeyUnparsable => "Skrót jest nieprawidłowy: użyj modyfikatora, np. Ctrl+Alt+R",
+            T::HotkeyInUse => "Skrót jest już używany przez inny program",
         }
     }
 
