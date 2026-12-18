@@ -185,7 +185,7 @@ pub fn is_exhausted(first_failure_at: DateTime<Utc>, now: DateTime<Utc>) -> bool
 
 ---
 
-### Task 5A: Destination profiles (Make / Zapier / n8n / generic) — added 2026-12-18 (§6.4a)
+### Task 5A: Destination profiles (Make / Zapier / n8n / generic) — added 2026-12-18 (§6.4a) — ✅ done: `4488a6d`, `b3c512a` on `feat/core`
 
 **Files:** Create `src/destination.rs`; Modify `src/settings.rs` (two fields), `src/secrets.rs` (per-destination keys), `src/validate.rs` (active-destination checks); Test `tests/destination.rs`, update `tests/settings.rs`, `tests/secrets.rs`, `tests/validate.rs`
 
@@ -198,6 +198,8 @@ pub enum AuthMode { None, Hmac, HeaderToken { header: String } }
 pub struct Destination { pub id: DestinationId, pub kind: DestinationKind, pub name: String, pub payload_format: PayloadFormat, pub auth: AuthMode }
 pub struct Preset { pub payload_format: PayloadFormat, pub auth: AuthMode, pub expected_hosts: &'static [&'static str] } // "*.make.com" style suffix match
 impl DestinationKind { pub const ALL: [DestinationKind; 4]; pub fn preset(self) -> Preset }  // THE preset table: one match
+// added in review: DestinationKind::as_str() + FromStr (THE kind-name table for the CLI, == serde names); DestinationId: new()->Option, FromStr, Display, Ord; slug ^[a-z0-9][a-z0-9-]{0,31}$
+// validate also has DuplicateDestinationId (Error)
 impl Destination { pub fn from_preset(id: DestinationId, kind: DestinationKind, name: &str) -> Self }
 pub fn host_matches(kind: DestinationKind, url: &url::Url) -> bool   // true when expected_hosts is empty (Generic)
 // settings.rs: Settings gains `destinations: Vec<Destination>` (default: one Generic "default") and `active_destination: DestinationId` (default "default")
@@ -207,8 +209,8 @@ pub fn host_matches(kind: DestinationKind, url: &url::Url) -> bool   // true whe
 //   DestinationUrlUnexpectedHost (Warning); WebhookUrl* problems now refer to the active destination's URL
 ```
 Presets: `Generic` → V1, `Hmac`, no hosts; `Make` → V1, `None`, `["make.com"]`; `Zapier` → V1, `None`, `["hooks.zapier.com"]`; `N8n` → V1, `Hmac`, no hosts (self-hosted). `Hmac`/`HeaderToken` apply only when the destination secret is set, except `HeaderToken`, which requires one.
-- [ ] **Step 1:** Tests: `presets_table` (each kind's preset as above); `from_preset_copies_preset`; `host_matches_suffix` (`https://hook.eu2.make.com/x` matches Make, `https://example.com` does not, Generic matches anything, `https://evilmake.com` does NOT match Make); `default_settings_have_one_generic_active_destination`; `old_settings_without_destinations_load_defaults`; `destination_secret_accounts` (`DestinationUrl("make-1")` → `"destination:make-1:url"`); validate: `missing_active_destination_is_error`, `zapier_kind_with_make_url_warns`, `header_token_without_secret_is_error`, and the existing validate tests keep passing with secrets stored under the default destination.
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add destination profiles with a single preset table`.
+- [x] **Step 1:** Tests: `presets_table` (each kind's preset as above); `from_preset_copies_preset`; `host_matches_suffix` (`https://hook.eu2.make.com/x` matches Make, `https://example.com` does not, Generic matches anything, `https://evilmake.com` does NOT match Make); `default_settings_have_one_generic_active_destination`; `old_settings_without_destinations_load_defaults`; `destination_secret_accounts` (`DestinationUrl("make-1")` → `"destination:make-1:url"`); validate: `missing_active_destination_is_error`, `zapier_kind_with_make_url_warns`, `header_token_without_secret_is_error`, and the existing validate tests keep passing with secrets stored under the default destination.
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add destination profiles with a single preset table`.
 
 ---
 
