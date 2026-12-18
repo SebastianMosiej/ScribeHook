@@ -14,7 +14,7 @@
 
 - Toolchain pinned: `rust-toolchain.toml` channel `1.100.1`, workspace `rust-version = "1.100"` (user updated rustup on 2026-12-18; spike's 1.91 limits no longer apply — use current crate versions).
 - Windows 10/11 x64 only. One `.exe` per binary, no external programs (no ffmpeg, no curl).
-- Secrets (`elevenlabs_api_key`, `webhook_url`, `hmac_secret`) only in Windows Credential Manager, service name `ScribeHook`; never in `settings.json`, logs or command lines.
+- Secrets (`elevenlabs_api_key`, and per destination `destination:<id>:url` / `destination:<id>:secret`, §6.4a) only in Windows Credential Manager, service name `ScribeHook`; never in `settings.json`, logs or command lines.
 - Logs: never secrets, never transcript text; webhook URL logged as host only. Logs in English.
 - All documents (notes, checklists, README) in English; app default UI language English (Polish and System selectable).
 - Core returns codes/enums with parameters, never translated strings (§6.8b).
@@ -26,6 +26,7 @@
 - A recording is never lost: nothing deletes `Failed` jobs automatically; low disk never deletes anything (§6.2a).
 - Repo rules (user): atomic commits; **no Claude attribution of any kind** in commits/PRs; work on branch `feat/core` off `main`; after each task tick it in this file with `<hash>` on `<branch>`; after each task run five parallel Sonnet reviewers (correctness, dedup, integration, style, goal-drift) and fix real findings.
 - Every Problem / ErrorClass / FailureClass mapping lives in exactly one table (single place to edit).
+- Destinations (§6.4a): one active destination at a time; a platform (Make, Zapier, n8n, …) is a `DestinationKind` + one preset row, never a code path in the worker. Jobs remember their `destination_id`.
 
 ## Review Focus
 
@@ -184,6 +185,33 @@ pub fn is_exhausted(first_failure_at: DateTime<Utc>, now: DateTime<Utc>) -> bool
 
 ---
 
+### Task 5A: Destination profiles (Make / Zapier / n8n / generic) — added 2026-12-18 (§6.4a)
+
+**Files:** Create `src/destination.rs`; Modify `src/settings.rs` (two fields), `src/secrets.rs` (per-destination keys), `src/validate.rs` (active-destination checks); Test `tests/destination.rs`, update `tests/settings.rs`, `tests/secrets.rs`, `tests/validate.rs`
+
+**Interfaces — Consumes:** Tasks 1, 2, 4. **Produces:**
+```rust
+pub struct DestinationId(pub String);           // stable slug, e.g. "default", "make-1"; serde transparent
+pub enum DestinationKind { Generic, Make, Zapier, N8n }
+pub enum PayloadFormat { ScribeHookV1 }          // §6.4 flat JSON; more formats later, one encoder each
+pub enum AuthMode { None, Hmac, HeaderToken { header: String } }
+pub struct Destination { pub id: DestinationId, pub kind: DestinationKind, pub name: String, pub payload_format: PayloadFormat, pub auth: AuthMode }
+pub struct Preset { pub payload_format: PayloadFormat, pub auth: AuthMode, pub expected_hosts: &'static [&'static str] } // "*.make.com" style suffix match
+impl DestinationKind { pub const ALL: [DestinationKind; 4]; pub fn preset(self) -> Preset }  // THE preset table: one match
+impl Destination { pub fn from_preset(id: DestinationId, kind: DestinationKind, name: &str) -> Self }
+pub fn host_matches(kind: DestinationKind, url: &url::Url) -> bool   // true when expected_hosts is empty (Generic)
+// settings.rs: Settings gains `destinations: Vec<Destination>` (default: one Generic "default") and `active_destination: DestinationId` (default "default")
+// secrets.rs: SecretKey becomes { ElevenLabsApiKey, DestinationUrl(DestinationId), DestinationSecret(DestinationId) } (no longer Copy);
+//   account(): "elevenlabs_api_key", "destination:<id>:url", "destination:<id>:secret"; target_name format unchanged ("ScribeHook:<account>")
+// validate.rs: new Problem variants ActiveDestinationMissing (Error), DestinationSecretMissing (Error: HeaderToken without secret),
+//   DestinationUrlUnexpectedHost (Warning); WebhookUrl* problems now refer to the active destination's URL
+```
+Presets: `Generic` → V1, `Hmac`, no hosts; `Make` → V1, `None`, `["make.com"]`; `Zapier` → V1, `None`, `["hooks.zapier.com"]`; `N8n` → V1, `Hmac`, no hosts (self-hosted). `Hmac`/`HeaderToken` apply only when the destination secret is set, except `HeaderToken`, which requires one.
+- [ ] **Step 1:** Tests: `presets_table` (each kind's preset as above); `from_preset_copies_preset`; `host_matches_suffix` (`https://hook.eu2.make.com/x` matches Make, `https://example.com` does not, Generic matches anything, `https://evilmake.com` does NOT match Make); `default_settings_have_one_generic_active_destination`; `old_settings_without_destinations_load_defaults`; `destination_secret_accounts` (`DestinationUrl("make-1")` → `"destination:make-1:url"`); validate: `missing_active_destination_is_error`, `zapier_kind_with_make_url_warns`, `header_token_without_secret_is_error`, and the existing validate tests keep passing with secrets stored under the default destination.
+- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add destination profiles with a single preset table`.
+
+---
+
 ### Task 6: Job model + on-disk job store
 
 **Files:** Create `src/jobs/mod.rs`, `src/jobs/store.rs`; Test `tests/jobs.rs`
@@ -201,11 +229,12 @@ pub struct Job {
   pub attempts: u32, pub first_failure_at: Option<DateTime<Utc>>, pub next_attempt_at: Option<DateTime<Utc>>,
   pub failure: Option<FailureClass>, pub last_error: Option<StageError>, pub transcript: Option<Transcript>,
   pub delivered_at: Option<DateTime<Utc>>,
+  pub destination_id: DestinationId,   // snapshot at creation (§6.4a): switching the active destination never re-routes queued jobs
 }
 pub struct JobStore { root: PathBuf }
 impl JobStore {
   pub fn open(root:&Path) -> io::Result<Self>;
-  pub fn create(&self, now: DateTime<Utc>, local: DateTime<FixedOffset>, q: Quality, device_name:&str) -> io::Result<Job>; // dir jobs\<id>\, state Recording
+  pub fn create(&self, now: DateTime<Utc>, local: DateTime<FixedOffset>, q: Quality, device_name:&str, destination: &DestinationId) -> io::Result<Job>; // dir jobs\<id>\, state Recording
   pub fn audio_path(&self, id: JobId) -> PathBuf;   // jobs\<id>\audio.wav
   pub fn save(&self, j:&Job) -> io::Result<()>;      // job.json atomic (tmp + rename)
   pub fn load_all(&self) -> io::Result<Vec<Job>>;    // sorted by id (= time order); corrupt job.json → skipped + logged, dir untouched
@@ -214,7 +243,7 @@ impl JobStore {
   pub fn relocate(&mut self, to:&Path) -> io::Result<()>; // §6.8a: caller guarantees idle; same volume → rename each job dir, else copy + size check + remove source; root switches only after all jobs moved
 }
 ```
-- [ ] **Step 1:** Tests: `create_save_load_roundtrip`; `ids_sort_in_creation_order` (3 jobs created at increasing times); `save_is_atomic`; `corrupt_job_json_is_skipped_not_deleted`; `remove_deletes_dir`; `relocate_moves_all_jobs_and_switches_root` (2 jobs, tempdir → other tempdir; load_all on new root returns both, old dirs gone).
+- [ ] **Step 1:** Tests: `create_save_load_roundtrip` (incl. `destination_id`); `ids_sort_in_creation_order` (3 jobs created at increasing times); `save_is_atomic`; `corrupt_job_json_is_skipped_not_deleted`; `remove_deletes_dir`; `relocate_moves_all_jobs_and_switches_root` (2 jobs, tempdir → other tempdir; load_all on new root returns both, old dirs gone).
 - [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add job model and atomic on-disk job store`.
 
 ---
@@ -233,8 +262,9 @@ impl JobStore {
 }
 pub fn build_payload(job:&Job, source:&str) -> Payload  // field order exactly as above; duration_sec = duration_ms/1000 rounded down
 pub fn sign(secret:&[u8], unix_ts:i64, body:&[u8]) -> String  // "sha256=" + lowercase hex(HMAC_SHA256(secret, "{ts}." + body))
+pub fn encode(format: PayloadFormat, p:&Payload) -> Vec<u8>  // ONE match over PayloadFormat (§6.4a); ScribeHookV1 = serde_json bytes of Payload
 ```
-- [ ] **Step 1:** Tests: `field_order_and_formats` (serialize → string starts with `{"text":` and keys appear in the order above; `timestamp=="2026-12-18 10:00:00"`, `recorded_at=="2026-12-18T10:00:00+01:00"`, `duration_sec==12` for 12_999 ms); `payload_roundtrips_polish_and_emoji` (text `Zażółć "cyt" \ ą😀\nlinia2` → `serde_json::from_slice` gives identical text); `test_flag_omitted_when_none`; `hmac_vector`: `sign(b"test-secret", 1766052000, "{\"text\":\"Zażółć\"}".as_bytes()) == "sha256=e022f45b8b5dd13efcc4d96b0ac53a97dca12c077424965f76db87eb5006ee4b"`.
+- [ ] **Step 1:** Tests: `field_order_and_formats` (serialize → string starts with `{"text":` and keys appear in the order above; `timestamp=="2026-12-18 10:00:00"`, `recorded_at=="2026-12-18T10:00:00+01:00"`, `duration_sec==12` for 12_999 ms); `payload_roundtrips_polish_and_emoji` (text `Zażółć "cyt" \ ą😀\nlinia2` → `serde_json::from_slice` gives identical text); `test_flag_omitted_when_none`; `encode_v1_equals_serde_json`; `hmac_vector`: `sign(b"test-secret", 1766052000, "{\"text\":\"Zażółć\"}".as_bytes()) == "sha256=e022f45b8b5dd13efcc4d96b0ac53a97dca12c077424965f76db87eb5006ee4b"`.
 - [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add webhook payload and HMAC signing`.
 
 ---
@@ -256,19 +286,22 @@ Request: multipart fields `model_id`, `file_format` (`pcm_s16le_16` for RawPcm16
 
 ---
 
-### Task 9: Webhook sink
+### Task 9: Destination sink (HTTP adapter + factory)
 
-**Files:** Create `src/sink/mod.rs`, `src/sink/webhook.rs`; Test `tests/webhook.rs`
+**Files:** Create `src/sink/mod.rs`, `src/sink/http.rs`; Test `tests/sink.rs`
 
-**Interfaces — Produces:**
+**Interfaces — Consumes:** Tasks 5, 5A, 7. **Produces:**
 ```rust
 #[async_trait] pub trait Sink: Send + Sync { async fn deliver(&self, p:&Payload) -> Result<(), StageError>; }
-pub struct WebhookConfig { pub url: String, pub hmac_secret: Option<String> }
-pub struct Webhook; impl Webhook { pub fn new(cfg: WebhookConfig) -> Self }
+pub struct HttpSink;   // serves every DestinationKind in v1 ("POST body, 2xx = success")
+impl HttpSink { pub fn new(url: String, format: PayloadFormat, auth: AuthMode, secret: Option<String>) -> Self }
+pub fn build_sink(d: &Destination, secrets: &dyn SecretStore) -> Result<Arc<dyn Sink>, StageError> // THE factory: one match on kind (all → HttpSink in v1); missing URL / required secret → StageError{class: Config}
+#[async_trait] pub trait SinkResolver: Send + Sync { async fn sink_for(&self, id:&DestinationId) -> Result<Arc<dyn Sink>, StageError>; } // unknown id → Config
+pub struct SettingsSinkResolver; // reads the current Settings + SecretStore and calls build_sink
 ```
-Headers: `Content-Type: application/json; charset=utf-8`, `Idempotency-Key: <payload.id>`; with secret also `X-ScribeHook-Timestamp: <unix>` and `X-ScribeHook-Signature: sign(...)` over the exact bytes sent. Timeouts: connect 15 s, total 30 s. Redirects: disabled (a 3xx is `Content`, so a POST is never silently turned into a GET). Success = any 2xx.
-- [ ] **Step 1:** Tests: `posts_json_with_idempotency_key`; `signature_matches_body` (recompute with `sign` from received body + timestamp header); `no_signature_headers_without_secret`; `status_mapping` (204→Ok, 404→Config, 503→Retryable, 301→Content).
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add webhook sink with idempotency key and optional HMAC`.
+Body = `encode(d.payload_format, p)`. Headers: `Content-Type: application/json; charset=utf-8`, `Idempotency-Key: <payload.id>`; auth headers from ONE match on `AuthMode`: `Hmac` with secret → `X-ScribeHook-Timestamp` + `X-ScribeHook-Signature: sign(...)` over the exact bytes sent; `HeaderToken{header}` → `<header>: <secret>`; `None` → nothing. Timeouts: connect 15 s, total 30 s. Redirects: disabled, so a POST is never silently turned into a GET; a 3xx is `Config` (Task 5 table: the URL needs fixing). Success = any 2xx. Never log the URL beyond its host.
+- [ ] **Step 1:** Tests (wiremock): `posts_json_with_idempotency_key`; `signature_matches_body` (recompute with `sign` from received body + timestamp header); `no_signature_headers_without_secret`; `header_token_sent`; `status_mapping` (204→Ok, 404→Config, 503→Retryable, 301→Config); `factory_missing_url_is_config`; `resolver_unknown_destination_is_config`; `make_and_zapier_presets_send_identical_body`.
+- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add HTTP destination sink with preset-driven auth and a single factory`.
 
 ---
 
@@ -303,7 +336,7 @@ pub fn delete_entries(paths:&[PathBuf]) -> io::Result<()>
 ```rust
 pub trait Clock: Send + Sync { fn now(&self) -> DateTime<Utc>; }  pub struct SystemClock; // + test FakeClock
 pub enum WorkerEvent { Delivered{id:JobId}, Retrying{id:JobId, at:DateTime<Utc>}, Failed{id:JobId, class:FailureClass}, QueueChanged{pending:usize, failed:usize}, ArchiveError{id:JobId} }
-pub struct WorkerDeps { pub store: JobStore, pub transcriber: Arc<dyn Transcriber>, pub sink: Arc<dyn Sink>, pub source: String,
+pub struct WorkerDeps { pub store: JobStore, pub transcriber: Arc<dyn Transcriber>, pub sinks: Arc<dyn SinkResolver>, pub source: String,
                         pub archive_root: Option<PathBuf>, pub clock: Arc<dyn Clock>, pub events: tokio::sync::mpsc::UnboundedSender<WorkerEvent> }
 pub struct Worker { deps: WorkerDeps }
 impl Worker {
@@ -315,8 +348,8 @@ impl Worker {
   pub fn next_due_at(&self) -> Option<DateTime<Utc>>;
 }
 ```
-Rules: Recorded → transcribe → save Transcribed (transcript persisted) → deliver → Delivered → archive (or remove); on archive error keep `Delivered` + `ArchiveError`. Failure: Retryable → attempts+1, set `first_failure_at` if None, `next_attempt_at = now + next_delay(attempts)`, unless `is_exhausted` → Failed/Exhausted; Config → Failed/Config; Content → Failed/Content. Retrying delivery never re-calls the transcriber. One job at a time, FIFO.
-- [ ] **Step 1:** Tests: `happy_path_delivers_and_archives`; `happy_path_without_archive_removes_job`; `webhook_500_then_ok_does_not_retranscribe` (transcriber mock expects exactly 1 call); `retry_schedule_applied` (FakeClock; next_attempt_at = now+10 s then +30 s); `job_due_after_sleep_runs_immediately` (FakeClock jumps 5 h past next_attempt_at → run_once processes it); `exhausted_moves_to_failed`; `config_error_then_requeue_after_settings_fix`; `content_error_is_terminal_until_manual_retry`; `fifo_order`; `resume_turns_recording_into_recorded_and_repairs_wav`.
+Rules: Recorded → transcribe → save Transcribed (transcript persisted) → deliver → Delivered → archive (or remove); on archive error keep `Delivered` + `ArchiveError`. Failure: Retryable → attempts+1, set `first_failure_at` if None, `next_attempt_at = now + next_delay(attempts)`, unless `is_exhausted` → Failed/Exhausted; Config → Failed/Config; Content → Failed/Content. Retrying delivery never re-calls the transcriber. One job at a time, FIFO. Delivery uses `sinks.sink_for(&job.destination_id)` — the job's own destination, not the currently active one (§6.4a); a resolver error is handled like any other `StageError`.
+- [ ] **Step 1:** Tests: `happy_path_delivers_and_archives`; `happy_path_without_archive_removes_job`; `webhook_500_then_ok_does_not_retranscribe` (transcriber mock expects exactly 1 call); `retry_schedule_applied` (FakeClock; next_attempt_at = now+10 s then +30 s); `job_due_after_sleep_runs_immediately` (FakeClock jumps 5 h past next_attempt_at → run_once processes it); `exhausted_moves_to_failed`; `config_error_then_requeue_after_settings_fix`; `content_error_is_terminal_until_manual_retry`; `fifo_order`; `resume_turns_recording_into_recorded_and_repairs_wav`; `job_keeps_its_destination_after_switch` (job created for A, active switched to B → delivered to A); `deleted_destination_fails_config_then_requeues`.
 - [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add durable pipeline worker with retries and resume`.
 
 ---
@@ -393,14 +426,14 @@ pub fn spawn_recorder(source: Box<dyn CaptureSource>) -> RecorderHandle  // own 
 pub fn init_logging(dir:&Path) -> tracing_appender::non_blocking::WorkerGuard // daily rolling, keep 14 files, English
 pub fn mask_url(url:&str) -> String  // "https://hook.eu2.make.com/abc?x=1" → "https://hook.eu2.make.com/…"
 ```
-CLI `scribehook-dev` subcommands: `devices` (list with group from settings), `secret set <elevenlabs-api-key|webhook-url|hmac-secret>` (value read from stdin, never argv), `validate` (prints Problem codes + severity), `record <seconds>` (uses select_device + recorder, creates job), `run` (resume + run_once until queue idle, printing WorkerEvents), `archive-cleanup`.
+CLI `scribehook-dev` subcommands: `devices` (list with group from settings), `secret set <elevenlabs-api-key | destination-url <id> | destination-secret <id>>` (value read from stdin, never argv; names mapped in one table next to `SecretKey::account()`), `destinations list | add <generic|make|zapier|n8n> <id> <name> | use <id> | test <id>` (`test` sends a payload with `"test": true` to that destination), `validate` (prints Problem codes + severity), `record <seconds>` (uses select_device + recorder, creates job), `run` (resume + run_once until queue idle, printing WorkerEvents), `archive-cleanup`.
 - [ ] **Step 1:** Tests: `mask_url_keeps_scheme_and_host_only`; `log_never_contains_secret` (init into tempdir, log a StageError whose detail was built by the transcriber from a 401 — assert the API key string does not appear in the file).
 - [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** Write `docs/manual-checks.md` (kept for Plan 2 too) and run it: a real USB microphone: `record 5` → `run` with the user's real key and a local test webhook (`python -I` one-shot server) → transcript arrives, Polish text intact, job gone, archive entry present; unplug mic during `record 20` → partial WAV delivered; disconnect network → `run` shows Retrying, reconnect → Delivered; kill the CLI during `record` → next `run` resumes the job.
+- [ ] **Step 5:** Write `docs/manual-checks.md` (kept for Plan 2 too) and run it: a real USB microphone: `record 5` → `run` with the user's real key and a local test webhook (`python -I` one-shot server) → transcript arrives, Polish text intact, job gone, archive entry present; repeat with a second destination (`destinations add make …`, `use`) and confirm a job queued before the switch still goes to the first; unplug mic during `record 20` → partial WAV delivered; disconnect network → `run` shows Retrying, reconnect → Delivered; kill the CLI during `record` → next `run` resumes the job.
 - [ ] **Step 6:** Commit `Add logging, developer CLI and manual end-to-end checklist`.
 
 ---
 
 ## After Plan 1
 
-Write **Plan 2 – desktop app** from spec §6.6–6.9 and §6.8b using Task 0's findings: tray + hotkey + widget, main/settings window (mic groups with live level, quality, thresholds, archive, flags, language PL/EN/System), no-preferred-mic dialog, low-disk dialogs, window position persistence, autostart, single instance, notifications, i18n module with compile-time-complete PL/EN tables.
+Write **Plan 2 – desktop app** from spec §6.6–6.9 and §6.8b using Task 0's findings: tray + hotkey + widget, main/settings window (mic groups with live level, quality, thresholds, archive, flags, language PL/EN/System), no-preferred-mic dialog, low-disk dialogs, destinations page (list, add from a preset — Generic/Make/Zapier/n8n —, set active, "Test" button, URL + auth secret fields stored in Credential Manager), window position persistence, autostart, single instance, notifications, i18n module with compile-time-complete PL/EN tables.

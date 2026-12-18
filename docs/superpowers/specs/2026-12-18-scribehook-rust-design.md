@@ -73,7 +73,7 @@ Modules (a binary crate with internal modules; splitting into a workspace is the
 - `audio` – device enumeration, recording, resampling, WAV writing.
 - `pipeline` – job queue, state machine, retries.
 - `transcribe` – `Transcriber` trait + `ElevenLabs` implementation.
-- `sink` – `Sink` trait + `Webhook` implementation.
+- `sink` – `Sink` trait, the HTTP destination adapter and the `build_sink` factory; `destination` – destination profiles and the preset table (§6.4a).
 - `ui` – tray, widget, settings, shortcut, notifications.
 - `logging` – file logs with rotation.
 
@@ -164,8 +164,19 @@ Payload (backward compatible with the prototype – the first four fields unchan
 - `source` is configurable.
 - No Make/n8n scenario receives data from the prototype yet (confirmed by the user) – changing `source` and the new fields/headers requires no migration on the receiver's side.
 
+### 6.4a Destinations (Make, Zapier, n8n, … – modular, user requirement 2026-12-18)
+The user wants to try other automation platforms later (Zapier, Make, n8n, others) and switch between them easily. **One destination is active at a time**; switching is a settings change (user decision 2026-12-18 – no fan-out to several destinations at once for now).
+
+- **A destination is data, not code:** `Destination { id, kind, name, payload_format, auth }` in `settings.json`; its URL and auth secret live in Credential Manager under per-destination accounts (`destination:<id>:url`, `destination:<id>:secret`). `settings.active_destination` names the one in use.
+- **`DestinationKind`** (`Generic`, `Make`, `Zapier`, `N8n`; later e.g. Pipedream, IFTTT, Power Automate, Slack/Discord incoming webhooks) maps to a **preset** in ONE table: default payload format, default auth mode, expected URL hosts (e.g. Make `*.make.com`, Zapier `hooks.zapier.com`) used only for a settings warning. Adding a platform = one enum variant + one preset row (+ a payload encoder or auth mode only if the platform needs a new one). Pipeline, queue and UI flow do not change.
+- **`PayloadFormat`** – how a `Payload` becomes the request body; one encoder per format in one `match`. v1 ships `ScribeHookV1` (the flat JSON of §6.4, which Make, Zapier and n8n all accept as-is). Formats such as `{"text": …}` for chat webhooks are added later the same way.
+- **`AuthMode`** – `None`, `Hmac` (the §6.4 signature headers), `HeaderToken { header }` (e.g. n8n Header Auth, Make's `x-make-apikey`). One `match` builds the headers.
+- **One HTTP adapter** serves all kinds (they are all "POST JSON, 2xx = success"); a platform that needs different behaviour gets its own `Sink` implementation chosen in the single factory `build_sink(destination)`.
+- **Jobs remember their destination:** the job stores `destination_id` at creation, so switching the active destination never re-routes notes already in the queue. A job whose destination was deleted fails as `Config` (and is resumed automatically like any other `Config` failure once settings change).
+- **Not chosen:** dynamically loaded plugins (DLLs/scripts). Rust has no stable plugin ABI, and loading third-party code into an app that holds API keys is a security risk; the platforms differ in data (URL, body shape, auth header), which the preset table covers.
+
 ### 6.5 Secrets and privacy
-- ElevenLabs key, webhook URL and HMAC secret in **Windows Credential Manager** (the `keyring` crate), never in `settings.json`.
+- ElevenLabs key and each destination's URL and auth secret (§6.4a) in **Windows Credential Manager** (the `keyring` crate), never in `settings.json`.
 - Logs: never secrets, never transcription content; the webhook URL is masked (host only).
 - Audio and transcriptions only in `%LOCALAPPDATA%\ScribeHook` (per-user ACL); after delivery they are deleted or moved to the archive with a limit (§6.2a, §6.8a). The archive means deliberately keeping note content on disk. Encrypting audio files on disk – out of scope (an option for later).
 - HTTPS enforced for ElevenLabs; for the webhook, a warning in settings on `http://`.
