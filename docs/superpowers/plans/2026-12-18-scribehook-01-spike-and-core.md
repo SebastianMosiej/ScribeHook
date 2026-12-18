@@ -344,7 +344,7 @@ pub fn delete_entries(paths:&[PathBuf]) -> io::Result<()>
 
 ---
 
-### Task 11: Pipeline worker — 🔄 in progress on `feat/core`
+### Task 11: Pipeline worker — ✅ done: `f70d152`, `96f71e2`, `5e04484`, `d44122d`, `8c78b26`, `e0df7dd`, `46b4410` on `feat/core`
 
 **Files:** Create `src/pipeline.rs`, `src/clock.rs`; Test `tests/pipeline.rs` (wiremock for both services)
 
@@ -363,10 +363,15 @@ impl Worker {
   pub fn retry_failed(&mut self, id: Option<JobId>) -> io::Result<usize>; // manual "Ponów" (one or all)
   pub fn next_due_at(&self) -> Option<DateTime<Utc>>;
 }
+// added in review: the worker is the single queue owner — enqueue(job: Job) -> io::Result<()> (Recorded only, new id), jobs(&self) -> &[Job],
+// reconfigure(transcriber, archive_root) after a settings save (then requeue_config_failures), retry_archives(&mut self) -> usize;
+// resume() ONCE at startup before any recording; run_once → Some(id) when a due job was attempted (any outcome), None when nothing due;
+// idle = run_once None && next_due_at None; memory-authoritative (failed save → dirty, re-saved; never spins); 24 h give-up per job;
+// ArchiveSettings::{effective_dir, root}; fs_move::{is_leftover_name, sweep_leftovers} (pub(crate)); JobStore::root(); FakeClock is a pub test helper.
 ```
 Rules: Recorded → transcribe → save Transcribed (transcript persisted) → deliver → Delivered → archive (or remove); on archive error keep `Delivered` + `ArchiveError`. Failure: Retryable → attempts+1, set `first_failure_at` if None, `next_attempt_at = now + next_delay(attempts)`, unless `is_exhausted` → Failed/Exhausted; Config → Failed/Config; Content → Failed/Content. Retrying delivery never re-calls the transcriber. One job at a time, FIFO. Delivery uses `sinks.sink_for(&job.destination_id)` — the job's own destination, not the currently active one (§6.4a); a resolver error is handled like any other `StageError`.
-- [ ] **Step 1:** Tests: `happy_path_delivers_and_archives`; `happy_path_without_archive_removes_job`; `webhook_500_then_ok_does_not_retranscribe` (transcriber mock expects exactly 1 call); `retry_schedule_applied` (FakeClock; next_attempt_at = now+10 s then +30 s); `job_due_after_sleep_runs_immediately` (FakeClock jumps 5 h past next_attempt_at → run_once processes it); `exhausted_moves_to_failed`; `config_error_then_requeue_after_settings_fix`; `content_error_is_terminal_until_manual_retry`; `fifo_order`; `resume_turns_recording_into_recorded_and_repairs_wav`; `job_keeps_its_destination_after_switch` (job created for A, active switched to B → delivered to A); `deleted_destination_fails_config_then_requeues`.
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add durable pipeline worker with retries and resume`.
+- [x] **Step 1:** Tests: `happy_path_delivers_and_archives`; `happy_path_without_archive_removes_job`; `webhook_500_then_ok_does_not_retranscribe` (transcriber mock expects exactly 1 call); `retry_schedule_applied` (FakeClock; next_attempt_at = now+10 s then +30 s); `job_due_after_sleep_runs_immediately` (FakeClock jumps 5 h past next_attempt_at → run_once processes it); `exhausted_moves_to_failed`; `config_error_then_requeue_after_settings_fix`; `content_error_is_terminal_until_manual_retry`; `fifo_order`; `resume_turns_recording_into_recorded_and_repairs_wav`; `job_keeps_its_destination_after_switch` (job created for A, active switched to B → delivered to A); `deleted_destination_fails_config_then_requeues`.
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add durable pipeline worker with retries and resume`.
 
 ---
 
