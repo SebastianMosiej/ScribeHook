@@ -110,13 +110,14 @@ fn overdue_failed_only_failed_state() {
     let old_failed = job(&store, JobState::Failed, Some(8));
     let recent_failed = job(&store, JobState::Failed, Some(3));
     let boundary = job(&store, JobState::Failed, Some(7));
-    let no_stamp = job(&store, JobState::Failed, None);
+    // A legacy job written before every move to Failed was stamped: never reported.
+    let legacy_no_stamp = job(&store, JobState::Failed, None);
     let old_recorded = job(&store, JobState::Recorded, Some(30));
     let jobs = vec![
         old_failed.clone(),
         recent_failed,
         boundary,
-        no_stamp,
+        legacy_no_stamp,
         old_recorded,
     ];
     assert_eq!(overdue_failed(&jobs, now(), 7), vec![old_failed.id]);

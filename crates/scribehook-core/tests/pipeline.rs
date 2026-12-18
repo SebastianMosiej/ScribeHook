@@ -821,3 +821,39 @@ async fn run_once_returns_some_after_transcription_failure() {
     assert_eq!(w.run_once().await, Some(job.id));
     assert_eq!(w.run_once().await, None);
 }
+
+#[tokio::test]
+async fn terminal_failure_is_stamped_for_the_reminder() {
+    let env = Env::new().await;
+    hook_status(&env, 401).await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    let j = env.load(job.id).unwrap();
+    assert_failed(&j, FailureClass::Config);
+    assert_eq!(j.first_failure_at, Some(t0()));
+    let later = t0() + Duration::days(8);
+    assert_eq!(
+        scribehook_core::retention::overdue_failed(w.jobs(), later, 7),
+        vec![job.id]
+    );
+}
+
+#[tokio::test]
+async fn unreadable_recording_is_stamped_for_the_reminder() {
+    let env = Env::new().await;
+    let store = env.store();
+    let job = store
+        .create(t0(), local(t0()), Quality::Khz16, "Mic", &dest("a"))
+        .unwrap();
+    std::fs::write(store.audio_path(job.id), [b'x'; 64]).unwrap();
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    assert_eq!(env.load(job.id).unwrap().first_failure_at, Some(t0()));
+    let later = t0() + Duration::days(8);
+    assert_eq!(
+        scribehook_core::retention::overdue_failed(w.jobs(), later, 7),
+        vec![job.id]
+    );
+}

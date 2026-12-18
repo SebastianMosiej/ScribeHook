@@ -130,8 +130,12 @@ fn finish_stage(j: &mut Job) {
 
 /// Classifies `err` and applies it to `job`: a retry schedule, `Failed/Exhausted` or a
 /// terminal `Failed/<class>`. Returns the event to announce.
+///
+/// Every failure stamps `first_failure_at` if it is unset, terminal ones included: the
+/// stamp drives both the 24 h give-up and the Failed reminder (`retention::overdue_failed`).
 fn apply_failure(job: &mut Job, err: StageError, now: DateTime<Utc>) -> WorkerEvent {
     let id = job.id;
+    let first = *job.first_failure_at.get_or_insert(now);
     let event = match FailureClass::from_terminal(err.class) {
         Some(class) => {
             job.state = JobState::Failed;
@@ -141,7 +145,6 @@ fn apply_failure(job: &mut Job, err: StageError, now: DateTime<Utc>) -> WorkerEv
         }
         None => {
             job.attempts += 1;
-            let first = *job.first_failure_at.get_or_insert(now);
             if is_exhausted(first, now) {
                 job.state = JobState::Failed;
                 job.failure = Some(FailureClass::Exhausted);

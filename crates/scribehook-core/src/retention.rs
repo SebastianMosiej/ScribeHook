@@ -71,7 +71,8 @@ pub fn expired_archive_entries(
 }
 
 /// Failed jobs whose first failure is strictly more than `days` ago (reminder candidates;
-/// exactly `days` is not yet overdue). A job without `first_failure_at` is never reported.
+/// exactly `days` is not yet overdue). The worker stamps `first_failure_at` on every move to
+/// `Failed`; a legacy job without the stamp (written before that rule) is never reported.
 pub fn overdue_failed(jobs: &[Job], now: DateTime<Utc>, days: u32) -> Vec<JobId> {
     jobs.iter()
         .filter(|j| j.state == JobState::Failed)
