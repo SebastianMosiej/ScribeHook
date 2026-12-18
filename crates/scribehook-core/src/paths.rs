@@ -1,0 +1,108 @@
+//! Default storage locations and filesystem probes (network / cloud / writable).
+
+use crate::settings::data_root;
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
+use windows::core::PCWSTR;
+
+const WORK_DIR_NAME: &str = "jobs";
+const ARCHIVE_DIR_NAME: &str = "archive";
+const CLOUD_ENV_VARS: [&str; 3] = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"];
+const CLOUD_FOLDER_NAMES: [&str; 3] = ["dropbox", "google drive", "my drive"];
+
+pub fn default_work_dir() -> PathBuf {
+    data_root().join(WORK_DIR_NAME)
+}
+
+pub fn default_archive_dir() -> PathBuf {
+    data_root().join(ARCHIVE_DIR_NAME)
+}
+
+pub trait FsProbe: Send + Sync {
+    fn is_network(&self, p: &Path) -> bool;
+    fn is_cloud_synced(&self, p: &Path) -> bool;
+    fn is_writable(&self, p: &Path) -> bool;
+}
+
+pub struct RealFsProbe;
+
+impl FsProbe for RealFsProbe {
+    fn is_network(&self, p: &Path) -> bool {
+        let mut comps = p.components();
+        let Some(Component::Prefix(prefix)) = comps.next() else {
+            return false;
+        };
+        use std::path::Prefix::*;
+        match prefix.kind() {
+            UNC(..) | VerbatimUNC(..) => true,
+            Disk(letter) | VerbatimDisk(letter) => {
+                let root: Vec<u16> = format!("{}:\\", char::from(letter))
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect();
+                // SAFETY: `root` is NUL-terminated and outlives the call.
+                unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_REMOTE }
+            }
+            _ => false,
+        }
+    }
+
+    fn is_cloud_synced(&self, p: &Path) -> bool {
+        is_cloud_path(p, &|k| std::env::var(k).ok())
+    }
+
+    fn is_writable(&self, p: &Path) -> bool {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            ".scribehook-probe-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let file = p.join(name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)
+        {
+            Ok(f) => {
+                drop(f);
+                let _ = std::fs::remove_file(&file);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+fn lower_components(p: &Path) -> Vec<String> {
+    p.components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect()
+}
+
+/// Pure cloud-folder detection: the path is under a OneDrive root from the
+/// environment (component-wise, case-insensitive) or contains a component named
+/// Dropbox / Google Drive / My Drive.
+pub fn is_cloud_path(p: &Path, env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let comps = lower_components(p);
+    let named = p.components().any(|c| match c {
+        Component::Normal(n) => is_cloud_folder_name(n),
+        _ => false,
+    });
+    if named {
+        return true;
+    }
+    CLOUD_ENV_VARS
+        .iter()
+        .filter_map(|v| env(v))
+        .filter(|v| !v.trim().is_empty())
+        .any(|root| comps.starts_with(&lower_components(Path::new(&root))))
+}
+
+fn is_cloud_folder_name(n: &OsStr) -> bool {
+    let n = n.to_string_lossy().to_lowercase();
+    CLOUD_FOLDER_NAMES.contains(&n.as_str())
+}

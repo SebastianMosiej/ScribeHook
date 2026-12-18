@@ -1,0 +1,88 @@
+use scribehook_core::paths::*;
+use scribehook_core::settings::data_root;
+use std::path::Path;
+
+fn env_with(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+    move |k| {
+        pairs
+            .iter()
+            .find(|(n, _)| *n == k)
+            .map(|(_, v)| (*v).to_string())
+    }
+}
+
+#[test]
+fn default_dirs_under_data_root() {
+    assert_eq!(default_work_dir(), data_root().join("jobs"));
+    assert_eq!(default_archive_dir(), data_root().join("archive"));
+}
+
+#[test]
+fn cloud_detection() {
+    let env = env_with(&[("OneDrive", r"C:\Users\x\OneDrive")]);
+    assert!(is_cloud_path(Path::new(r"C:\Users\x\OneDrive\notes"), &env));
+    assert!(is_cloud_path(Path::new(r"D:\Dropbox\a"), &env));
+    assert!(!is_cloud_path(
+        Path::new(r"C:\Users\x\AppData\Local\ScribeHook"),
+        &env
+    ));
+}
+
+#[test]
+fn cloud_component_names() {
+    let env = env_with(&[]);
+    assert!(is_cloud_path(Path::new(r"E:\Google Drive\x"), &env));
+    assert!(is_cloud_path(Path::new(r"G:\My Drive\x"), &env));
+    assert!(!is_cloud_path(Path::new(r"D:\DropboxBackup\a"), &env));
+}
+
+#[test]
+fn cloud_root_prefix_trap() {
+    let env = env_with(&[("OneDrive", r"C:\Users\x\OneDrive")]);
+    assert!(!is_cloud_path(
+        Path::new(r"C:\Users\x\OneDriveBackup\a"),
+        &env
+    ));
+    assert!(is_cloud_path(Path::new(r"C:\Users\x\OneDrive"), &env));
+}
+
+#[test]
+fn cloud_case_insensitive() {
+    let env = env_with(&[("OneDriveCommercial", r"C:\Users\x\OneDrive - Corp")]);
+    assert!(is_cloud_path(
+        Path::new(r"c:\users\X\onedrive - corp\a"),
+        &env
+    ));
+    assert!(is_cloud_path(Path::new(r"d:\DROPBOX\a"), &env));
+}
+
+#[test]
+fn cloud_ignores_empty_env() {
+    let env = env_with(&[("OneDrive", ""), ("OneDriveConsumer", "")]);
+    assert!(!is_cloud_path(Path::new(r"C:\a"), &env));
+}
+
+#[test]
+fn probe_is_object_safe_and_sync() {
+    fn assert_sync<T: Send + Sync + ?Sized>() {}
+    assert_sync::<dyn FsProbe>();
+    assert_sync::<RealFsProbe>();
+}
+
+#[test]
+fn real_probe_writable() {
+    let p = RealFsProbe;
+    let dir = tempfile::tempdir().unwrap();
+    assert!(p.is_writable(dir.path()));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(!p.is_writable(&dir.path().join("missing")));
+    assert!(!dir.path().join("missing").exists());
+}
+
+#[test]
+fn real_probe_network() {
+    let p = RealFsProbe;
+    assert!(p.is_network(Path::new(r"\\server\share\x")));
+    assert!(p.is_network(Path::new(r"\\?\UNC\server\share")));
+    assert!(!p.is_network(&std::env::temp_dir()));
+}
