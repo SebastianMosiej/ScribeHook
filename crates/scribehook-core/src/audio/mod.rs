@@ -1,8 +1,10 @@
-//! Audio pipeline pieces: mono downmix, anti-aliased resampling, the crash-safe WAV writer
-//! and microphone selection / device enumeration.
+//! Audio pipeline pieces: mono downmix, anti-aliased resampling, the crash-safe WAV writer,
+//! microphone selection / device enumeration, capture sources and the recorder thread.
 
+pub mod capture;
 pub mod devices;
 pub mod dsp;
+pub mod recorder;
 pub mod select;
 pub mod wav;
 
@@ -19,8 +21,22 @@ pub enum AudioError {
     /// A backend (WASAPI/COM) call failed; `code` is the HRESULT.
     #[error("backend:{op}:{code:#010x}")]
     Backend { op: &'static str, code: i32 },
+    /// No audio arrived after a start and one re-open of the device (start watchdog).
+    #[error("mic_not_responding")]
+    MicNotResponding,
+    /// `Start` arrived without a successful `Prepare`.
+    #[error("not_prepared")]
+    NotPrepared,
+    /// A file or DSP step failed; `op` names the step (e.g. `wav_write`, `resampler`).
+    #[error("io:{op}:{kind:?}")]
+    Io {
+        op: &'static str,
+        kind: std::io::ErrorKind,
+    },
 }
 
 const fn assert_send<T: Send>() {}
 const _: () = assert_send::<dsp::Resampler>();
 const _: () = assert_send::<wav::WavSink>();
+const _: () = assert_send::<capture::WasapiSource>();
+const _: () = assert_send::<recorder::RecorderHandle>();

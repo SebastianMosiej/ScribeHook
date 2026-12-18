@@ -24,6 +24,7 @@ wasapi = "0.28"
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt", "fs", "io-util", "time", "sync"] }
 tokio-util = { version = "0.7", features = ["io"] }
+crossbeam-channel = "0.5.17"
 
 [dev-dependencies]
 tempfile = "3"

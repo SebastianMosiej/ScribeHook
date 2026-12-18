@@ -1,0 +1,399 @@
+use crossbeam_channel::RecvTimeoutError;
+use scribehook_core::audio::AudioError;
+use scribehook_core::audio::capture::{CaptureFormat, CaptureSource, ReadOutcome};
+use scribehook_core::audio::recorder::{
+    RecorderCommand, RecorderEvent, RecorderHandle, RecorderOptions, spawn_recorder,
+    spawn_recorder_with,
+};
+use scribehook_core::audio::wav::pcm_data_range;
+use scribehook_core::settings::Quality;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+const FAKE_RATE: u32 = 44_100;
+const FAKE_CHANNELS: u16 = 2;
+const FAKE_NAME: &str = "Fake Mic";
+/// Generous wait for events, so a loaded machine does not make the tests flaky.
+const WAIT: Duration = Duration::from_secs(5);
+const TOLERANCE_MS: i64 = 150;
+const LONG: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Default)]
+struct FakeConfig {
+    /// `(k, ms)`: after the k-th `start` (1-based), `read` returns `Empty` for `ms`.
+    empty_after_start: Option<(usize, u64)>,
+    /// After this many `Data` reads, `read` returns `DeviceLost`.
+    lose_after_reads: Option<usize>,
+    /// `read` never returns data.
+    never_data: bool,
+}
+
+/// 44.1 kHz stereo sine paced by real elapsed time, so durations track the wall clock.
+struct FakeSource {
+    cfg: FakeConfig,
+    opens: Arc<AtomicUsize>,
+    starts: usize,
+    data_from: Option<Instant>,
+    frames_out: u64,
+    data_reads: usize,
+}
+
+impl FakeSource {
+    fn new(cfg: FakeConfig) -> (Self, Arc<AtomicUsize>) {
+        let opens = Arc::new(AtomicUsize::new(0));
+        let src = Self {
+            cfg,
+            opens: opens.clone(),
+            starts: 0,
+            data_from: None,
+            frames_out: 0,
+            data_reads: 0,
+        };
+        (src, opens)
+    }
+}
+
+impl CaptureSource for FakeSource {
+    fn open(&mut self, _device_id: &str) -> Result<(), AudioError> {
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn start(&mut self) -> Result<CaptureFormat, AudioError> {
+        self.starts += 1;
+        let empty_ms = match self.cfg.empty_after_start {
+            Some((k, ms)) if k == self.starts => ms,
+            _ => 0,
+        };
+        self.data_from = Some(Instant::now() + Duration::from_millis(empty_ms));
+        self.frames_out = 0;
+        Ok(CaptureFormat {
+            sample_rate: FAKE_RATE,
+            channels: FAKE_CHANNELS,
+        })
+    }
+
+    fn read(&mut self, out: &mut Vec<f32>) -> Result<ReadOutcome, AudioError> {
+        std::thread::sleep(Duration::from_millis(10));
+        let Some(from) = self.data_from else {
+            return Ok(ReadOutcome::Empty);
+        };
+        if self.cfg.never_data || Instant::now() < from {
+            return Ok(ReadOutcome::Empty);
+        }
+        if self
+            .cfg
+            .lose_after_reads
+            .is_some_and(|n| self.data_reads >= n)
+        {
+            return Ok(ReadOutcome::DeviceLost);
+        }
+        let due = (from.elapsed().as_secs_f64() * f64::from(FAKE_RATE)) as u64;
+        if due <= self.frames_out {
+            return Ok(ReadOutcome::Empty);
+        }
+        for i in self.frames_out..due {
+            let s = (i as f32 * 440.0 * std::f32::consts::TAU / FAKE_RATE as f32).sin() * 0.5;
+            out.extend(std::iter::repeat_n(s, usize::from(FAKE_CHANNELS)));
+        }
+        self.frames_out = due;
+        self.data_reads += 1;
+        Ok(ReadOutcome::Data)
+    }
+
+    fn stop(&mut self) {
+        self.data_from = None;
+    }
+
+    fn device_name(&self) -> String {
+        FAKE_NAME.to_owned()
+    }
+}
+
+fn start_cmd(path: &Path, max_duration: Duration) -> RecorderCommand {
+    RecorderCommand::Start {
+        path: path.to_path_buf(),
+        quality: Quality::Khz16,
+        max_duration,
+        block_bytes: 1_000,
+    }
+}
+
+fn prepare(h: &RecorderHandle) {
+    h.send(RecorderCommand::Prepare {
+        device_id: "fake-id".into(),
+    });
+}
+
+fn recv(h: &RecorderHandle) -> RecorderEvent {
+    h.events().recv_timeout(WAIT).expect("event expected")
+}
+
+fn expect_live(h: &RecorderHandle) {
+    match recv(h) {
+        RecorderEvent::Live { device_name } => assert_eq!(device_name, FAKE_NAME),
+        other => panic!("expected Live, got {other:?}"),
+    }
+}
+
+/// Duration of a finished 16 kHz mono 16-bit WAV, from its header, in ms.
+fn wav_ms(p: &Path) -> u64 {
+    let r = hound::WavReader::open(p).unwrap();
+    assert_eq!(r.spec().sample_rate, 16_000);
+    assert_eq!(r.spec().channels, 1);
+    assert_eq!(r.spec().bits_per_sample, 16);
+    u64::from(r.duration()) * 1000 / 16_000
+}
+
+fn assert_near(actual: u64, expected: u64) {
+    let diff = actual as i64 - expected as i64;
+    assert!(
+        diff.abs() <= TOLERANCE_MS,
+        "{actual} ms not within ±{TOLERANCE_MS} ms of {expected} ms"
+    );
+}
+
+fn tmp_wav() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("rec.wav");
+    (dir, p)
+}
+
+#[test]
+fn start_emits_live_then_stop_writes_wav() {
+    let (_dir, p) = tmp_wav();
+    let (src, _) = FakeSource::new(FakeConfig::default());
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    let t0 = Instant::now();
+    h.send(start_cmd(&p, LONG));
+    expect_live(&h);
+    std::thread::sleep(Duration::from_millis(600));
+    let elapsed = t0.elapsed().as_millis() as u64;
+    h.send(RecorderCommand::Stop);
+    let RecorderEvent::Stopped { duration_ms } = recv(&h) else {
+        panic!("expected Stopped")
+    };
+    assert_near(duration_ms, elapsed);
+    assert_eq!(wav_ms(&p), duration_ms);
+}
+
+#[test]
+fn discard_deletes_file() {
+    let (_dir, p) = tmp_wav();
+    let (src, _) = FakeSource::new(FakeConfig::default());
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    expect_live(&h);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(p.exists());
+    h.send(RecorderCommand::Discard);
+    let deadline = Instant::now() + WAIT;
+    while p.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!p.exists(), "WAV must be deleted");
+    assert_eq!(
+        h.events().recv_timeout(Duration::from_millis(300)),
+        Err(RecvTimeoutError::Timeout),
+        "Discard emits no event"
+    );
+}
+
+#[test]
+fn device_lost_keeps_partial_wav() {
+    let (_dir, p) = tmp_wav();
+    let (src, _) = FakeSource::new(FakeConfig {
+        lose_after_reads: Some(20),
+        ..FakeConfig::default()
+    });
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    expect_live(&h);
+    let RecorderEvent::DeviceLost { duration_ms } = recv(&h) else {
+        panic!("expected DeviceLost")
+    };
+    assert!(duration_ms > 0);
+    assert_eq!(wav_ms(&p), duration_ms);
+}
+
+#[test]
+fn limit_reached_stops_automatically() {
+    let (_dir, p) = tmp_wav();
+    let (src, _) = FakeSource::new(FakeConfig::default());
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, Duration::from_millis(300)));
+    expect_live(&h);
+    let RecorderEvent::LimitReached { duration_ms } = recv(&h) else {
+        panic!("expected LimitReached")
+    };
+    assert_near(duration_ms, 300);
+    assert_eq!(wav_ms(&p), duration_ms);
+}
+
+#[test]
+fn watchdog_reinitialises_when_first_start_gives_no_data() {
+    let (_dir, p) = tmp_wav();
+    let (src, opens) = FakeSource::new(FakeConfig {
+        empty_after_start: Some((1, 700)),
+        ..FakeConfig::default()
+    });
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    expect_live(&h);
+    assert_eq!(opens.load(Ordering::SeqCst), 2, "Prepare + one re-open");
+    h.send(RecorderCommand::Stop);
+    let RecorderEvent::Stopped { duration_ms } = recv(&h) else {
+        panic!("expected Stopped")
+    };
+    assert_eq!(wav_ms(&p), duration_ms);
+}
+
+#[test]
+fn watchdog_gives_up_with_mic_not_responding() {
+    let (_dir, p) = tmp_wav();
+    let (src, opens) = FakeSource::new(FakeConfig {
+        never_data: true,
+        ..FakeConfig::default()
+    });
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    let t0 = Instant::now();
+    h.send(start_cmd(&p, LONG));
+    assert_eq!(recv(&h), RecorderEvent::Error(AudioError::MicNotResponding));
+    assert_near(t0.elapsed().as_millis() as u64, 1000);
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
+    assert!(!p.exists(), "empty WAV must be deleted");
+}
+
+static GUARD_FREE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+fn guard_free(_: &Path) -> io::Result<u64> {
+    Ok(GUARD_FREE.load(Ordering::SeqCst))
+}
+
+#[test]
+fn disk_guard_stops_and_keeps_wav() {
+    let (_dir, p) = tmp_wav();
+    let (src, _) = FakeSource::new(FakeConfig::default());
+    let h = spawn_recorder_with(
+        Box::new(src),
+        RecorderOptions {
+            free_bytes: guard_free,
+            disk_check_interval: Duration::from_millis(20),
+        },
+    );
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    expect_live(&h);
+    std::thread::sleep(Duration::from_millis(200));
+    GUARD_FREE.store(10, Ordering::SeqCst);
+    let RecorderEvent::DiskBlocked { duration_ms } = recv(&h) else {
+        panic!("expected DiskBlocked")
+    };
+    assert!(duration_ms > 0);
+    assert_eq!(wav_ms(&p), duration_ms);
+}
+
+fn failing_free(_: &Path) -> io::Result<u64> {
+    Err(io::Error::other("probe failed"))
+}
+
+#[test]
+fn disk_probe_error_does_not_stop() {
+    let (_dir, p) = tmp_wav();
+    let (src, _) = FakeSource::new(FakeConfig::default());
+    let h = spawn_recorder_with(
+        Box::new(src),
+        RecorderOptions {
+            free_bytes: failing_free,
+            disk_check_interval: Duration::from_millis(20),
+        },
+    );
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    expect_live(&h);
+    assert_eq!(
+        h.events().recv_timeout(Duration::from_millis(400)),
+        Err(RecvTimeoutError::Timeout),
+        "a probe error must not stop the recording"
+    );
+    h.send(RecorderCommand::Stop);
+    let RecorderEvent::Stopped { duration_ms } = recv(&h) else {
+        panic!("expected Stopped")
+    };
+    assert!(duration_ms >= 300, "{duration_ms}");
+    assert_eq!(wav_ms(&p), duration_ms);
+}
+
+#[test]
+fn stop_before_any_data_deletes_wav() {
+    let (_dir, p) = tmp_wav();
+    let (src, _) = FakeSource::new(FakeConfig {
+        never_data: true,
+        ..FakeConfig::default()
+    });
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    std::thread::sleep(Duration::from_millis(100));
+    h.send(RecorderCommand::Stop);
+    assert_eq!(recv(&h), RecorderEvent::Stopped { duration_ms: 0 });
+    assert!(!p.exists(), "a WAV with no audio must be deleted");
+}
+
+#[test]
+fn start_without_prepare_reports_not_prepared() {
+    let (_dir, p) = tmp_wav();
+    let (src, _) = FakeSource::new(FakeConfig::default());
+    let h = spawn_recorder(Box::new(src));
+    h.send(start_cmd(&p, LONG));
+    assert_eq!(recv(&h), RecorderEvent::Error(AudioError::NotPrepared));
+    assert!(!p.exists());
+}
+
+#[test]
+fn dropping_handle_finishes_recording() {
+    let (_dir, p) = tmp_wav();
+    let (src, _) = FakeSource::new(FakeConfig::default());
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    expect_live(&h);
+    std::thread::sleep(Duration::from_millis(300));
+    drop(h);
+    // Drop joins the recorder thread, so the header is final: the claimed data size
+    // matches the file.
+    let (offset, len) = pcm_data_range(&p).unwrap();
+    assert_eq!(offset + len, std::fs::metadata(&p).unwrap().len());
+    assert!(wav_ms(&p) >= 200);
+}
+
+/// Real hardware, prepare only: enumerates, opens the first active capture device by id
+/// and drops it. It never starts a stream, so nothing is recorded.
+#[test]
+#[ignore = "needs a real capture device"]
+fn wasapi_source_prepare_only_smoke() {
+    use scribehook_core::audio::capture::WasapiSource;
+    let devices = scribehook_core::audio::list_input_devices().unwrap();
+    let id = devices.first().expect("a capture device").id.clone();
+    std::thread::spawn(move || {
+        assert!(wasapi::initialize_mta().is_ok());
+        {
+            let mut src = WasapiSource::new();
+            src.open(&id).unwrap();
+        }
+        // SAFETY: balances `initialize_mta` above on this thread; the source and all its
+        // COM objects were dropped at the end of the block.
+        unsafe { wasapi::deinitialize() };
+    })
+    .join()
+    .unwrap();
+}
