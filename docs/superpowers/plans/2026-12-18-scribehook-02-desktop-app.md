@@ -371,7 +371,7 @@ Layout: a left tab list (`MainTab`), a top banner with **all problems at once** 
 
 ---
 
-### Task 12: Microphones tab
+### Task 12: Microphones tab — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/ui/tab_mics.rs`, `ui/mic_list.rs`; Test unit tests in `mic_list.rs`
 
