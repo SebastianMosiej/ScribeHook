@@ -349,7 +349,7 @@ The tray glyph and the exe icon (`build.rs`) come from **one** drawing function 
 
 ---
 
-### Task 11: Main window shell — tabs, problem list, apply flow
+### Task 11: Main window shell — tabs, problem list, apply flow — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/ui/main_window.rs`, `ui/draft.rs`; Test unit tests in `draft.rs`
 
