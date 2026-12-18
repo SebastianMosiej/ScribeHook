@@ -28,17 +28,25 @@ impl SecretKey {
 }
 
 /// Secret store failure. Holds only a non-secret error code.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SecretError {
     #[error("secret store error: {0}")]
-    Store(String),
+    Store(&'static str),
 }
 
 pub trait SecretStore: Send + Sync {
     /// `Ok(None)` when the entry does not exist.
     fn get(&self, k: SecretKey) -> Result<Option<String>, SecretError>;
+    /// Write a non-empty value. Never called with an empty value; stores write unconditionally.
+    fn put(&self, k: SecretKey, v: &str) -> Result<(), SecretError>;
     /// An empty value is equivalent to `delete`.
-    fn set(&self, k: SecretKey, v: &str) -> Result<(), SecretError>;
+    fn set(&self, k: SecretKey, v: &str) -> Result<(), SecretError> {
+        if v.is_empty() {
+            self.delete(k)
+        } else {
+            self.put(k, v)
+        }
+    }
     /// Idempotent: deleting a missing entry succeeds.
     fn delete(&self, k: SecretKey) -> Result<(), SecretError>;
 }
@@ -46,7 +54,7 @@ pub trait SecretStore: Send + Sync {
 /// Windows Credential Manager store (generic credentials, local-machine persistence).
 pub struct KeyringStore {
     service: String,
-    store: Result<Arc<CredentialStore>, String>,
+    store: Result<Arc<CredentialStore>, SecretError>,
 }
 
 impl KeyringStore {
@@ -60,20 +68,17 @@ impl KeyringStore {
             service: service.to_owned(),
             store: windows_native_keyring_store::Store::new()
                 .map(|s| s as Arc<CredentialStore>)
-                .map_err(|e| code(&e)),
+                .map_err(|e| SecretError::Store(error_code(&e))),
         }
     }
 
     fn entry(&self, k: SecretKey) -> Result<Entry, SecretError> {
-        let store = self
-            .store
-            .as_ref()
-            .map_err(|c| SecretError::Store(c.clone()))?;
-        let target = format!("{}:{}", self.service, k.account());
+        let store = self.store.as_ref().map_err(|e| *e)?;
+        let target = target_name(&self.service, k);
         let mods = HashMap::from([("target", target.as_str()), ("persistence", "Local")]);
         store
             .build(&self.service, k.account(), Some(&mods))
-            .map_err(|e| SecretError::Store(code(&e)))
+            .map_err(|e| SecretError::Store(error_code(&e)))
     }
 }
 
@@ -83,8 +88,13 @@ impl Default for KeyringStore {
     }
 }
 
+/// Credential Manager target name. Changing it orphans stored secrets.
+fn target_name(service: &str, k: SecretKey) -> String {
+    format!("{service}:{}", k.account())
+}
+
 /// Map a keyring error to a fixed code; never forwards payloads (they may hold secret bytes).
-fn code(e: &KrError) -> String {
+fn error_code(e: &KrError) -> &'static str {
     match e {
         KrError::PlatformFailure(_) => "platform_failure",
         KrError::NoStorageAccess(_) => "no_storage_access",
@@ -99,7 +109,6 @@ fn code(e: &KrError) -> String {
         KrError::NotSupportedByStore(_) => "not_supported",
         _ => "unknown",
     }
-    .to_owned()
 }
 
 impl SecretStore for KeyringStore {
@@ -107,23 +116,20 @@ impl SecretStore for KeyringStore {
         match self.entry(k)?.get_password() {
             Ok(v) => Ok(Some(v)),
             Err(KrError::NoEntry) => Ok(None),
-            Err(e) => Err(SecretError::Store(code(&e))),
+            Err(e) => Err(SecretError::Store(error_code(&e))),
         }
     }
 
-    fn set(&self, k: SecretKey, v: &str) -> Result<(), SecretError> {
-        if v.is_empty() {
-            return self.delete(k);
-        }
+    fn put(&self, k: SecretKey, v: &str) -> Result<(), SecretError> {
         self.entry(k)?
             .set_password(v)
-            .map_err(|e| SecretError::Store(code(&e)))
+            .map_err(|e| SecretError::Store(error_code(&e)))
     }
 
     fn delete(&self, k: SecretKey) -> Result<(), SecretError> {
         match self.entry(k)?.delete_credential() {
             Ok(()) | Err(KrError::NoEntry) => Ok(()),
-            Err(e) => Err(SecretError::Store(code(&e))),
+            Err(e) => Err(SecretError::Store(error_code(&e))),
         }
     }
 }
@@ -149,17 +155,54 @@ impl SecretStore for MemoryStore {
         Ok(self.lock().get(&k).cloned())
     }
 
-    fn set(&self, k: SecretKey, v: &str) -> Result<(), SecretError> {
-        if v.is_empty() {
-            self.lock().remove(&k);
-        } else {
-            self.lock().insert(k, v.to_owned());
-        }
+    fn put(&self, k: SecretKey, v: &str) -> Result<(), SecretError> {
+        self.lock().insert(k, v.to_owned());
         Ok(())
     }
 
     fn delete(&self, k: SecretKey) -> Result<(), SecretError> {
         self.lock().remove(&k);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct Leaky;
+    impl std::fmt::Display for Leaky {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "hunter2")
+        }
+    }
+    impl std::error::Error for Leaky {}
+
+    #[test]
+    fn error_codes_never_leak_payloads() {
+        let errs = [
+            KrError::BadEncoding(b"hunter2".to_vec()),
+            KrError::BadDataFormat(b"hunter2".to_vec(), Box::new(Leaky)),
+            KrError::Invalid("hunter2".into(), "hunter2".into()),
+            KrError::PlatformFailure(Box::new(Leaky)),
+            KrError::NoStorageAccess(Box::new(Leaky)),
+            KrError::TooLong("hunter2".into(), 1),
+            KrError::BadStoreFormat("hunter2".into()),
+            KrError::NotSupportedByStore("hunter2".into()),
+        ];
+        for e in &errs {
+            let se = SecretError::Store(error_code(e));
+            let out = format!("{se} {se:?}");
+            assert!(!out.contains("hunter2"), "leak in {out}");
+        }
+    }
+
+    #[test]
+    fn target_name_is_stable() {
+        assert_eq!(
+            target_name("ScribeHook", SecretKey::WebhookUrl),
+            "ScribeHook:webhook_url"
+        );
     }
 }

@@ -33,9 +33,16 @@ fn account_names() {
 }
 
 #[test]
-fn error_output_never_contains_secret() {
-    let e = scribehook_core::secrets::SecretError::Store("code".into());
-    assert!(!format!("{e} {e:?}").contains("hunter2"));
+fn set_through_dyn_trait_object() {
+    let m = MemoryStore::new();
+    let s: &dyn SecretStore = &m;
+    s.set(SecretKey::ElevenLabsApiKey, "k").unwrap();
+    assert_eq!(
+        s.get(SecretKey::ElevenLabsApiKey).unwrap().as_deref(),
+        Some("k")
+    );
+    s.set(SecretKey::ElevenLabsApiKey, "").unwrap();
+    assert_eq!(s.get(SecretKey::ElevenLabsApiKey).unwrap(), None);
 }
 
 /// Touches the real Windows Credential Manager (service `ScribeHook-test`).
@@ -58,6 +65,9 @@ fn keyring_roundtrip() {
         s.get(SecretKey::HmacSecret).unwrap().as_deref(),
         Some("s3cret-value")
     );
+    let uni = "https://example.com/zażółć";
+    s.set(SecretKey::HmacSecret, uni).unwrap();
+    assert_eq!(s.get(SecretKey::HmacSecret).unwrap().as_deref(), Some(uni));
     s.set(SecretKey::HmacSecret, "").unwrap();
     assert_eq!(s.get(SecretKey::HmacSecret).unwrap(), None);
     s.delete(SecretKey::HmacSecret).unwrap();
