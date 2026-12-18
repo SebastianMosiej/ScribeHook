@@ -50,10 +50,6 @@ impl Theme {
     pub fn problem_color(&self, error: bool) -> Color32 {
         if error { self.error } else { self.warning }
     }
-    /// The built-in dark theme.
-    pub fn default_dark() -> Self {
-        Self::of(ThemeId::DefaultDark)
-    }
 
     /// The theme `id`.
     pub fn of(id: ThemeId) -> Self {
@@ -62,7 +58,7 @@ impl Theme {
 
     /// A dark ground: egui's dark base visuals fit it.
     pub fn is_dark(&self) -> bool {
-        luminance(self.background) < 0.5
+        is_dark_ground(self.background)
     }
 
     /// The color of selected text, which sits on the accent: the ground or the text,
@@ -145,6 +141,11 @@ pub fn contrast_ratio(a: Color32, b: Color32) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
     (hi + 0.05) / (lo + 0.05)
+}
+
+/// A ground dark enough for light text (and for egui's dark visuals).
+pub(crate) fn is_dark_ground(c: Color32) -> bool {
+    luminance(c) < 0.5
 }
 
 /// WCAG relative luminance.
@@ -300,8 +301,12 @@ mod tests {
             light.background
         );
         assert!(!ctx.style_of(egui::Theme::Light).visuals.dark_mode);
-        Theme::of(ThemeId::NordPolarNight).apply(&ctx);
+        let dark = Theme::of(ThemeId::NordPolarNight);
+        dark.apply(&ctx);
         assert_eq!(ctx.theme(), egui::Theme::Dark);
+        let v = ctx.style_of(egui::Theme::Dark).visuals.clone();
+        assert_eq!(v.panel_fill, dark.background);
+        assert_eq!(v.override_text_color, Some(dark.text));
     }
 
     #[test]
@@ -314,18 +319,7 @@ mod tests {
 
     #[test]
     fn default_widget_alpha_matches_spike_quirk_6() {
-        assert_eq!(Theme::default_dark().widget_alpha, 215);
-    }
-
-    #[test]
-    fn apply_sets_the_tokens() {
-        let ctx = egui::Context::default();
-        let t = Theme::default_dark();
-        t.apply(&ctx);
-        let v = ctx.style_of(egui::Theme::Dark).visuals.clone();
-        assert_eq!(v.panel_fill, t.background);
-        assert_eq!(v.override_text_color, Some(t.text));
-        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        assert_eq!(Theme::of(ThemeId::DefaultDark).widget_alpha, 215);
     }
 
     #[test]

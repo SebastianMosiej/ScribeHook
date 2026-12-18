@@ -166,6 +166,11 @@ impl<C> Dialog<C> {
     }
 }
 
+/// The theme `choice` gives now (reads Windows' light or dark mode).
+fn current_theme(choice: ThemeChoice) -> ThemeId {
+    theme::resolve(choice, system_theme::system_prefers_dark())
+}
+
 /// The builder of a dialog viewport: hidden until the app shows it, not activated.
 fn dialog_builder(title: &str, size: [f32; 2]) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
@@ -430,7 +435,7 @@ struct App {
 
 impl App {
     fn new(ctx: &egui::Context, s: Startup) -> Self {
-        let theme_id = theme::resolve(s.settings.theme, system_theme::system_prefers_dark());
+        let theme_id = current_theme(s.settings.theme);
         let theme = Theme::of(theme_id);
         theme.apply(ctx);
         let lang = i18n::resolve_ui(s.settings.ui_language);
@@ -849,8 +854,7 @@ impl App {
             ctx.request_repaint_of(widget_id());
         }
         if applied.theme {
-            let id = theme::resolve(saved.theme, system_theme::system_prefers_dark());
-            self.set_theme(ctx, id);
+            self.set_theme(ctx, current_theme(saved.theme));
         }
         // The settings are saved either way; the window says the Run key did not follow
         // (unless it already reports a cleanup failure). The next start tries again.
@@ -1068,8 +1072,7 @@ impl App {
         self.next_theme_poll = now + THEME_POLL;
         let choice = self.main.draft.base().theme;
         if matches!(choice, ThemeChoice::FollowSystem { .. }) {
-            let id = theme::resolve(choice, system_theme::system_prefers_dark());
-            self.set_theme(ctx, id);
+            self.set_theme(ctx, current_theme(choice));
         }
     }
 

@@ -368,6 +368,7 @@ mod tests {
             Applied::default()
         );
     }
+
     #[test]
     fn draft_dirty_and_revert() {
         let mut d = Draft::new(Settings::default());

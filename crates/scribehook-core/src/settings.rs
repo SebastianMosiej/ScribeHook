@@ -182,7 +182,9 @@ impl ThemeId {
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum ThemeChoice {
+    /// Always this theme.
     Fixed { theme: ThemeId },
+    /// The pick for Windows' light mode and the pick for its dark mode.
     FollowSystem { light: ThemeId, dark: ThemeId },
 }
 

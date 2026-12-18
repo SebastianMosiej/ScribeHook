@@ -47,7 +47,7 @@ mod tests {
     }
 
     #[test]
-    fn the_real_value_can_be_read() {
+    fn reading_the_registry_does_not_panic() {
         // Either answer is fine; reading must not fail or panic.
         let _ = system_prefers_dark();
     }

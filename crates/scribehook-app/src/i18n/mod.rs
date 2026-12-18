@@ -102,9 +102,10 @@ keys! {
     NoLimitHint, DiskWarnBelow, BlockModeLabel, BlockFixed, BlockFromLimit,
     BlockComputed, MovingQueue, MoveAfterRecording, MoveFailed, WorkDirRejected,
     // General tab
-    UiLanguageLabel, HotkeyLabel, HotkeyPress, HotkeyHint, FailedReminder,
+    UiLanguageLabel, ThemeLabel, ThemeFollowSystem, ThemeFixed, ThemeForLight, ThemeForDark,
+    HotkeyLabel, HotkeyPress, HotkeyHint, FailedReminder,
     SourceLabel, SourceHint, Autostart, StartMinimized, CloseToTray, NotifyOnSuccess,
-    AboutHeading, Version, ThemeLabel, ThemeFollowSystem, ThemeFixed, ThemeForLight, ThemeForDark,
+    AboutHeading, Version,
     // Status tab
     QueueHeading, QueueEmpty, ColRecorded, ColLength, ColState, ColProblem, ColNextAttempt,
     DeleteAllFailed, ArchiveHeading, ArchiveOff, ArchiveEmpty, ArchiveLoading,

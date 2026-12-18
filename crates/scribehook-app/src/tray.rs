@@ -384,6 +384,7 @@ fn native(entry: &MenuItemModel, handles: &mut Vec<Handle>) -> Box<dyn IsMenuIte
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scribehook_core::settings::ThemeId;
 
     fn q(pending: usize, failed: usize) -> QueueSummary {
         QueueSummary {
@@ -547,7 +548,7 @@ mod tests {
 
     #[test]
     fn icon_colors_follow_state_and_theme() {
-        let dark = Theme::default_dark();
+        let dark = Theme::of(ThemeId::DefaultDark);
         assert_eq!(
             icon_colors(&dark, TrayState::Recording),
             (dark.surface.to_array(), dark.recording.to_array())
@@ -565,6 +566,21 @@ mod tests {
             icon_colors(&dark, TrayState::Normal),
             icon_colors(&other, TrayState::Normal)
         );
+    }
+
+    #[test]
+    fn attention_dots_differ_in_every_theme() {
+        for id in ThemeId::ALL {
+            let t = Theme::of(id);
+            let dots: Vec<_> = [TrayState::Processing, TrayState::Warning, TrayState::Error]
+                .into_iter()
+                .map(|s| icon_colors(&t, s).1)
+                .collect();
+            assert!(
+                dots[0] != dots[1] && dots[1] != dots[2] && dots[0] != dots[2],
+                "{id:?}"
+            );
+        }
     }
 
     #[test]

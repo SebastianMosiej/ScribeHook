@@ -1,5 +1,6 @@
-//! The General tab (§6.6, §6.8b, §10.1): UI language, theme, the shortcut (pressed or typed), the
-//! window and startup flags, notifications, the failed-job reminder, `source` and About.
+//! The General tab (§6.6, §6.8b, §10.1): UI language, theme, the shortcut (pressed or
+//! typed), the window and startup flags, notifications, the failed-job reminder, `source`
+//! and About.
 
 use eframe::egui;
 use scribehook_core::settings::{ThemeChoice, ThemeId, UiLanguage};
@@ -16,6 +17,7 @@ const LANGUAGES: [(UiLanguage, T); 3] = [
     (UiLanguage::Pl, T::LanguagePolish),
     (UiLanguage::System, T::LanguageSystem),
 ];
+
 /// `choice` switched to following Windows (`follow`) or to one fixed theme. A fixed
 /// theme becomes the pick for its own mode (the other starts from the built-in theme);
 /// following becomes its light-mode pick.

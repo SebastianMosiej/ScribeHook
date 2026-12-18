@@ -170,7 +170,7 @@ impl Catalog for Pl {
             T::UiLanguageLabel => "Język",
             T::ThemeLabel => "Motyw",
             T::ThemeFollowSystem => "Zgodnie z Windows",
-            T::ThemeFixed => "Zawsze ten sam",
+            T::ThemeFixed => "Zawsze jeden motyw",
             T::ThemeForLight => "W trybie jasnym",
             T::ThemeForDark => "W trybie ciemnym",
             T::HotkeyLabel => "Skrót",

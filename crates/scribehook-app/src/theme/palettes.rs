@@ -10,25 +10,30 @@
 use eframe::egui::Color32;
 use scribehook_core::settings::ThemeId;
 
-use super::{Theme, contrast_ratio, from_oklab, luminance, to_oklab};
+use super::{Theme, contrast_ratio, from_oklab, is_dark_ground, to_oklab};
 
 /// A color from its `0xRRGGBB` hex value, as palettes publish them.
 const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
+/// One step of [`readable`] in OKLab lightness.
+const READABLE_STEP: f32 = 0.005;
+/// Enough steps of [`READABLE_STEP`] to cross the whole lightness range (0 to 1).
+const READABLE_MAX_STEPS: u32 = 200;
+
 /// `c` with its perceptual lightness lowered (on light grounds) or raised (on dark ones)
 /// in small steps until it has at least `min` contrast with each of `grounds`. Hue and
 /// chroma stay: the same color, readable there.
 fn readable(c: Color32, grounds: &[Color32], min: f32) -> Color32 {
-    let step = if grounds.iter().all(|g| luminance(*g) < 0.5) {
-        0.005
+    let step = if grounds.iter().all(|g| is_dark_ground(*g)) {
+        READABLE_STEP
     } else {
-        -0.005
+        -READABLE_STEP
     };
     let [mut l, a, b] = to_oklab(c);
     let mut out = c;
-    for _ in 0..200 {
+    for _ in 0..READABLE_MAX_STEPS {
         if grounds.iter().all(|g| contrast_ratio(out, *g) >= min) {
             break;
         }
@@ -38,7 +43,7 @@ fn readable(c: Color32, grounds: &[Color32], min: f32) -> Color32 {
     out
 }
 
-/// The theme's name as its authors write it (a proper name: never translated).
+/// The theme's name as the user chose the set (§10.1): a proper name, never translated.
 pub fn name(id: ThemeId) -> &'static str {
     match id {
         ThemeId::DefaultLight => "ScribeHook Light",
@@ -46,11 +51,11 @@ pub fn name(id: ThemeId) -> &'static str {
         ThemeId::GruvboxLight => "Gruvbox Light",
         ThemeId::GruvboxDark => "Gruvbox Dark",
         ThemeId::TokyoNightDay => "Tokyo Night Day",
-        ThemeId::TokyoNightNight => "Tokyo Night",
+        ThemeId::TokyoNightNight => "Tokyo Night Night",
         ThemeId::EverforestLight => "Everforest Light",
-        ThemeId::EverforestNight => "Everforest Dark",
-        ThemeId::NordPolarDay => "Nord Light",
-        ThemeId::NordPolarNight => "Nord",
+        ThemeId::EverforestNight => "Everforest Night",
+        ThemeId::NordPolarDay => "Nord Polar Day",
+        ThemeId::NordPolarNight => "Nord Polar Night",
     }
 }
 
@@ -167,15 +172,15 @@ fn tokyo_night() -> Theme {
 }
 
 /// Tokyo Night Day. Its foreground blue keeps 4.5:1 on the background only, so raised
-/// areas use the background too and are set apart by the border; muted text is blue5,
-/// and the accent is the foreground blue (selected text must read on it).
+/// areas use the background too and are set apart by the border. The accent is blue5
+/// (the palette's blue is too light for selected text on it) and muted text blue6.
 fn tokyo_night_day() -> Theme {
     Theme {
         background: hex(0xE1E2E7), // bg
         surface: hex(0xE1E2E7),    // bg
         text: hex(0x3760BF),       // fg
-        muted_text: hex(0x006A83), // blue5
-        accent: hex(0x3760BF),     // fg
+        muted_text: hex(0x2E5857), // blue6
+        accent: hex(0x006A83),     // blue5
         recording: hex(0xC64343),  // red1
         busy: hex(0x007197),       // cyan
         success: hex(0x587539),    // green

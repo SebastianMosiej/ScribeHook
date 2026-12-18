@@ -150,7 +150,7 @@ impl Catalog for En {
             T::UiLanguageLabel => "Language",
             T::ThemeLabel => "Theme",
             T::ThemeFollowSystem => "Follow Windows",
-            T::ThemeFixed => "Always the same",
+            T::ThemeFixed => "Always use one theme",
             T::ThemeForLight => "In light mode",
             T::ThemeForDark => "In dark mode",
             T::HotkeyLabel => "Shortcut",
