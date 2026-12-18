@@ -1,5 +1,6 @@
 //! What egui draws. Window visibility is decided elsewhere (`win`).
 
+pub mod destination_list;
 pub mod draft;
 pub mod main_window;
 pub mod mic_list;
