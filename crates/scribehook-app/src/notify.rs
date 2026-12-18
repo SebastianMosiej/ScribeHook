@@ -49,7 +49,7 @@ pub enum Notice {
     SettingsRecovered,
     /// The working folder could not be used; the default one is used until it is fixed.
     WorkDirFallback,
-    /// The app hit an internal error and closes; recordings on disk are kept.
+    /// A thread panicked (the app may stop working); recordings on disk are kept.
     Panic,
 }
 

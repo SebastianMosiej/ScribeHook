@@ -40,6 +40,7 @@ use crate::controller::{Effect, Input};
 use crate::hotkey::{HotkeyBinding, HotkeyIssue};
 use crate::i18n::{self, Lang, T};
 use crate::notify::{self, Notice, Notifier};
+use crate::panic;
 use crate::runtime::control::{self, ControlDeps, ControlMsg, ControlThread, UiEvent};
 use crate::runtime::pipeline_host::{HostDeps, MAX_WAIT, PipelineCommand, PipelineHost};
 use crate::runtime::snapshot::{RecPhaseView, UiSnapshot};
@@ -185,6 +186,7 @@ pub fn run() -> i32 {
         .ok()
         .map(|g| Box::new(g) as LogGuard);
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
+    panic::install();
     let path = settings_path();
     // A file that exists but cannot be read must never be overwritten by a save (a JSON
     // error is safe: `load_or_recover` moved that file aside).
@@ -399,7 +401,9 @@ impl App {
             .ok();
 
         let (tray, tray_actions) = start_tray(ctx, &theme, lang, &to_control);
-        let notifier = Notifier::spawn(tray.as_ref().and_then(Tray::balloon_target))
+        let balloon = tray.as_ref().and_then(Tray::balloon_target);
+        panic::arm(balloon, lang);
+        let notifier = Notifier::spawn(balloon)
             .inspect_err(|e| tracing::error!(kind = ?e.kind(), "notifications unavailable"))
             .ok();
 
@@ -691,6 +695,7 @@ impl App {
         }
         if applied.language {
             self.lang = i18n::resolve_ui(saved.ui_language);
+            panic::set_lang(self.lang);
             ctx.request_repaint_of(widget_id());
         }
         tracing::info!(?applied, "settings saved");

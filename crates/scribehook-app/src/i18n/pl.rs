@@ -476,8 +476,8 @@ impl Catalog for Pl {
                 "Wybranego folderu roboczego nie można użyć, więc na razie używany jest domyślny. Szczegóły w zakładce Pliki.".into(),
             ),
             Notice::Panic => (
-                "ScribeHook zatrzymał się",
-                "Błąd wewnętrzny zamknął aplikację. Nagrania zostają zachowane i zostaną wysłane przy następnym uruchomieniu.".into(),
+                "Błąd ScribeHook",
+                "Wystąpił błąd wewnętrzny; zapisano go w logu. Nagrania zostają zachowane; jeśli ScribeHook przestanie działać, uruchom go ponownie.".into(),
             ),
         };
         (title.into(), body)

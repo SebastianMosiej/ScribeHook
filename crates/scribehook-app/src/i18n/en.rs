@@ -439,8 +439,8 @@ impl Catalog for En {
                 "The chosen working folder cannot be used, so the default one is used for now. See the Storage tab.".into(),
             ),
             Notice::Panic => (
-                "ScribeHook stopped",
-                "An internal error closed the app. Your recordings are kept and will be sent at the next start.".into(),
+                "ScribeHook error",
+                "An internal error occurred and was written to the log. Your recordings are kept; if ScribeHook stops working, start it again.".into(),
             ),
         };
         (title.into(), body)
