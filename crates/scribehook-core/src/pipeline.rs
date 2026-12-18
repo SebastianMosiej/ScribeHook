@@ -3,8 +3,8 @@
 //! The worker owns the queue. Jobs live in memory (`Worker::jobs`, filled by
 //! [`Worker::resume`] and [`Worker::enqueue`]) and memory is authoritative within a
 //! session: every transition is applied in memory first, then saved to `job.json`, and
-//! events are sent after that. If a save fails the new state is kept, the job is marked
-//! dirty and saved again at the start of the next [`Worker::run_once`]; the retry schedule
+//! events are sent after that. The job is saved and then applied in memory whether or not
+//! the save succeeded; if it failed the new state is kept, the job is marked dirty and saved again at the start of the next [`Worker::run_once`]; the retry schedule
 //! is always set in memory, so a failing disk never makes the worker spin and the
 //! transcript is never fetched twice in one session. After a crash with a lagging disk a
 //! stage may be redone once, so delivery is at-least-once (the webhook's `Idempotency-Key`
@@ -29,7 +29,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
-/// What the worker tells the UI. Sent after the transition was applied and saved.
+/// What the worker tells the UI. Sent after the transition is applied in memory (normally
+/// also saved; see the guarantees on [`Worker`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerEvent {
     /// The webhook accepted the note.
@@ -50,6 +51,7 @@ pub enum WorkerEvent {
 pub struct WorkerDeps {
     /// Job storage; the worker is its only writer of job state.
     pub store: JobStore,
+    /// Speech-to-text backend; replaceable with [`Worker::reconfigure`].
     pub transcriber: Arc<dyn Transcriber>,
     /// Resolves each job's own destination.
     pub sinks: Arc<dyn SinkResolver>,
@@ -57,6 +59,7 @@ pub struct WorkerDeps {
     pub source: String,
     /// `None`: delivered jobs are deleted instead of archived.
     pub archive_root: Option<PathBuf>,
+    /// Time source for retry scheduling.
     pub clock: Arc<dyn Clock>,
     /// Receiver of [`WorkerEvent`]s; a closed receiver is ignored.
     pub events: UnboundedSender<WorkerEvent>,
@@ -166,6 +169,7 @@ fn apply_failure(job: &mut Job, err: StageError, now: DateTime<Utc>) -> WorkerEv
 }
 
 impl Worker {
+    /// A worker with an empty queue; call [`resume`](Self::resume) next.
     pub fn new(deps: WorkerDeps) -> Self {
         Self {
             deps,
@@ -229,6 +233,7 @@ impl Worker {
     /// Retries archiving (or removing, without an archive root) every `Delivered` job;
     /// returns how many are done. Idempotent.
     pub fn retry_archives(&mut self) -> usize {
+        self.flush_dirty();
         let delivered: Vec<Job> = self
             .jobs
             .iter()
@@ -245,6 +250,10 @@ impl Worker {
     }
 
     /// Processes at most one due job (oldest first) through as many stages as succeed.
+    ///
+    /// Returns `Some(id)` when a due job was attempted, whatever the outcome (delivered,
+    /// retry scheduled, or `Failed`), and `None` when nothing is due. The same job is never
+    /// returned again immediately, because every failure schedules or terminates it.
     pub async fn run_once(&mut self) -> Option<JobId> {
         self.flush_dirty();
         let now = self.deps.clock.now();
@@ -390,8 +399,8 @@ impl Worker {
         }
     }
 
-    /// Applies `job` in memory, then saves it. A failed save keeps the new state and
-    /// marks the job dirty.
+    /// Saves `job`, then applies it in memory whether or not the save succeeded. A failed
+    /// save keeps the new state and marks the job dirty.
     fn commit(&mut self, job: Job) {
         let id = job.id;
         let saved = self.deps.store.save(&job);
@@ -432,8 +441,7 @@ impl Worker {
                 job.duration_ms = ms;
                 self.commit(job);
             }
-            Err(e) => {
-                tracing::warn!(job = %job.id, kind = ?e.kind(), "unreadable recording");
+            Err(_) => {
                 let err = StageError::new(
                     Stage::Transcription,
                     ErrorClass::Content,

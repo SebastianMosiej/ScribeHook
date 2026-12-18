@@ -727,11 +727,16 @@ async fn reconfigure_uses_new_transcriber_on_requeue() {
     w.run_once().await;
     assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
     let calls = Arc::new(AtomicUsize::new(0));
-    w.reconfigure(Counting::new(&calls), None);
+    w.reconfigure(Counting::new(&calls), Some(env.archive.clone()));
     assert_eq!(w.requeue_config_failures().unwrap(), 1);
     assert_eq!(w.run_once().await, Some(job.id));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(env.load(job.id).is_none());
+    assert_eq!(
+        archive_entries(&env.archive).len(),
+        1,
+        "new archive root used"
+    );
 }
 
 #[tokio::test]
@@ -800,4 +805,19 @@ async fn worker_and_run_once_future_are_send() {
     assert_send(&w);
     let fut = w.run_once();
     assert_send(&fut);
+}
+
+#[tokio::test]
+async fn run_once_returns_some_after_transcription_failure() {
+    let env = Env::new().await;
+    env.stt.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&env.stt)
+        .await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert_eq!(w.run_once().await, None);
 }
