@@ -38,7 +38,7 @@ The user chose: **a single native Windows application in Rust** (instead of hard
 - Reference microphone: any USB microphone; it must work with any input device.
 - API: `POST https://api.elevenlabs.io/v1/speech-to-text`, header `xi-api-key`, multipart (`model_id`, `file`, `file_format` = `pcm_s16le_16` | `other`, optionally `language_code`, `tag_audio_events`, `timestamps_granularity`).
 - Webhook: HTTP POST JSON UTF-8; success = 2xx.
-- The user has other AHK scripts: `^!q`, `^+r`, `F13`, `F14` are taken. The default shortcut `Ctrl+Alt+R` is free.
+- The default shortcut must not collide with shortcuts that other common tools (e.g. AutoHotkey scripts) tend to register; `Ctrl+Alt+R` was free in the spike, and the shortcut is configurable.
 
 ## 4. Approaches considered (user decision)
 
