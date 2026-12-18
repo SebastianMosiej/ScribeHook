@@ -729,6 +729,7 @@ impl eframe::App for App {
                 queue,
                 devices: &devices,
                 waiting: &waiting,
+                to_control: &self.to_control,
             },
         );
         if action == Some(WindowAction::Save) {

@@ -17,11 +17,13 @@ use scribehook_core::validate::{Problem, Severity, validate};
 use crate::debounce::Debouncer;
 use crate::hotkey::HotkeyIssue;
 use crate::i18n::{self, Lang, T};
+use crate::runtime::control::ControlMsg;
 use crate::theme::Theme;
 use crate::ui::draft::{Draft, DraftSecretView, SecretEdits};
 use crate::ui::secret_field::StoredSecrets;
 use crate::ui::tab_destinations::{DestinationsTab, DestinationsView};
 use crate::ui::tab_mics::MicsTab;
+use crate::ui::tab_transcription::{TranscriptionTab, TranscriptionView};
 use std::collections::BTreeMap;
 
 use scribehook_core::audio::DeviceInfo;
@@ -133,6 +135,8 @@ pub struct WindowView<'a> {
     pub devices: &'a [DeviceInfo],
     /// Queued jobs per destination.
     pub waiting: &'a BTreeMap<DestinationId, usize>,
+    /// The controller thread (the transcription test).
+    pub to_control: &'a Sender<ControlMsg>,
 }
 
 /// What the window asks the app to do.
@@ -173,6 +177,8 @@ pub struct MainWindow {
     mics: MicsTab,
     /// The Destinations tab (selection, pending test).
     dests: DestinationsTab,
+    /// The Transcription tab (the last test).
+    transcription: TranscriptionTab,
     /// Which secrets are saved, for the secret fields.
     stored: StoredSecrets,
     /// Id of the request `problems` answers (0: none yet, they belong to the saved
@@ -226,6 +232,7 @@ impl MainWindow {
             answered: 0,
             mics: MicsTab::default(),
             dests: DestinationsTab::default(),
+            transcription: TranscriptionTab::default(),
             stored,
         }
     }
@@ -294,6 +301,7 @@ impl MainWindow {
             queue,
             devices,
             waiting,
+            to_control,
         } = view;
         let mut action = None;
         egui::Panel::left("main_tabs")
@@ -376,8 +384,17 @@ impl MainWindow {
                     };
                     self.dests.draw(ui, &mut self.draft, &mut self.stored, view);
                 }
+                MainTab::Transcription => {
+                    let view = TranscriptionView {
+                        to_control,
+                        lang,
+                        theme,
+                    };
+                    self.transcription
+                        .draw(ui, &mut self.draft, &mut self.stored, view);
+                }
                 // Not built yet.
-                MainTab::Transcription | MainTab::Storage | MainTab::General => {}
+                MainTab::Storage | MainTab::General => {}
             }
         });
         // After the panels, so this frame's edits are seen now.

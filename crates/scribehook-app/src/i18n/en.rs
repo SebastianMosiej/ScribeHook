@@ -86,9 +86,41 @@ impl Catalog for En {
             T::DeleteActiveRefused => {
                 "The active destination cannot be deleted; make another one active first"
             }
-            T::SaveBeforeTest => "Save the changes to test this destination",
+            T::SaveBeforeTest => "Save the changes first to test them",
             T::TestSending => "Sending…",
             T::TestDelivered => "Delivered (HTTP 2xx)",
+            T::ApiKeyLabel => "ElevenLabs API key",
+            T::TranscriptionLanguage => "Transcription language",
+            T::LanguageAutoHint => "Empty: detect automatically (e.g. en, pl)",
+            T::ModelId => "Model",
+            T::TagAudioEvents => "Mark sounds such as (laughter) in the text",
+            T::QualityLabel => "Recording quality",
+            T::Quality16 => "16 kHz (recommended)",
+            T::Quality24 => "24 kHz",
+            T::Quality48 => "48 kHz",
+            T::QualityHint16 => {
+                "Everything speech recognition needs, and the smallest files (≈ 1.9 MB/min)."
+            }
+            T::QualityHint24 => {
+                "Better for listening back; transcription is not more accurate (≈ 2.9 MB/min)."
+            }
+            T::QualityHint48 => {
+                "Best for listening back or archiving; transcription is not more accurate (≈ 5.8 MB/min)."
+            }
+            T::MaxRecording => "Maximum recording length",
+            T::Minutes => "min",
+            T::TestTranscription => "Test ElevenLabs",
+            T::TestTranscriptionHint => {
+                "Records a few seconds with the preferred microphone and transcribes them; nothing is kept or sent."
+            }
+            T::TestRecording => "Recording… speak now",
+            T::TestTranscribing => "Transcribing…",
+            T::TranscriptHeading => "Transcript:",
+            T::TestBusy => "A recording is in progress; try again when it has ended",
+            T::TestNoMicrophone => "No preferred microphone is connected",
+            T::TestNoAudio => "The microphone gave no audio",
+            T::TestTempFolder => "The temporary folder for the test could not be created",
+            T::TestCancelled => "Cancelled",
             T::SecretSaved => "Saved; type to replace",
             T::SecretNotSet => "Not set",
             T::SecretWillBeRemoved => "Removed when you save",

@@ -86,9 +86,41 @@ impl Catalog for Pl {
             T::DeleteActiveRefused => {
                 "Nie można usunąć aktywnego miejsca docelowego; najpierw ustaw jako aktywne inne"
             }
-            T::SaveBeforeTest => "Zapisz zmiany, aby przetestować to miejsce docelowe",
+            T::SaveBeforeTest => "Najpierw zapisz zmiany, aby je przetestować",
             T::TestSending => "Wysyłanie…",
             T::TestDelivered => "Dostarczono (HTTP 2xx)",
+            T::ApiKeyLabel => "Klucz API ElevenLabs",
+            T::TranscriptionLanguage => "Język transkrypcji",
+            T::LanguageAutoHint => "Puste: wykrywaj automatycznie (np. pl, en)",
+            T::ModelId => "Model",
+            T::TagAudioEvents => "Oznaczaj w tekście dźwięki, np. (śmiech)",
+            T::QualityLabel => "Jakość nagrania",
+            T::Quality16 => "16 kHz (zalecane)",
+            T::Quality24 => "24 kHz",
+            T::Quality48 => "48 kHz",
+            T::QualityHint16 => {
+                "Wszystko, czego potrzebuje rozpoznawanie mowy, i najmniejsze pliki (≈ 1,9 MB/min)."
+            }
+            T::QualityHint24 => {
+                "Lepsza do odsłuchu; transkrypcja nie jest dokładniejsza (≈ 2,9 MB/min)."
+            }
+            T::QualityHint48 => {
+                "Najlepsza do odsłuchu i archiwum; transkrypcja nie jest dokładniejsza (≈ 5,8 MB/min)."
+            }
+            T::MaxRecording => "Maksymalna długość nagrania",
+            T::Minutes => "min",
+            T::TestTranscription => "Testuj ElevenLabs",
+            T::TestTranscriptionHint => {
+                "Nagrywa kilka sekund preferowanym mikrofonem i je transkrybuje; nic nie jest zachowywane ani wysyłane."
+            }
+            T::TestRecording => "Nagrywanie… mów teraz",
+            T::TestTranscribing => "Transkrypcja…",
+            T::TranscriptHeading => "Transkrypcja:",
+            T::TestBusy => "Trwa nagrywanie; spróbuj ponownie, gdy się zakończy",
+            T::TestNoMicrophone => "Nie podłączono preferowanego mikrofonu",
+            T::TestNoAudio => "Mikrofon nie dał dźwięku",
+            T::TestTempFolder => "Nie udało się utworzyć folderu tymczasowego na test",
+            T::TestCancelled => "Anulowano",
             T::SecretSaved => "Zapisano; wpisz, aby zastąpić",
             T::SecretNotSet => "Nie ustawiono",
             T::SecretWillBeRemoved => "Zostanie usunięte po zapisaniu",

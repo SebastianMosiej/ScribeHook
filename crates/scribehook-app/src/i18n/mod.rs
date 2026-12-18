@@ -90,6 +90,12 @@ keys! {
     KindGeneric, UnnamedDestination, DestActive, DestNewName, DestName, DestKind, WebhookUrl, AuthModeLabel,
     AuthNone, AuthHmac, AuthHeaderToken, AuthHeaderName, SigningSecret, AuthToken, SetActive,
     ConfirmDeleteDestination, DeleteActiveRefused, SaveBeforeTest, TestSending, TestDelivered,
+    // Transcription tab
+    ApiKeyLabel, TranscriptionLanguage, LanguageAutoHint, ModelId, TagAudioEvents,
+    QualityLabel, Quality16, Quality24, Quality48, QualityHint16, QualityHint24, QualityHint48,
+    MaxRecording, Minutes, TestTranscription, TestTranscriptionHint, TestRecording,
+    TestTranscribing, TranscriptHeading, TestBusy, TestNoMicrophone, TestNoAudio,
+    TestTempFolder, TestCancelled,
     // Secret fields
     SecretSaved, SecretNotSet, SecretWillBeRemoved, SecretRemove, SecretKeep,
 }
@@ -205,6 +211,20 @@ pub fn confirm_delete_destination(lang: Lang, waiting: usize) -> String {
             "{ask} {}",
             catalog(lang).jobs_of_deleted_destination(waiting)
         )
+    }
+}
+
+/// Why a transcription test gave no transcript.
+pub fn test_error(lang: Lang, e: &crate::runtime::test_transcription::TestError) -> String {
+    use crate::runtime::test_transcription::TestError as E;
+    match e {
+        E::Busy => t(lang, T::TestBusy).to_string(),
+        E::NoMicrophone => t(lang, T::TestNoMicrophone).to_string(),
+        E::Audio(a) => audio_error(lang, a),
+        E::NoAudio => t(lang, T::TestNoAudio).to_string(),
+        E::TempFolder(_) => t(lang, T::TestTempFolder).to_string(),
+        E::Transcription(s) => stage_error(lang, s),
+        E::Cancelled => t(lang, T::TestCancelled).to_string(),
     }
 }
 
@@ -407,6 +427,30 @@ mod tests {
             }
         }
         assert!(audio_error(Lang::En, &all[1]).contains("0x88890004"));
+    }
+
+    #[test]
+    fn test_errors_are_translated() {
+        use crate::runtime::test_transcription::TestError as E;
+        use scribehook_core::errors::{Stage, StageError};
+        let all = [
+            E::Busy,
+            E::NoMicrophone,
+            E::Audio(AudioError::MicNotResponding),
+            E::NoAudio,
+            E::TempFolder(std::io::ErrorKind::PermissionDenied),
+            E::Transcription(StageError::http(Stage::Transcription, 401, "x")),
+            E::Cancelled,
+        ];
+        for lang in [Lang::En, Lang::Pl] {
+            for e in &all {
+                assert!(!test_error(lang, e).trim().is_empty());
+            }
+        }
+        assert_ne!(
+            test_error(Lang::En, &E::Busy),
+            test_error(Lang::Pl, &E::Busy)
+        );
     }
 
     #[test]
