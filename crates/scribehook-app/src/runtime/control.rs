@@ -26,10 +26,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::join_logged;
 use super::pipeline_host::{PipelineCommand, PipelineStatus};
 use super::snapshot::{RecPhaseView, UiSnapshot};
-use crate::controller::TestRefusal;
-use crate::controller::{Controller, Effect, Input};
+use super::test_transcription::{Step, TestError, TestEvent, TestRecording, TestRequest};
+use crate::controller::{Controller, Effect, Input, TestRefusal};
 use crate::debounce::{Debouncer, SAVE_DELAY};
-use crate::runtime::test_transcription::{Step, TestError, TestEvent, TestRecording, TestRequest};
 
 /// How often the removal of a discarded job is retried.
 const REMOVE_RETRY: Duration = Duration::from_millis(100);
@@ -262,10 +261,7 @@ impl ControlLoop {
                 self.handle(Input::Tick);
             }
         }
-        // Teardown: a test recording is thrown away (its folder goes with `self.test`).
-        if self.test.take().is_some() {
-            self.deps.recorder.send(RecorderCommand::Discard);
-        }
+        self.abort_test();
     }
 
     /// A recorder event belongs to the transcription test while its recording runs
@@ -304,6 +300,19 @@ impl ControlLoop {
             self.test = Some(test);
             self.test_cancel = None;
             self.handle(Input::TestStarted);
+        }
+    }
+
+    /// At exit: throws away a test recording and cancels a test upload. The recorder
+    /// deletes the WAV after it is told to; the folder can only go once the file is
+    /// closed, so deleting it here is best effort (startup housekeeping removes leftovers).
+    fn abort_test(&mut self) {
+        if let Some(test) = self.test.take() {
+            self.deps.recorder.send(RecorderCommand::Discard);
+            drop(test);
+        }
+        if let Some(cancel) = self.test_cancel.take() {
+            cancel.notify_one();
         }
     }
 
@@ -389,6 +398,7 @@ impl ControlLoop {
         }
         if let Ok(mut s) = self.deps.snapshot.write() {
             s.phase = RecPhaseView::from(self.controller.phase());
+            s.testing = self.controller.is_testing();
         }
         (self.deps.repaint)();
     }
@@ -430,6 +440,8 @@ impl ControlLoop {
                 return Some(Input::FreeBytes(free));
             }
             Effect::Exit => {
+                // The app may end the process right after this effect.
+                self.abort_test();
                 self.exited = true;
                 (self.deps.ui)(UiEvent::Effect(Effect::Exit));
             }

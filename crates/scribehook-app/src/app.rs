@@ -499,14 +499,14 @@ impl App {
         let Some(tray) = self.tray.as_mut() else {
             return;
         };
-        let (phase, queue) = match self.snapshot.read() {
-            Ok(s) => (s.phase.clone(), s.queue),
+        let (phase, queue, testing) = match self.snapshot.read() {
+            Ok(s) => (s.phase.clone(), s.queue, s.testing),
             Err(_) => return,
         };
         let state = tray::tray_state(&phase, &queue, NO_DISK_CHECK_YET, NO_OVERDUE_FAILED_YET);
         tray.sync(
             &self.theme,
-            tray::menu_model(self.lang, &phase, &queue),
+            tray::menu_model(self.lang, &phase, &queue, testing),
             state,
             tray::tooltip(self.lang, &queue),
         );
@@ -651,7 +651,7 @@ fn start_tray(
     let (phase, queue) = (RecPhaseView::Idle, QueueSummary::default());
     let tray = Tray::new(
         theme,
-        tray::menu_model(lang, &phase, &queue),
+        tray::menu_model(lang, &phase, &queue, false),
         tray::tray_state(&phase, &queue, NO_DISK_CHECK_YET, NO_OVERDUE_FAILED_YET),
         tray::tooltip(lang, &queue),
     )

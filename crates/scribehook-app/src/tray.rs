@@ -127,8 +127,14 @@ pub enum MenuItemModel {
 }
 
 /// The tray menu in `lang`: Record or Stop, the "Queue (N pending, M errors)" submenu
-/// (Retry all, Open folder), Settings, Open log, Reset widget position, Quit.
-pub fn menu_model(lang: Lang, phase: &RecPhaseView, q: &QueueSummary) -> Vec<MenuItemModel> {
+/// (Retry all, Open folder), Settings, Open log, Reset widget position, Quit. `testing`: a
+/// transcription test holds the microphone, so Record is disabled.
+pub fn menu_model(
+    lang: Lang,
+    phase: &RecPhaseView,
+    q: &QueueSummary,
+    testing: bool,
+) -> Vec<MenuItemModel> {
     let item = |id, key, enabled| MenuItemModel::Item {
         id,
         label: i18n::t(lang, key).to_string(),
@@ -141,7 +147,7 @@ pub fn menu_model(lang: Lang, phase: &RecPhaseView, q: &QueueSummary) -> Vec<Men
         item(
             MenuId::RecordStop,
             T::TrayRecord,
-            *phase != RecPhaseView::Finishing,
+            *phase != RecPhaseView::Finishing && !testing,
         )
     };
     vec![
@@ -450,7 +456,7 @@ mod tests {
     #[test]
     fn menu_labels_follow_language() {
         for lang in [Lang::En, Lang::Pl] {
-            let m = menu_model(lang, &RecPhaseView::Idle, &q(2, 1));
+            let m = menu_model(lang, &RecPhaseView::Idle, &q(2, 1), false);
             for (id, key) in [
                 (MenuId::RecordStop, T::TrayRecord),
                 (MenuId::RetryAll, T::TrayRetryAll),
@@ -470,8 +476,8 @@ mod tests {
     fn language_switch_relabels_tray_menu() {
         let (phase, queue) = (RecPhaseView::Idle, q(2, 1));
         let (en, pl) = (
-            menu_model(Lang::En, &phase, &queue),
-            menu_model(Lang::Pl, &phase, &queue),
+            menu_model(Lang::En, &phase, &queue, false),
+            menu_model(Lang::Pl, &phase, &queue, false),
         );
         assert_eq!(
             shape(&en),
@@ -488,18 +494,27 @@ mod tests {
         let none = q(0, 0);
         assert_eq!(
             item(
-                &menu_model(Lang::En, &RecPhaseView::Idle, &none),
+                &menu_model(Lang::En, &RecPhaseView::Idle, &none, false),
                 MenuId::RecordStop
             ),
             (i18n::t(Lang::En, T::TrayRecord).to_string(), true)
         );
         for phase in [RecPhaseView::Starting, recording()] {
             assert_eq!(
-                item(&menu_model(Lang::En, &phase, &none), MenuId::RecordStop),
+                item(
+                    &menu_model(Lang::En, &phase, &none, false),
+                    MenuId::RecordStop
+                ),
                 (i18n::t(Lang::En, T::TrayStop).to_string(), true)
             );
         }
-        let finishing = menu_model(Lang::En, &RecPhaseView::Finishing, &none);
+        let finishing = menu_model(Lang::En, &RecPhaseView::Finishing, &none, false);
+        let testing = menu_model(Lang::En, &RecPhaseView::Idle, &none, true);
+        assert_eq!(
+            item(&testing, MenuId::RecordStop),
+            (i18n::t(Lang::En, T::TrayRecord).to_string(), false),
+            "a transcription test holds the microphone"
+        );
         assert!(
             !item(&finishing, MenuId::RecordStop).1,
             "nothing to toggle while saving"
@@ -508,7 +523,7 @@ mod tests {
 
     #[test]
     fn retry_all_needs_failed_jobs() {
-        let m = |failed| menu_model(Lang::En, &RecPhaseView::Idle, &q(0, failed));
+        let m = |failed| menu_model(Lang::En, &RecPhaseView::Idle, &q(0, failed), false);
         assert!(!item(&m(0), MenuId::RetryAll).1);
         assert!(item(&m(2), MenuId::RetryAll).1);
     }

@@ -714,6 +714,23 @@ fn a_test_needs_an_idle_controller_and_a_prepared_mic() {
 }
 
 #[test]
+fn a_test_may_start_while_saved_is_shown() {
+    let t = Instant::now();
+    let mut c = live_ctl(t);
+    c.handle(t, Input::Hotkey);
+    c.handle(
+        t,
+        Input::Recorder(RecorderEvent::Stopped { duration_ms: 900 }),
+    );
+    assert!(matches!(c.phase(), RecPhase::Saved { .. }));
+    assert_eq!(
+        c.test_refusal(),
+        None,
+        "the recorder is free while Saved shows"
+    );
+}
+
+#[test]
 fn hotkey_is_ignored_while_a_test_records() {
     let t = Instant::now();
     let mut c = idle_prepared(t);

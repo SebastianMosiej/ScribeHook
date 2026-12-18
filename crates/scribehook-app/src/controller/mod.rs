@@ -173,13 +173,19 @@ impl Controller {
 
     /// Why a transcription test cannot start now, if it cannot.
     pub fn test_refusal(&self) -> Option<TestRefusal> {
-        if self.phase != RecPhase::Idle || self.testing {
+        // "Saved" is only the widget's last look: the recorder is free.
+        if !self.phase.is_idle_or_saved() || self.testing {
             Some(TestRefusal::Busy)
         } else if self.prepared.is_none() || !self.in_flight.is_empty() {
             Some(TestRefusal::NoMicrophone)
         } else {
             None
         }
+    }
+
+    /// A transcription test is recording.
+    pub fn is_testing(&self) -> bool {
+        self.testing
     }
 
     /// Idle with the recorder free: device changes can be acted on now.

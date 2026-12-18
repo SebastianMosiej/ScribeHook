@@ -110,4 +110,6 @@ pub struct UiSnapshot {
     pub store_root: Option<PathBuf>,
     /// Connected microphones, as the controller thread last listed them.
     pub devices: Vec<DeviceInfo>,
+    /// A transcription test is recording (the microphone is in use; Record is disabled).
+    pub testing: bool,
 }
