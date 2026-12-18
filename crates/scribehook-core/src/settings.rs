@@ -134,6 +134,74 @@ pub enum MainTab {
     General,
 }
 
+/// A color theme of the app (Â§10.1). The palettes themselves are the app's.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeId {
+    DefaultLight,
+    DefaultDark,
+    GruvboxLight,
+    GruvboxDark,
+    TokyoNightDay,
+    TokyoNightNight,
+    EverforestLight,
+    EverforestNight,
+    NordPolarDay,
+    NordPolarNight,
+}
+
+impl ThemeId {
+    /// Every theme, light ones first.
+    pub const ALL: [ThemeId; 10] = [
+        ThemeId::DefaultLight,
+        ThemeId::GruvboxLight,
+        ThemeId::TokyoNightDay,
+        ThemeId::EverforestLight,
+        ThemeId::NordPolarDay,
+        ThemeId::DefaultDark,
+        ThemeId::GruvboxDark,
+        ThemeId::TokyoNightNight,
+        ThemeId::EverforestNight,
+        ThemeId::NordPolarNight,
+    ];
+
+    /// A dark theme (light text on a dark background).
+    pub fn is_dark(self) -> bool {
+        matches!(
+            self,
+            ThemeId::DefaultDark
+                | ThemeId::GruvboxDark
+                | ThemeId::TokyoNightNight
+                | ThemeId::EverforestNight
+                | ThemeId::NordPolarNight
+        )
+    }
+}
+
+/// Which theme the app uses: always one, or one each for Windows' light and dark mode.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ThemeChoice {
+    Fixed { theme: ThemeId },
+    FollowSystem { light: ThemeId, dark: ThemeId },
+}
+
+impl Default for ThemeChoice {
+    fn default() -> Self {
+        ThemeChoice::FollowSystem {
+            light: ThemeId::DefaultLight,
+            dark: ThemeId::DefaultDark,
+        }
+    }
+}
+
+/// Reads the theme leniently: a theme this version does not know (written by a newer
+/// one) gives the default instead of failing the whole settings file.
+fn lenient_theme<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThemeChoice, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 /// Key of the widget's placement in [`Settings::windows`].
 pub const WIN_WIDGET: &str = "widget";
 /// Key of the main window's placement in [`Settings::windows`].
@@ -172,6 +240,9 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub notify_on_success: bool,
     pub ui_language: UiLanguage,
+    /// The color theme.
+    #[serde(deserialize_with = "lenient_theme")]
+    pub theme: ThemeChoice,
     /// Window placements by key ([`WIN_WIDGET`], [`WIN_MAIN`], [`WIN_MISSING_MIC`]).
     pub windows: BTreeMap<String, WindowPlacement>,
     /// The main window's last tab.
@@ -211,6 +282,7 @@ impl Default for Settings {
             close_to_tray: true,
             notify_on_success: false,
             ui_language: UiLanguage::default(),
+            theme: ThemeChoice::default(),
             windows: BTreeMap::new(),
             main_tab: MainTab::default(),
             destinations: default_destinations(),
@@ -347,6 +419,52 @@ mod tests {
         let temp = std::env::temp_dir().join("App");
         assert_eq!(data_root_from(None, "App"), temp);
         assert_eq!(data_root_from(Some(OsStr::new("")), "App"), temp);
+    }
+
+    #[test]
+    fn theme_choice_default_and_round_trip() {
+        let missing: Settings = serde_json::from_str(r#"{"hotkey":"Ctrl+Alt+R"}"#).unwrap();
+        assert_eq!(missing.theme, ThemeChoice::default());
+        assert_eq!(
+            ThemeChoice::default(),
+            ThemeChoice::FollowSystem {
+                light: ThemeId::DefaultLight,
+                dark: ThemeId::DefaultDark
+            }
+        );
+        for theme in [
+            ThemeChoice::Fixed {
+                theme: ThemeId::NordPolarNight,
+            },
+            ThemeChoice::FollowSystem {
+                light: ThemeId::GruvboxLight,
+                dark: ThemeId::TokyoNightNight,
+            },
+        ] {
+            let s = Settings {
+                theme,
+                ..Settings::default()
+            };
+            let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert_eq!(back.theme, theme);
+        }
+    }
+
+    #[test]
+    fn an_unknown_theme_falls_back_without_losing_the_settings() {
+        let s: Settings = serde_json::from_str(
+            r#"{"hotkey":"Ctrl+Alt+F9","theme":{"mode":"fixed","theme":"from_the_future"}}"#,
+        )
+        .unwrap();
+        assert_eq!(s.theme, ThemeChoice::default());
+        assert_eq!(s.hotkey, "Ctrl+Alt+F9");
+    }
+
+    #[test]
+    fn theme_list_puts_light_themes_first() {
+        let first_dark = ThemeId::ALL.iter().position(|t| t.is_dark()).unwrap();
+        assert!(ThemeId::ALL[..first_dark].iter().all(|t| !t.is_dark()));
+        assert!(ThemeId::ALL[first_dark..].iter().all(|t| t.is_dark()));
     }
 
     #[test]
