@@ -78,28 +78,31 @@ pub enum MainTab { Status, Microphones, Transcription, Destinations, Storage, Ge
 
 ---
 
-### Task 3: Live input level + device change watcher (core) — 🔄 in progress on `feat/desktop`
+### Task 3: Live input level + device change watcher (core) — ✅ done: `a5421e5`, `532686c` on `feat/desktop` (`device_watcher_smoke` pending a hand replug)
 
-**Files:** Create `crates/scribehook-core/src/audio/level.rs`, `src/audio/watch.rs`; Modify `audio/mod.rs`; Test `tests/level.rs`
+**Files:** Create `crates/scribehook-core/src/audio/level.rs`, `src/audio/watch.rs`; Modify `audio/mod.rs`, `audio/devices.rs` (shared `with_mta` helper); Test `tests/level.rs`, `tests/watch.rs`
 
 **Interfaces — Produces:**
 ```rust
 // level.rs — settings "live level" (§6.1); runs ONLY while the Microphones tab is visible
-pub fn peak_dbfs(samples: &[f32]) -> f32                    // 20·log10(max |s|); silence → -96.0 (floor), never NaN/-inf
+pub const FLOOR_DBFS: f32 = -96.0; pub const PEAK_HOLD: Duration = 300 ms;
+pub fn peak_dbfs(samples: &[f32]) -> f32                    // 20·log10(max |s|); silence → FLOOR_DBFS, non-finite samples skipped, never NaN/-inf
 pub struct LevelMonitor;                                     // own MTA thread, one shared-mode capture client per device
 impl LevelMonitor {
-  pub fn start(device_ids: Vec<String>) -> Self;            // devices that fail to open report None, others keep running
-  pub fn levels(&self) -> HashMap<String, Option<f32>>;     // latest peak dBFS per id, decayed (peak hold ~300 ms)
+  pub fn start(device_ids: Vec<String>) -> Self;            // returns at once (devices open on the thread); fixed device list; failures report None
+  pub fn levels(&self) -> HashMap<String, Option<f32>>;     // held peak per id; None = still opening or lost; no packet for 1 s → floor
 }                                                            // Drop stops all streams and joins: the mic is idle again
 // watch.rs — §6.1 "audio client opened at start and on device change"
-pub enum DeviceChange { Added(String), Removed(String), DefaultChanged, StateChanged(String) } // ids only
+pub enum DeviceChange { Added(String), Removed(String), DefaultChanged, StateChanged(String) } // ids only; DefaultChanged is capture-only,
+                                                             // the others include render endpoints; one plug yields several events
 pub struct DeviceWatcher;                                    // IMMNotificationClient registered on its own MTA thread
-impl DeviceWatcher { pub fn start(tx: crossbeam_channel::Sender<DeviceChange>) -> Result<Self, AudioError>; } // Drop unregisters
+impl DeviceWatcher { pub fn start(tx: crossbeam_channel::Sender<DeviceChange>) -> Result<Self, AudioError>; } // Drop unregisters;
+                                                             // callbacks use try_send (never block the audio thread): pass an unbounded channel
 ```
 The monitor never shares the recorder's prepared client: it opens its own shared-mode clients (shared mode allows this). Starting a recording does not stop the monitor, but the Microphones tab is hidden during recording anyway (settings are not shown while the hotkey flow runs).
-- [ ] **Step 1:** Tests: `peak_dbfs_full_scale_is_zero` (±1.0 → 0.0); `peak_dbfs_half_is_minus_6` (±0.5 → −6.02 ± 0.01); `peak_dbfs_silence_is_floor` (zeros and empty → −96.0); `peak_dbfs_ignores_nan` (NaN samples skipped). `level_monitor_smoke` and `device_watcher_smoke` `#[ignore]` (real hardware: levels move when speaking; unplug → `Removed(id)`).
-- [ ] **Step 2–4:** FAIL → implement (reuse `devices::{hresult, backend}`; COM on the owning thread, balanced uninit) → PASS; run the ignored smokes once by hand.
-- [ ] **Step 5:** Commit `Add live input level monitor and device change watcher`.
+- [x] **Step 1:** Tests: `peak_dbfs_full_scale_is_zero` (±1.0 → 0.0); `peak_dbfs_half_is_minus_6` (±0.5 → −6.02 ± 0.01); `peak_dbfs_silence_is_floor` (zeros and empty → −96.0); `peak_dbfs_ignores_non_finite` (NaN/±inf skipped; all-NaN → floor); `level_monitor_with_no_devices_reports_nothing`; `level_monitor_unknown_device_reports_none`; `device_watcher_starts_and_stops` (in `tests/watch.rs`). `level_monitor_smoke` and `device_watcher_smoke` `#[ignore]` (real hardware: at least one mic shows a level; unplug/replug → any `DeviceChange` within 15 s).
+- [x] **Step 2–4:** FAIL → implement (reuse `devices::{backend, backend_code}`; COM through the shared `devices::with_mta`, which `list_input_devices` uses too) → PASS; run the ignored smokes once by hand.
+- [x] **Step 5:** Commit `Add live input level monitor and device change watcher`.
 
 ---
 
@@ -212,7 +215,7 @@ Rules (spec §6.1, §6.7, §6.8a):
 - `WidgetDiscard` in `Starting`/`Live` → `Recorder(Discard)` + `RemoveJob` + `HideWidget` (no `CompleteJob`: Discard emits no event).
 - Recorder endings → `CompleteJob(ev)`; `DeviceLost`/`LimitReached`/`DiskBlocked`/`Interrupted` also `Notify(…)`; then `Saved{until: now+1.5 s}` → `Tick` past `until` → `HideWidget`, `Idle`. `Error(e)` → `RemoveJob` + `Notify(RecordingFailed(e))` + `HideWidget`.
 - After `DeviceLost` or an `Interrupted` read failure → the next hotkey re-`Prepare`s (recorder contract).
-- `DeviceChanged` while `Idle` → `ListDevices` and re-`Prepare` the preferred device (§6.1 "on device change"); while recording → handled after the ending.
+- Every raw `DeviceChange` only `touch`es a `Debouncer` (Task 6); one `DeviceChanged` input is produced when it is `due`. `DeviceChanged` while `Idle` → `ListDevices` and re-`Prepare` the preferred device (§6.1 "on device change"); while recording → handled after the ending.
 - `Quit` in `Live`/`Starting` → `Recorder(Stop)`, then `Exit` after the ending's `CompleteJob`; a 5 s guard `Tick` exits anyway (the `Recording` job is then recovered by `resume`).
 - The controller never emits a focus-taking effect for the widget (no `bring_to_front` on the widget, by construction: `ShowWidget` maps to `show_no_activate` only).
 - [ ] **Step 1: Failing tests:** `hotkey_idle_with_preferred_mic_starts_recording` (effect sequence up to `Recorder(Start)` via `CreateJob`); `hotkey_live_stops`; `double_hotkey_during_start_creates_one_job`; `discard_removes_job_and_enqueues_nothing`; `no_preferred_shows_missing_mic_and_second_hotkey_focuses_it`; `disk_block_refuses_and_warn_records_with_notice`; `config_errors_open_settings_instead_of_recording`; `device_lost_keeps_audio_and_notifies`; `error_event_removes_job`; `saved_state_hides_after_1500ms`; `quit_while_live_stops_and_keeps_audio`; `quit_guard_exits_after_timeout`; `device_change_while_idle_reprepares`; `reprepare_after_device_lost`.
@@ -317,7 +320,7 @@ pub fn rows(mics: &[MicEntry], connected: &[DeviceInfo]) -> Vec<MicRow>   // mer
 pub fn move_up(mics: &mut Vec<MicEntry>, id: &str); pub fn move_down(mics: &mut Vec<MicEntry>, id: &str); // only among Preferred
 pub fn set_group(mics: &mut Vec<MicEntry>, id: &str, g: MicGroup)           // → Preferred appends at the end of the preferred list
 ```
-A `LevelMonitor` (Task 3) runs only while this tab is visible and the window is shown (start on enter, drop on leave/hide). The tab shows a level bar per connected device. An empty name falls back to a translated "Unnamed device" label (Task 13 contract).
+A `LevelMonitor` (Task 3) runs only while this tab is visible and the window is shown (start on enter, drop on leave/hide; on `DevicesListed` with a changed id set, drop and restart it, since its device list is fixed). A `None` level right after start means "opening": show an empty bar, not an error. The tab shows a level bar per connected device. An empty name falls back to a translated "Unnamed device" label (Task 13 contract).
 - [ ] **Step 1:** Tests: `rows_order_and_disconnected`; `move_up_down_only_within_preferred`; `set_group_preferred_appends_last`; `unblocking_makes_neutral`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `Add microphones tab with groups, order and live levels`.
