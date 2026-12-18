@@ -22,6 +22,7 @@ use scribehook_core::jobs::Transcript;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::pipeline::{QueueSummary, WorkerEvent};
 use scribehook_core::settings::{MicEntry, MicGroup, Quality, Settings};
+use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use scribehook_core::transcribe::{AudioUpload, Transcriber};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -285,11 +286,12 @@ fn quit_when_idle_exits_and_ends_the_thread() {
 }
 
 /// How a fake transcriber answers.
-#[derive(Clone, Copy)]
 enum Answer {
     Text,
     Unauthorized,
     Never,
+    /// Hands the upload to this transcriber (the real client against a mock server).
+    Via(Box<dyn Transcriber>),
 }
 
 /// Records the uploaded file's path (and that it existed) and answers as told.
@@ -311,19 +313,28 @@ impl FakeTranscriber {
         assert!(existed, "the recording existed while it was transcribed");
         path
     }
+
+    /// The test recording and its temporary folder are gone.
+    fn assert_deleted(&self) {
+        let path = self.uploaded();
+        assert!(!path.exists(), "the test recording is deleted");
+        let dir = path.parent().expect("the recording is in a folder");
+        assert!(!dir.exists(), "its temporary folder is deleted");
+    }
 }
 
 #[async_trait::async_trait]
 impl Transcriber for FakeTranscriber {
     async fn transcribe(&self, a: &AudioUpload) -> Result<Transcript, StageError> {
         *self.seen.lock().unwrap() = Some((a.path.clone(), a.path.exists()));
-        match self.answer {
+        match &self.answer {
             Answer::Text => Ok(Transcript {
                 text: "hello".into(),
                 language: None,
             }),
             Answer::Unauthorized => Err(StageError::http(Stage::Transcription, 401, "test")),
             Answer::Never => std::future::pending().await,
+            Answer::Via(real) => real.transcribe(a).await,
         }
     }
 }
@@ -381,7 +392,7 @@ fn test_recording_is_deleted_and_never_enqueued() {
     let t = FakeTranscriber::new(Answer::Text);
     let events = rig.start_test(&t);
     assert_eq!(Rig::test_result(&events), Ok("hello".into()));
-    assert!(!t.uploaded().exists(), "the test recording is deleted");
+    t.assert_deleted();
     rig.assert_no_job();
 }
 
@@ -394,14 +405,45 @@ fn test_recording_deleted_on_transcription_error() {
         Rig::test_result(&events),
         Err(TestError::Transcription(e)) if e.http_status == Some(401)
     ));
-    assert!(!t.uploaded().exists());
+    t.assert_deleted();
     rig.assert_no_job();
+}
+
+#[test]
+fn test_recording_deleted_when_elevenlabs_refuses_the_key() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // The mock server runs on its own thread; `rt` only has to outlive it.
+    let server = rt.block_on(async {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&server)
+            .await;
+        server
+    });
+    let config = ElevenLabsConfig {
+        base_url: server.uri(),
+        ..ElevenLabsConfig::from_settings(&Settings::default(), "test-key".into())
+    };
+    let mut rig = Rig::new();
+    let t = FakeTranscriber::new(Answer::Via(Box::new(ElevenLabs::new(config))));
+    let events = rig.start_test(&t);
+    assert!(matches!(
+        Rig::test_result(&events),
+        Err(TestError::Transcription(e)) if e.http_status == Some(401)
+    ));
+    t.assert_deleted();
+    rig.assert_no_job();
+    rt.block_on(server.verify());
 }
 
 #[test]
 fn test_recording_deleted_on_cancel() {
     let mut rig = Rig::new();
-    // Cancelled while transcribing.
     let t = FakeTranscriber::new(Answer::Never);
     let events = rig.start_test(&t);
     loop {
@@ -417,8 +459,13 @@ fn test_recording_deleted_on_cancel() {
     }
     rig.control.send(ControlMsg::CancelTest);
     assert_eq!(Rig::test_result(&events), Err(TestError::Cancelled));
-    assert!(!t.uploaded().exists());
-    // Cancelled while recording: nothing is uploaded.
+    t.assert_deleted();
+    rig.assert_no_job();
+}
+
+#[test]
+fn a_test_cancelled_while_recording_uploads_nothing() {
+    let mut rig = Rig::new();
     let t = FakeTranscriber::new(Answer::Text);
     let events = rig.start_test(&t);
     rig.control.send(ControlMsg::CancelTest);
