@@ -2,10 +2,11 @@
 //!
 //! The worker owns the queue. Jobs live in memory (`Worker::jobs`, filled by
 //! [`Worker::resume`] and [`Worker::enqueue`]) and memory is authoritative within a
-//! session: every transition is applied in memory first, then saved to `job.json`, and
-//! events are sent after that. The job is saved and then applied in memory whether or not
-//! the save succeeded; if it failed the new state is kept, the job is marked dirty and saved again at the start of the next [`Worker::run_once`]; the retry schedule
-//! is always set in memory, so a failing disk never makes the worker spin and the
+//! session: every transition is saved to `job.json` and then applied in memory whether
+//! or not the save succeeded, and events are sent after that. A failed save keeps the new
+//! state, marks the job dirty and saves it again at the start of the next
+//! [`Worker::run_once`]; the retry schedule is always set in memory, so a failing disk
+//! never makes the worker spin and the
 //! transcript is never fetched twice in one session. After a crash with a lagging disk a
 //! stage may be redone once, so delivery is at-least-once (the webhook's `Idempotency-Key`
 //! is the job id).
