@@ -240,3 +240,47 @@ fn relocate_mid_move_failure_rolls_back() {
     assert_eq!(store.load_all().unwrap(), vec![j1, j2]);
     assert_eq!(std::fs::read_dir(&new_root).unwrap().count(), 0);
 }
+
+/// A removal that fails half-way never leaves an audio-only job dir that `load_all` would
+/// skip forever: either the job is still whole or its dir is gone (any aside leftover is
+/// swept at the next resume).
+#[test]
+fn interrupted_remove_never_leaves_audio_without_job_json() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let dir = tempfile::tempdir().unwrap();
+    let store = JobStore::open(dir.path()).unwrap();
+    let j = make(&store, 0);
+    let audio = store.audio_path(j.id);
+    std::fs::write(&audio, b"RIFF").unwrap();
+    // Held open without delete sharing: deleting the audio file fails.
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&audio)
+        .unwrap();
+    let _ = store.remove(j.id);
+    let job_dir = store.job_dir(j.id);
+    assert!(
+        !job_dir.exists() || job_dir.join(JOB_FILE).is_file(),
+        "audio-only job dir left behind"
+    );
+    drop(lock);
+    store.remove(j.id).unwrap();
+    assert!(!job_dir.exists());
+}
+
+#[test]
+fn remove_leaves_nothing_behind_and_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = JobStore::open(dir.path()).unwrap();
+    let j = make(&store, 0);
+    std::fs::write(store.audio_path(j.id), b"RIFF").unwrap();
+    store.remove(j.id).unwrap();
+    store.remove(j.id).unwrap();
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "no aside dir left"
+    );
+}

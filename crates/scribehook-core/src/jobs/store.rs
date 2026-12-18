@@ -3,7 +3,7 @@
 use super::{AUDIO_FILE, JOB_FILE, Job, JobId, JobState, UploadMode};
 use crate::destination::DestinationId;
 use crate::fs_atomic::write_atomic;
-use crate::fs_move::move_dir;
+use crate::fs_move::{move_dir, retire_source};
 use crate::settings::Quality;
 use chrono::{DateTime, FixedOffset, Utc};
 use std::io;
@@ -126,8 +126,13 @@ impl JobStore {
     }
 
     /// Deletes the whole job directory (not via the Recycle Bin). Idempotent.
+    ///
+    /// The directory is first renamed aside atomically, then deleted, so a crash or a
+    /// failed delete never leaves a half-deleted job dir (for example audio without
+    /// `job.json`, which `load_all` would skip forever). A leftover aside dir is removed by
+    /// the worker's startup sweep. An error means the job dir is still intact.
     pub fn remove(&self, id: JobId) -> io::Result<()> {
-        match std::fs::remove_dir_all(self.job_dir(id)) {
+        match retire_source(&self.job_dir(id)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
         }
