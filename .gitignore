@@ -2,18 +2,18 @@
 /target/
 **/*.rs.bk
 
-# Lokalne dane i sekrety – nigdy w repo
+# Local data and secrets – never in the repo
 *.env
 .env*
 settings.local.json
 /.claude/settings.local.json
 
-# Nagrania / pliki robocze
+# Recordings / working files
 *.mp3
 *.wav
 *.flac
 
-# Edytory / system
+# Editors / OS
 .vscode/
 .idea/
 Thumbs.db
