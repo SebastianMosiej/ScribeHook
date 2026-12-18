@@ -3,6 +3,7 @@ name = "scribehook-dev"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+publish = false
 description = "Developer CLI for manual end-to-end checks of ScribeHook"
 
 [dependencies]

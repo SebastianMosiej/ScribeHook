@@ -18,6 +18,10 @@ fn defaults_match_spec() {
     assert_eq!(s.disk.warn_bytes, 2_000_000_000);
     assert_eq!(s.disk.block, BlockMode::Fixed { bytes: 500_000_000 });
     assert_eq!(s.failed_reminder_days, 7);
+    assert_eq!(
+        s.failed_reminder_days,
+        scribehook_core::retention::FAILED_REMINDER_DAYS
+    );
     assert!(!s.autostart);
     assert!(s.start_minimized);
     assert!(s.close_to_tray);

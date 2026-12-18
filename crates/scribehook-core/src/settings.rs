@@ -181,7 +181,7 @@ impl Default for Settings {
             work_dir: None,
             archive: ArchiveSettings::default(),
             disk: DiskSettings::default(),
-            failed_reminder_days: 7,
+            failed_reminder_days: crate::retention::FAILED_REMINDER_DAYS,
             autostart: false,
             start_minimized: true,
             close_to_tray: true,

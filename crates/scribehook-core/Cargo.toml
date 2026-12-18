@@ -3,6 +3,7 @@ name = "scribehook-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+publish = false
 
 [dependencies]
 keyring-core = "1"
