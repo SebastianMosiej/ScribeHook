@@ -274,7 +274,7 @@ pub fn encode(format: PayloadFormat, p:&Payload) -> Vec<u8>  // ONE match over P
 
 ---
 
-### Task 8: ElevenLabs transcriber — 🔄 in progress on `feat/core`
+### Task 8: ElevenLabs transcriber — ✅ done: `75dc707`, `c778304`, `1a25866` on `feat/core`
 
 **Files:** Create `src/transcribe/mod.rs`, `src/transcribe/elevenlabs.rs`; Test `tests/elevenlabs.rs` (wiremock)
 
@@ -284,10 +284,12 @@ pub struct AudioUpload { pub path: PathBuf, pub mode: UploadMode, pub duration_m
 #[async_trait] pub trait Transcriber: Send + Sync { async fn transcribe(&self, a:&AudioUpload) -> Result<Transcript, StageError>; }
 pub struct ElevenLabsConfig { pub base_url: String, pub api_key: String, pub model_id: String, pub language: String, pub tag_audio_events: bool }
 pub struct ElevenLabs { /* reqwest::Client */ } impl ElevenLabs { pub fn new(cfg: ElevenLabsConfig) -> Self }
+// added in review: ElevenLabsConfig::from_settings(&Settings, api_key) = THE settings mapping (empty base_url = default); redirects never followed (Policy::none) so xi-api-key never reaches another host;
+// errors.rs gained StageError::new, StageError::http(stage, status, service) and transport_kind(&reqwest::Error) — Task 9 reuses them
 ```
 Request: multipart fields `model_id`, `file_format` (`pcm_s16le_16` for RawPcm16k with body = WAV `data` chunk bytes via `audio::wav::pcm_data_range`, filename `audio.pcm`; `other` for WavFile with whole file, filename `audio.wav`, mime `audio/wav`), `language_code` only if non-empty, `tag_audio_events` `"true"/"false"`, `timestamps_granularity=none`; header `xi-api-key`. Stream the file (no full read into memory). Timeouts: connect 15 s; total `max(120 s, 2 × duration + 60 s)`. Response JSON `{text, language_code?}`; empty/whitespace `text` → `Content` ("empty transcript").
-- [ ] **Step 1:** Tests: `sends_expected_fields_and_header_raw_pcm` (wiremock asserts path `/v1/speech-to-text`, header `xi-api-key: k`, body contains `pcm_s16le_16`, `language_code`, `none`, and NOT the bytes `RIFF`); `wav_mode_sends_whole_file_with_other`; `empty_language_omits_field`; `parses_text_and_language`; `http_401_is_config`; `http_429_is_retryable`; `empty_text_is_content_error`; `elevenlabs_200_without_text_is_content_error` (also non-JSON body → Content).
-- [ ] **Step 2–4:** FAIL → implement → PASS. Task 12's `pcm_data_range` is needed here: if Task 12 is not done yet, implement `pcm_data_range` first as part of this task in `src/audio/wav.rs` with its own test `pcm_data_range_finds_data_chunk` (Task 12 then reuses it). **Step 5:** Commit `Add ElevenLabs transcriber with raw PCM and WAV upload`.
+- [x] **Step 1:** Tests: `sends_expected_fields_and_header_raw_pcm` (wiremock asserts path `/v1/speech-to-text`, header `xi-api-key: k`, body contains `pcm_s16le_16`, `language_code`, `none`, and NOT the bytes `RIFF`); `wav_mode_sends_whole_file_with_other`; `empty_language_omits_field`; `parses_text_and_language`; `http_401_is_config`; `http_429_is_retryable`; `empty_text_is_content_error`; `elevenlabs_200_without_text_is_content_error` (also non-JSON body → Content).
+- [x] **Step 2–4:** FAIL → implement → PASS. Task 12's `pcm_data_range` is needed here: if Task 12 is not done yet, implement `pcm_data_range` first as part of this task in `src/audio/wav.rs` with its own test `pcm_data_range_finds_data_chunk` (Task 12 then reuses it). **Step 5:** Commit `Add ElevenLabs transcriber with raw PCM and WAV upload`.
 
 ---
 
