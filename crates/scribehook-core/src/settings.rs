@@ -241,40 +241,10 @@ fn utc_stamp() -> String {
     )
 }
 
-/// Saves atomically and durably: writes and fsyncs `<path>.tmp`, then renames
-/// over `path` (retrying transient `PermissionDenied`). The tmp file is removed
-/// on failure.
+/// Saves atomically and durably (see [`crate::fs_atomic::write_atomic`]).
 pub fn save(path: &Path, s: &Settings) -> Result<(), SettingsError> {
     let json = serde_json::to_string_pretty(s)?;
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let result = write_and_rename(&tmp, path, json.as_bytes());
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    Ok(result?)
-}
-
-fn write_and_rename(tmp: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut f = std::fs::File::create(tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    drop(f);
-    let mut attempt = 1;
-    loop {
-        match std::fs::rename(tmp, path) {
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 5 => {
-                attempt += 1;
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            other => return other,
-        }
-    }
+    Ok(crate::fs_atomic::write_atomic(path, json.as_bytes())?)
 }
 
 /// `%LOCALAPPDATA%\ScribeHook`, falling back to the temp dir if unset.
