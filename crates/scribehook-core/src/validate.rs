@@ -2,7 +2,7 @@
 
 use crate::destination::{AuthMode, host_matches};
 use crate::disk::block_threshold;
-use crate::paths::{FsProbe, default_work_dir};
+use crate::paths::FsProbe;
 use crate::secrets::{SecretKey, SecretStore};
 use crate::settings::{MicGroup, Settings};
 use std::path::Path;
@@ -172,7 +172,7 @@ pub fn validate(s: &Settings, secrets: &dyn SecretStore, fs: &dyn FsProbe) -> Ve
     if s.max_recording_min == 0 {
         out.push(Problem::MaxRecordingZero);
     }
-    let work = s.work_dir.clone().unwrap_or_else(default_work_dir);
+    let work = s.effective_work_dir();
     check_dir(
         fs,
         &work,

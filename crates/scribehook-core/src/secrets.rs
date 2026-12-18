@@ -8,7 +8,30 @@ use std::sync::{Arc, Mutex};
 use crate::destination::DestinationId;
 use keyring_core::{CredentialStore, Entry, Error as KrError};
 
-const SERVICE: &str = "ScribeHook";
+/// Credential Manager service of the real app. Only the app (and a user who passes it
+/// explicitly) touches it.
+pub const SERVICE: &str = "ScribeHook";
+/// Credential Manager service of the developer CLI by default, so development never
+/// reads or overwrites the real secrets.
+pub const DEV_SERVICE: &str = "ScribeHook-dev";
+
+/// CLI name of [`SecretKey::ElevenLabsApiKey`].
+const NAME_API_KEY: &str = "elevenlabs-api-key";
+/// CLI name of [`SecretKey::DestinationUrl`].
+const NAME_DESTINATION_URL: &str = "destination-url";
+/// CLI name of [`SecretKey::DestinationSecret`].
+const NAME_DESTINATION_SECRET: &str = "destination-secret";
+
+/// A secret name that does not fit its destination argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SecretNameError {
+    #[error("unknown secret name")]
+    Unknown,
+    #[error("this secret takes a destination id")]
+    NeedsDestination,
+    #[error("this secret takes no destination id")]
+    UnexpectedDestination,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SecretKey {
@@ -17,7 +40,51 @@ pub enum SecretKey {
     DestinationSecret(DestinationId),
 }
 
+type KeyBuilder = fn(Option<&DestinationId>) -> Option<SecretKey>;
+
 impl SecretKey {
+    /// THE table of command-line secret names: name and the builder that turns an optional
+    /// destination id into the key (`None` when the id does not fit the name).
+    const NAMES: [(&'static str, KeyBuilder); 3] = [
+        (NAME_API_KEY, |id| {
+            id.is_none().then_some(SecretKey::ElevenLabsApiKey)
+        }),
+        (NAME_DESTINATION_URL, |id| {
+            id.cloned().map(SecretKey::DestinationUrl)
+        }),
+        (NAME_DESTINATION_SECRET, |id| {
+            id.cloned().map(SecretKey::DestinationSecret)
+        }),
+    ];
+
+    /// Every command-line secret name.
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        Self::NAMES.iter().map(|(n, _)| *n)
+    }
+
+    /// The key for a command-line `name`; destination secrets need `id`, the API key
+    /// takes none.
+    pub fn from_name(name: &str, id: Option<&DestinationId>) -> Result<Self, SecretNameError> {
+        let (_, build) = Self::NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .ok_or(SecretNameError::Unknown)?;
+        build(id).ok_or(if id.is_some() {
+            SecretNameError::UnexpectedDestination
+        } else {
+            SecretNameError::NeedsDestination
+        })
+    }
+
+    /// The command-line name of this key (inverse of [`from_name`](Self::from_name)).
+    pub fn name(&self) -> &'static str {
+        match self {
+            SecretKey::ElevenLabsApiKey => NAME_API_KEY,
+            SecretKey::DestinationUrl(_) => NAME_DESTINATION_URL,
+            SecretKey::DestinationSecret(_) => NAME_DESTINATION_SECRET,
+        }
+    }
+
     /// Credential account name.
     pub fn account(&self) -> String {
         match self {
@@ -200,9 +267,35 @@ mod tests {
     }
 
     #[test]
+    fn cli_names_round_trip() {
+        let id = DestinationId::default_id();
+        for k in [
+            SecretKey::ElevenLabsApiKey,
+            SecretKey::DestinationUrl(id.clone()),
+            SecretKey::DestinationSecret(id.clone()),
+        ] {
+            let arg = (!matches!(k, SecretKey::ElevenLabsApiKey)).then_some(&id);
+            assert_eq!(SecretKey::from_name(k.name(), arg), Ok(k));
+        }
+        assert_eq!(SecretKey::names().count(), 3);
+        assert_eq!(
+            SecretKey::from_name("nope", None),
+            Err(SecretNameError::Unknown)
+        );
+        assert_eq!(
+            SecretKey::from_name("destination-url", None),
+            Err(SecretNameError::NeedsDestination)
+        );
+        assert_eq!(
+            SecretKey::from_name("elevenlabs-api-key", Some(&id)),
+            Err(SecretNameError::UnexpectedDestination)
+        );
+    }
+
+    #[test]
     fn api_key_target_name_is_stable() {
         assert_eq!(
-            target_name("ScribeHook", &SecretKey::ElevenLabsApiKey),
+            target_name(SERVICE, &SecretKey::ElevenLabsApiKey),
             "ScribeHook:elevenlabs_api_key"
         );
     }
@@ -211,7 +304,7 @@ mod tests {
     fn target_name_is_stable() {
         assert_eq!(
             target_name(
-                "ScribeHook",
+                SERVICE,
                 &SecretKey::DestinationUrl(DestinationId::default_id())
             ),
             "ScribeHook:destination:default:url"

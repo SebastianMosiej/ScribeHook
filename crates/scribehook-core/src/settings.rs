@@ -194,6 +194,15 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// The configured job directory, or [`crate::paths::default_work_dir`].
+    pub fn effective_work_dir(&self) -> PathBuf {
+        self.work_dir
+            .clone()
+            .unwrap_or_else(crate::paths::default_work_dir)
+    }
+}
+
 /// Upgrades older settings documents to the current schema (v1 is the identity).
 fn migrate(value: serde_json::Value) -> serde_json::Value {
     value

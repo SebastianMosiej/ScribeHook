@@ -4,8 +4,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use scribehook_core::clock::SystemClock;
+use scribehook_core::jobs::JobState;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::pipeline::{Worker, WorkerDeps, WorkerEvent};
 use scribehook_core::secrets::{SecretKey, SecretStore};
@@ -14,7 +15,7 @@ use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::Ctx;
+use crate::ctx::{Ctx, secret_err};
 
 /// Prints events as codes and ids only, never transcript text.
 fn print_events(rx: &mut UnboundedReceiver<WorkerEvent>) {
@@ -31,17 +32,18 @@ fn print_events(rx: &mut UnboundedReceiver<WorkerEvent>) {
     }
 }
 
-pub async fn run(ctx: &Ctx) -> Result<ExitCode> {
+pub async fn run(ctx: &Ctx, retry_failed: bool) -> Result<ExitCode> {
+    ctx.announce_service();
     let s = ctx.effective(&ctx.load()?);
     let api_key = ctx
         .secrets
         .get(&SecretKey::ElevenLabsApiKey)
-        .map_err(|e| anyhow!("{e}"))?
+        .map_err(secret_err)?
         .unwrap_or_default();
     if api_key.is_empty() {
         println!("warning: no ElevenLabs API key stored; transcription will fail");
     }
-    let work_dir = s.work_dir.clone().unwrap_or_default();
+    let work_dir = s.effective_work_dir();
     let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let deps = WorkerDeps {
         store: JobStore::open(&work_dir)?,
@@ -73,6 +75,14 @@ pub async fn run(ctx: &Ctx) -> Result<ExitCode> {
 
     let queued = worker.resume()?;
     println!("resumed: {queued} queued");
+    // A settings fix (key, URL) is the usual reason for a Config failure: try those again.
+    let requeued = worker.requeue_config_failures()?;
+    if requeued > 0 {
+        println!("requeued {requeued} configuration failures");
+    }
+    if retry_failed {
+        println!("requeued {} failed jobs", worker.retry_failed(None)?);
+    }
     print_events(&mut rx);
     'outer: loop {
         while let Some(id) = worker.run_once().await {
@@ -99,5 +109,13 @@ pub async fn run(ctx: &Ctx) -> Result<ExitCode> {
     if stop.load(Ordering::SeqCst) {
         println!("interrupted; unfinished jobs stay queued");
     }
-    Ok(ExitCode::SUCCESS)
+    let count = |f: fn(JobState) -> bool| worker.jobs().iter().filter(|j| f(j.state)).count();
+    let pending = count(|st| matches!(st, JobState::Recorded | JobState::Transcribed));
+    let failed = count(|st| st == JobState::Failed);
+    println!("pending={pending} failed={failed}");
+    Ok(if failed > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }

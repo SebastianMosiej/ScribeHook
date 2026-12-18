@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use scribehook_core::errors::{ErrorClass, Stage, StageError};
@@ -17,19 +19,7 @@ fn pcm_bytes() -> Vec<u8> {
 }
 
 fn write_wav(dir: &Path, rate: u32) -> PathBuf {
-    let p = dir.join("audio.wav");
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: rate,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut w = hound::WavWriter::create(&p, spec).unwrap();
-    for s in SAMPLES {
-        w.write_sample(s).unwrap();
-    }
-    w.finalize().unwrap();
-    p
+    common::write_wav(dir, rate, &SAMPLES)
 }
 
 fn client(server: &MockServer, language: &str) -> ElevenLabs {

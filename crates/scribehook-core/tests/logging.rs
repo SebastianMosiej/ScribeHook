@@ -1,3 +1,5 @@
+mod common;
+
 use scribehook_core::jobs::UploadMode;
 use scribehook_core::logging::{init_logging, mask_url};
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
@@ -19,6 +21,15 @@ fn mask_url_keeps_scheme_and_host_only() {
         mask_url("https://example.com:443/x"),
         "https://example.com/…"
     );
+    assert_eq!(
+        mask_url("https://user:pass@example.com/x"),
+        "https://example.com/…"
+    );
+    assert_eq!(mask_url("http://[::1]:8080/x"), "http://[::1]:8080/…");
+    assert_eq!(
+        mask_url("https://example.com/x#frag"),
+        "https://example.com/…"
+    );
     assert_eq!(mask_url("not a url"), "<invalid url>");
     assert_eq!(mask_url(""), "<invalid url>");
     assert_eq!(mask_url("mailto:someone@example.com"), "<invalid url>");
@@ -29,7 +40,7 @@ async fn log_never_contains_secret() {
     const KEY: &str = "sk-test-0123456789-secret-key";
     let dir = tempfile::tempdir().unwrap();
     let logs = dir.path().join("logs");
-    let guard = init_logging(&logs);
+    let guard = init_logging(&logs).unwrap();
 
     // A real 401 through the real transcriber, as the worker would see it.
     let server = MockServer::start().await;
@@ -38,25 +49,15 @@ async fn log_never_contains_secret() {
         .respond_with(ResponseTemplate::new(401).set_body_string(format!("bad key {KEY}")))
         .mount(&server)
         .await;
-    let wav = dir.path().join("audio.wav");
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: 16_000,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut w = hound::WavWriter::create(&wav, spec).unwrap();
-    for _ in 0..160 {
-        w.write_sample(0i16).unwrap();
-    }
-    w.finalize().unwrap();
-    let stt = ElevenLabs::new(ElevenLabsConfig {
+    let wav = common::write_wav(dir.path(), 16_000, &[0; 160]);
+    let cfg = ElevenLabsConfig {
         base_url: server.uri(),
         api_key: KEY.into(),
         model_id: "scribe_v1".into(),
         language: String::new(),
         tag_audio_events: false,
-    });
+    };
+    let stt = ElevenLabs::new(cfg.clone());
     let err = stt
         .transcribe(&AudioUpload {
             path: wav,
@@ -67,24 +68,25 @@ async fn log_never_contains_secret() {
         .unwrap_err();
 
     tracing::error!(?err, detail = %err.detail, "stage failed");
-    tracing::info!(config = ?ElevenLabsConfig {
-        base_url: String::new(),
-        api_key: KEY.into(),
-        model_id: String::new(),
-        language: String::new(),
-        tag_audio_events: false,
-    }, "config loaded");
+    tracing::warn!(config = ?cfg, "config debug marker");
     drop(guard); // flushes
 
     let mut text = String::new();
     for entry in std::fs::read_dir(&logs).unwrap() {
         text.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap());
     }
-    assert!(
-        text.contains("stage failed"),
-        "log must not be empty: {text:?}"
-    );
-    assert!(text.contains("401"));
+    assert!(text.contains("stage failed"), "log: {text:?}");
+    assert!(text.contains("HTTP 401 from ElevenLabs"), "log: {text:?}");
+    assert!(text.contains("config debug marker"), "log: {text:?}");
+    assert!(text.contains("<redacted>"), "log: {text:?}");
     assert!(!text.contains(KEY), "API key leaked into the log");
     assert!(!text.contains('\u{1b}'), "log must not contain ANSI");
+}
+
+#[test]
+fn init_logging_reports_an_unusable_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, b"x").unwrap();
+    assert!(init_logging(&file.join("logs")).is_err());
 }

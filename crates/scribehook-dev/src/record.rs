@@ -12,7 +12,8 @@ use scribehook_core::disk::{DiskStatus, block_threshold, evaluate, free_bytes};
 use scribehook_core::jobs::JobState;
 use scribehook_core::jobs::store::JobStore;
 
-use crate::{Ctx, group_label};
+use crate::commands::group_label;
+use crate::ctx::Ctx;
 
 /// Exit code when no preferred microphone is connected.
 const EXIT_NO_PREFERRED: u8 = 2;
@@ -23,7 +24,7 @@ const POLL: Duration = Duration::from_millis(50);
 
 pub fn record(ctx: &Ctx, seconds: u64) -> Result<ExitCode> {
     let s = ctx.effective(&ctx.load()?);
-    let work_dir = s.work_dir.clone().unwrap_or_default();
+    let work_dir = s.effective_work_dir();
     std::fs::create_dir_all(&work_dir)?;
 
     let block = block_threshold(&s.disk.block, s.quality, s.max_recording_min);
@@ -53,7 +54,10 @@ pub fn record(ctx: &Ctx, seconds: u64) -> Result<ExitCode> {
     });
     loop {
         match handle.events().recv_timeout(PREPARE_TIMEOUT) {
-            Ok(RecorderEvent::Prepared { .. }) => break,
+            Ok(RecorderEvent::Prepared { device_name }) => {
+                println!("prepared {device_name}");
+                break;
+            }
             Ok(RecorderEvent::Error(e)) => bail!("prepare failed: {e}"),
             Ok(_) => {}
             Err(_) => bail!("the recorder did not answer"),
@@ -87,19 +91,20 @@ pub fn record(ctx: &Ctx, seconds: u64) -> Result<ExitCode> {
                 );
                 deadline = Some(Instant::now() + Duration::from_secs(seconds));
             }
-            Ok(RecorderEvent::Stopped { duration_ms }) => break Ok((duration_ms, "stopped")),
+            Ok(RecorderEvent::Stopped { duration_ms }) => {
+                break Ok((duration_ms, "stopped".to_owned()));
+            }
             Ok(RecorderEvent::DeviceLost { duration_ms }) => {
-                break Ok((duration_ms, "device-lost"));
+                break Ok((duration_ms, "device-lost".to_owned()));
             }
             Ok(RecorderEvent::LimitReached { duration_ms }) => {
-                break Ok((duration_ms, "limit-reached"));
+                break Ok((duration_ms, "limit-reached".to_owned()));
             }
             Ok(RecorderEvent::DiskBlocked { duration_ms }) => {
-                break Ok((duration_ms, "disk-blocked"));
+                break Ok((duration_ms, "disk-blocked".to_owned()));
             }
             Ok(RecorderEvent::Interrupted { duration_ms, error }) => {
-                println!("interrupted: {error}");
-                break Ok((duration_ms, "interrupted"));
+                break Ok((duration_ms, format!("interrupted ({error})")));
             }
             Ok(RecorderEvent::Error(e)) => break Err(e.to_string()),
             Ok(RecorderEvent::Prepared { .. }) => {}
