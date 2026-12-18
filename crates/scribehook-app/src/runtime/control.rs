@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -17,10 +17,13 @@ use scribehook_core::clock::Clock;
 use scribehook_core::disk::block_threshold;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::jobs::{Job, JobId, JobState, complete_recording};
-use scribehook_core::settings::Settings;
+use scribehook_core::pipeline::WorkerEvent;
+use scribehook_core::settings::{ArchiveSettings, Settings};
+use scribehook_core::transcribe::Transcriber;
 use scribehook_core::validate::Problem;
 use tokio::sync::mpsc::UnboundedSender;
 
+use super::join_logged;
 use super::pipeline_host::{PipelineCommand, PipelineStatus};
 use super::snapshot::{RecPhaseView, UiSnapshot};
 use crate::controller::{Controller, Effect, Input};
@@ -29,34 +32,74 @@ use crate::debounce::{Debouncer, SAVE_DELAY};
 /// How often the removal of a discarded job is retried.
 const REMOVE_RETRY: Duration = Duration::from_millis(100);
 
-/// Messages for the controller thread.
-#[derive(Debug)]
+/// Messages for the controller thread. (No `Debug`: it carries settings and a
+/// transcriber, which must never reach a log.)
 pub enum ControlMsg {
-    /// Hotkey, widget, tray, settings and window inputs.
+    /// Hotkey, widget, tray and window inputs.
     Input(Input),
+    /// A settings save, in one message so both sides change together: the controller
+    /// gets the settings first, then the pipeline gets the transcriber (built by the
+    /// caller from the saved settings and the stored key) and the archive settings.
+    Settings {
+        settings: Box<Settings>,
+        problems: Vec<Problem>,
+        transcriber: Arc<dyn Transcriber>,
+        archive: ArchiveSettings,
+    },
+    /// Move the job queue to a new working folder. Refused (`ResourceBusy`) unless no
+    /// recording is being set up or made; on success new jobs go to the new folder before
+    /// the reply is sent.
+    Relocate {
+        to: PathBuf,
+        reply: Sender<io::Result<()>>,
+    },
     /// A status from the pipeline host.
     Pipeline(PipelineStatus),
-    /// End the thread now (process teardown; a recording in progress is finished and
-    /// kept by the recorder, and its job is recovered at the next start).
+    /// End the thread now (process teardown). The recorder finishes and keeps a recording
+    /// in progress; its job, still `Recording` on disk, is recovered at the next start.
     Stop,
+}
+
+/// What the controller thread hands to the UI side (on the controller thread: the UI
+/// closure must only queue it for its own thread).
+#[derive(Debug)]
+pub enum UiEvent {
+    /// A UI effect: widget, windows, notifications, `Exit`.
+    Effect(Effect),
+    /// Queue events from the pipeline (delivered, failed, retrying), for notifications.
+    Queue(Vec<WorkerEvent>),
+}
+
+/// The controller thread's channel. Create it first: the pipeline host's `on_change`
+/// needs the sender before the controller thread (which needs the host) exists.
+pub fn channel() -> (Sender<ControlMsg>, Receiver<ControlMsg>) {
+    crossbeam_channel::unbounded()
 }
 
 /// What the controller thread runs with.
 pub struct ControlDeps {
+    /// The saved settings at startup (later ones arrive as [`ControlMsg::Settings`]).
     pub settings: Settings,
+    /// Their validation result.
     pub problems: Vec<Problem>,
-    /// Where new jobs are created; retargeted from every [`PipelineStatus`].
+    /// Where new jobs are created (the pipeline's store root).
     pub store: JobStore,
+    /// The recorder thread.
     pub recorder: RecorderHandle,
     /// Raw notifications from a `DeviceWatcher` the caller keeps alive.
     pub device_changes: Receiver<DeviceChange>,
+    /// The pipeline host's commands.
     pub pipeline: UnboundedSender<PipelineCommand>,
+    /// Time source for job timestamps.
     pub clock: Arc<dyn Clock>,
+    /// Lists the capture devices (`list_input_devices` in the app).
     pub list_devices: fn() -> Result<Vec<DeviceInfo>, AudioError>,
+    /// Free bytes on a path's volume (`disk::free_bytes` in the app).
     pub free_bytes: fn(&Path) -> io::Result<u64>,
+    /// The UI's data; written only by this thread.
     pub snapshot: Arc<RwLock<UiSnapshot>>,
-    /// Runs the UI's effects (widget, windows, notifications, `Exit`) on the UI side.
-    pub ui: Box<dyn Fn(Effect) + Send>,
+    /// Receives UI effects and queue events. `Effect::Exit` also ends this thread.
+    pub ui: Box<dyn Fn(UiEvent) + Send>,
     /// Asks the UI to redraw after the snapshot changed.
     pub repaint: Box<dyn Fn() + Send>,
 }
@@ -68,16 +111,17 @@ pub struct ControlThread {
 }
 
 impl ControlThread {
-    /// Starts the thread; it handles `DeviceChanged` once at startup, so the preferred
-    /// microphone is prepared before the first hotkey.
+    /// Starts the thread on a [`channel`]; it handles `DeviceChanged` once at startup, so
+    /// the preferred microphone is prepared before the first hotkey. Start it after the
+    /// pipeline host, whose `spawn` returns only once the queue has been resumed.
     ///
     /// # Panics
     /// The OS refused to create the thread.
-    pub fn spawn(deps: ControlDeps) -> Self {
-        let (tx, rx) = crossbeam_channel::unbounded();
+    pub fn spawn(deps: ControlDeps, channel: (Sender<ControlMsg>, Receiver<ControlMsg>)) -> Self {
+        let (tx, rx) = channel;
         let thread = std::thread::Builder::new()
             .name("controller".into())
-            .spawn(move || Runtime::new(deps).run(&rx))
+            .spawn(move || ControlLoop::new(deps).run(&rx))
             .expect("spawn controller thread");
         Self {
             tx,
@@ -85,7 +129,7 @@ impl ControlThread {
         }
     }
 
-    /// Queues a message; never blocks.
+    /// Queues a message; never blocks. Ignored once the thread has ended.
     pub fn send(&self, m: ControlMsg) {
         let _ = self.tx.send(m);
     }
@@ -95,12 +139,11 @@ impl ControlThread {
         self.tx.clone()
     }
 
-    /// Waits for the thread to end by itself (after `Exit`).
+    /// Waits for the thread to end by itself (after `Exit`); sends nothing, so it blocks
+    /// until then. Never call it from the `ui` closure (that runs on this thread).
     pub fn join(mut self) {
-        if let Some(t) = self.thread.take()
-            && t.join().is_err()
-        {
-            tracing::warn!("controller thread panicked");
+        if let Some(t) = self.thread.take() {
+            join_logged(t, "controller");
         }
     }
 }
@@ -109,14 +152,12 @@ impl Drop for ControlThread {
     fn drop(&mut self) {
         if let Some(t) = self.thread.take() {
             let _ = self.tx.send(ControlMsg::Stop);
-            if t.join().is_err() {
-                tracing::warn!("controller thread panicked");
-            }
+            join_logged(t, "controller");
         }
     }
 }
 
-struct Runtime {
+struct ControlLoop {
     controller: Controller,
     deps: ControlDeps,
     debouncer: Debouncer,
@@ -128,7 +169,7 @@ struct Runtime {
     exited: bool,
 }
 
-impl Runtime {
+impl ControlLoop {
     fn new(deps: ControlDeps) -> Self {
         let controller = Controller::new(deps.settings.clone(), deps.problems.clone());
         if let Ok(mut s) = deps.snapshot.write() {
@@ -160,6 +201,7 @@ impl Runtime {
             .into_iter()
             .flatten()
             .min();
+            // `i_rec`/`i_dev` are `None` once their channel is closed.
             let mut sel = Select::new();
             let i_msg = sel.recv(rx);
             let i_rec = rec_open.then(|| sel.recv(&recorder));
@@ -170,7 +212,16 @@ impl Runtime {
             };
             match ready {
                 Some(i) if i == i_msg => match rx.try_recv() {
-                    Ok(ControlMsg::Input(input)) => self.on_input(input),
+                    Ok(ControlMsg::Input(input)) => self.handle(input),
+                    Ok(ControlMsg::Settings {
+                        settings,
+                        problems,
+                        transcriber,
+                        archive,
+                    }) => self.on_settings(settings, problems, transcriber, archive),
+                    Ok(ControlMsg::Relocate { to, reply }) => {
+                        let _ = reply.send(self.relocate(&to));
+                    }
                     Ok(ControlMsg::Pipeline(status)) => self.on_pipeline(status),
                     Ok(ControlMsg::Stop) | Err(crossbeam_channel::TryRecvError::Disconnected) => {
                         return;
@@ -199,25 +250,59 @@ impl Runtime {
         }
     }
 
-    fn on_input(&mut self, input: Input) {
-        if let Input::SettingsApplied(_, problems) = &input
-            && let Ok(mut s) = self.deps.snapshot.write()
-        {
+    fn on_settings(
+        &mut self,
+        settings: Box<Settings>,
+        problems: Vec<Problem>,
+        transcriber: Arc<dyn Transcriber>,
+        archive: ArchiveSettings,
+    ) {
+        if let Ok(mut s) = self.deps.snapshot.write() {
             s.problems = problems.clone();
         }
-        self.handle(input);
+        self.handle(Input::SettingsApplied(settings, problems));
+        let reconfigure = PipelineCommand::Reconfigure {
+            transcriber,
+            archive,
+        };
+        if self.deps.pipeline.send(reconfigure).is_err() {
+            tracing::warn!("pipeline gone; new settings not applied to the queue");
+        }
+    }
+
+    /// Moves the queue while nothing is being recorded, and points new jobs at the new
+    /// folder before answering. Blocks this thread for the move (the host applies it
+    /// without waiting for an upload in flight).
+    fn relocate(&mut self, to: &Path) -> io::Result<()> {
+        if !self.controller.phase().is_idle_or_saved() || self.job.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "a recording is in progress",
+            ));
+        }
+        let store = JobStore::open(to)?;
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        let cmd = PipelineCommand::Relocate {
+            to: to.to_path_buf(),
+            reply,
+        };
+        if self.deps.pipeline.send(cmd).is_err() {
+            return Err(io::Error::other("pipeline gone"));
+        }
+        answer
+            .recv()
+            .unwrap_or_else(|_| Err(io::Error::other("pipeline gone")))?;
+        self.deps.store = store;
+        Ok(())
     }
 
     fn on_pipeline(&mut self, status: PipelineStatus) {
-        if status.store_root != self.deps.store.root() {
-            match JobStore::open(&status.store_root) {
-                Ok(store) => self.deps.store = store,
-                Err(e) => tracing::warn!(kind = ?e.kind(), "new working folder not usable"),
-            }
-        }
         if let Ok(mut s) = self.deps.snapshot.write() {
             s.queue = status.summary;
             s.jobs = status.jobs;
+        }
+        if !status.events.is_empty() {
+            (self.deps.ui)(UiEvent::Queue(status.events));
         }
         (self.deps.repaint)();
     }
@@ -252,7 +337,7 @@ impl Runtime {
             }
             Effect::ListDevices => {
                 let devices = (self.deps.list_devices)().unwrap_or_else(|e| {
-                    tracing::warn!(error = %e, "could not list microphones");
+                    tracing::warn!(error = ?e, "could not list microphones");
                     Vec::new()
                 });
                 return Some(Input::DevicesListed(devices));
@@ -267,9 +352,9 @@ impl Runtime {
             }
             Effect::Exit => {
                 self.exited = true;
-                (self.deps.ui)(Effect::Exit);
+                (self.deps.ui)(UiEvent::Effect(Effect::Exit));
             }
-            ui => (self.deps.ui)(ui),
+            ui => (self.deps.ui)(UiEvent::Effect(ui)),
         }
         None
     }
@@ -314,7 +399,8 @@ impl Runtime {
         if let Err(e) = self.deps.store.save(&job) {
             tracing::warn!(job = %job.id, kind = ?e.kind(), "discard not saved");
         }
-        if self.deps.store.remove(job.id).is_err() {
+        if let Err(e) = self.deps.store.remove(job.id) {
+            tracing::debug!(job = %job.id, kind = ?e.kind(), "discarded job busy; retrying");
             self.to_remove.push(job.id);
         }
     }

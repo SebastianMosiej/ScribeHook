@@ -16,11 +16,18 @@ use crate::controller::RecPhase;
 pub struct JobRow {
     pub id: JobId,
     pub state: JobState,
+    /// When the recording was made.
     pub created_at: DateTime<Utc>,
     pub duration_ms: u64,
+    /// Why the job is `Failed`.
     pub failure: Option<FailureClass>,
+    /// The last stage error (codes only, never a URL or transcript).
     pub last_error: Option<StageError>,
+    /// The scheduled retry.
     pub next_attempt_at: Option<DateTime<Utc>>,
+    /// When the job first failed (drives the reminder).
+    pub first_failure_at: Option<DateTime<Utc>>,
+    /// Where the job is delivered.
     pub destination_id: DestinationId,
 }
 
@@ -34,6 +41,7 @@ impl From<&Job> for JobRow {
             failure: j.failure,
             last_error: j.last_error.clone(),
             next_attempt_at: j.next_attempt_at,
+            first_failure_at: j.first_failure_at,
             destination_id: j.destination_id.clone(),
         }
     }
@@ -47,7 +55,8 @@ pub enum RecPhaseView {
     Idle,
     /// "Starting…": the device is being opened or the first audio is awaited.
     Starting,
-    /// `● REC mm:ss`, counting from `since` (the first audio).
+    /// `● REC mm:ss` (the controller's `Live`): the time counts from `since`, the first
+    /// audio, recorded on `device_name`.
     Recording { since: Instant, device_name: String },
     /// Stop was sent; the recording is being finished.
     Finishing,
@@ -71,11 +80,15 @@ impl From<&RecPhase> for RecPhaseView {
 }
 
 /// The one structure the UI reads (behind `Arc<RwLock<_>>`), written only by the
-/// controller thread. Later tasks add language, devices, disk and hotkey state.
+/// controller thread.
 #[derive(Debug, Clone, Default)]
 pub struct UiSnapshot {
+    /// What the widget and tray show.
     pub phase: RecPhaseView,
+    /// Queue counts.
     pub queue: QueueSummary,
+    /// Every job the pipeline holds.
     pub jobs: Vec<JobRow>,
+    /// The current settings' validation result.
     pub problems: Vec<Problem>,
 }

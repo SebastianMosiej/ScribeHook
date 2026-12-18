@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
 use scribehook_app::controller::{Effect, Input};
-use scribehook_app::runtime::control::{ControlDeps, ControlMsg, ControlThread};
+use scribehook_app::runtime::control::{ControlDeps, ControlMsg, ControlThread, UiEvent, channel};
 use scribehook_app::runtime::pipeline_host::{PipelineCommand, PipelineStatus};
 use scribehook_app::runtime::snapshot::{RecPhaseView, UiSnapshot};
 use scribehook_core::audio::capture::{CaptureFormat, CaptureSource, ReadOutcome};
@@ -17,7 +17,7 @@ use scribehook_core::audio::{AudioError, DeviceInfo};
 use scribehook_core::clock::SystemClock;
 use scribehook_core::jobs::JobState;
 use scribehook_core::jobs::store::JobStore;
-use scribehook_core::pipeline::QueueSummary;
+use scribehook_core::pipeline::{QueueSummary, WorkerEvent};
 use scribehook_core::settings::{MicEntry, MicGroup, Settings};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -72,7 +72,7 @@ fn settings() -> Settings {
 struct Rig {
     dir: tempfile::TempDir,
     control: ControlThread,
-    ui: Receiver<Effect>,
+    ui: Receiver<UiEvent>,
     pipeline: UnboundedReceiver<PipelineCommand>,
     snapshot: Arc<RwLock<UiSnapshot>>,
 }
@@ -84,22 +84,25 @@ impl Rig {
         let (pipe_tx, pipeline) = tokio::sync::mpsc::unbounded_channel();
         let (_dev_tx, dev_rx) = crossbeam_channel::unbounded();
         let snapshot = Arc::new(RwLock::new(UiSnapshot::default()));
-        let control = ControlThread::spawn(ControlDeps {
-            settings: settings(),
-            problems: Vec::new(),
-            store: JobStore::open(&dir.path().join("jobs")).unwrap(),
-            recorder: spawn_recorder(Box::new(AlwaysOn)),
-            device_changes: dev_rx,
-            pipeline: pipe_tx,
-            clock: Arc::new(SystemClock),
-            list_devices: devices,
-            free_bytes: plenty,
-            snapshot: snapshot.clone(),
-            ui: Box::new(move |e| {
-                let _ = ui_tx.send(e);
-            }),
-            repaint: Box::new(|| {}),
-        });
+        let control = ControlThread::spawn(
+            ControlDeps {
+                settings: settings(),
+                problems: Vec::new(),
+                store: JobStore::open(&dir.path().join("jobs")).unwrap(),
+                recorder: spawn_recorder(Box::new(AlwaysOn)),
+                device_changes: dev_rx,
+                pipeline: pipe_tx,
+                clock: Arc::new(SystemClock),
+                list_devices: devices,
+                free_bytes: plenty,
+                snapshot: snapshot.clone(),
+                ui: Box::new(move |e| {
+                    let _ = ui_tx.send(e);
+                }),
+                repaint: Box::new(|| {}),
+            },
+            channel(),
+        );
         Self {
             dir,
             control,
@@ -118,7 +121,7 @@ impl Rig {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.ui.recv_timeout(left) {
-                Ok(e) if &e == want => return,
+                Ok(UiEvent::Effect(e)) if &e == want => return,
                 Ok(_) => {}
                 Err(_) => panic!("no {want:?}"),
             }
@@ -190,24 +193,75 @@ fn discard_removes_the_job_directory() {
 }
 
 #[test]
-fn pipeline_status_fills_the_snapshot_and_retargets_new_jobs() {
-    let mut rig = Rig::new();
-    let moved: PathBuf = rig.dir.path().join("moved");
+fn pipeline_status_fills_the_snapshot_and_forwards_queue_events() {
+    let rig = Rig::new();
+    let delivered = WorkerEvent::QueueChanged {
+        pending: 2,
+        failed: 0,
+    };
     rig.control.send(ControlMsg::Pipeline(PipelineStatus {
         summary: QueueSummary {
             pending: 2,
             ..QueueSummary::default()
         },
         jobs: Vec::new(),
-        store_root: moved.clone(),
-        events: Vec::new(),
+        store_root: rig.dir.path().join("jobs"),
+        events: vec![delivered.clone()],
     }));
     rig.wait_snapshot(|s| s.queue.pending == 2);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rig.ui.recv_timeout(left) {
+            Ok(UiEvent::Queue(events)) => {
+                assert_eq!(events, vec![delivered]);
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => panic!("queue events not forwarded"),
+        }
+    }
+}
+
+#[test]
+fn relocate_moves_new_jobs_to_the_new_folder_before_answering() {
+    let mut rig = Rig::new();
+    let moved: PathBuf = rig.dir.path().join("moved");
+    let (reply, answer) = crossbeam_channel::bounded(1);
+    rig.control.send(ControlMsg::Relocate {
+        to: moved.clone(),
+        reply,
+    });
+    // The pipeline (played by the test) moves the queue and confirms.
+    let PipelineCommand::Relocate { to, reply: pipe } = rig.next_command() else {
+        panic!("expected Relocate");
+    };
+    assert_eq!(to, moved);
+    pipe.send(Ok(())).unwrap();
+    answer.recv_timeout(WAIT).unwrap().unwrap();
     rig.input(Input::Hotkey);
     rig.wait_snapshot(recording);
     assert_eq!(rig.jobs_in(&moved), 1);
     rig.input(Input::Hotkey);
     assert!(matches!(rig.next_command(), PipelineCommand::Enqueue(_)));
+}
+
+#[test]
+fn relocate_is_refused_while_recording() {
+    let mut rig = Rig::new();
+    rig.input(Input::Hotkey);
+    rig.wait_snapshot(recording);
+    let (reply, answer) = crossbeam_channel::bounded(1);
+    rig.control.send(ControlMsg::Relocate {
+        to: rig.dir.path().join("moved"),
+        reply,
+    });
+    let err = answer.recv_timeout(WAIT).unwrap().unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::ResourceBusy);
+    assert!(
+        rig.pipeline.try_recv().is_err(),
+        "nothing sent to the pipeline"
+    );
 }
 
 #[test]

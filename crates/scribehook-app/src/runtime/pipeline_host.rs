@@ -2,9 +2,13 @@
 //! runtime, driven by [`PipelineCommand`]s. It reports a [`PipelineStatus`] after every
 //! change; the controller runtime turns that into the UI snapshot and notifications.
 //!
-//! Loop: `resume` once → `requeue_config_failures` → archive cleanup → `run_once` until
-//! nothing is due → wait for a command, the next due job, the daily archive cleanup or at
-//! most `max_wait` (so a wall-clock jump, e.g. after sleep, is noticed).
+//! Loop: resume once, requeue configuration failures, clean the archive, report (all
+//! before [`PipelineHost::spawn`] returns). Then repeat: apply pending commands; run one
+//! due job (commands arriving meanwhile are queued, while `Shutdown` and `Relocate` abort
+//! it: its job stays queued on disk and is redone, so a delivery may repeat); clean the
+//! archive after a delivery; if nothing was due, sleep until a command, the next due job,
+//! the daily archive cleanup or at most `max_wait` (so a wall-clock jump, e.g. after
+//! sleep, is noticed).
 
 use std::collections::VecDeque;
 use std::io;
@@ -13,7 +17,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::Sender as ReplySender;
+use crossbeam_channel::Sender;
 use scribehook_core::archive;
 use scribehook_core::clock::Clock;
 use scribehook_core::jobs::{Job, JobId};
@@ -22,9 +26,10 @@ use scribehook_core::settings::ArchiveSettings;
 use scribehook_core::transcribe::Transcriber;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use super::join_logged;
 use super::snapshot::JobRow;
 
-/// How often the archive limits are applied while the app runs (§6.8a).
+/// How often the archive limits are applied while the app runs.
 pub const ARCHIVE_CLEANUP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// The default cap on one wait.
 pub const MAX_WAIT: Duration = Duration::from_secs(60);
@@ -35,7 +40,8 @@ pub enum PipelineCommand {
     Enqueue(Job),
     /// Manual retry of one failed job, or of every failed job for `None`.
     RetryFailed(Option<JobId>),
-    /// Manual delete of one failed job, or of every failed job for `None` (§6.2a).
+    /// Manual delete of one failed job, or of every failed job for `None`. Errors are
+    /// logged; the next status shows what is left.
     DeleteFailed(Option<JobId>),
     /// A settings save: the new transcriber (built by the caller, so the API key never
     /// passes through here) and archive settings; `Failed/Config` jobs are requeued.
@@ -43,11 +49,12 @@ pub enum PipelineCommand {
         transcriber: Arc<dyn Transcriber>,
         archive: ArchiveSettings,
     },
-    /// Move the queue to a new working folder. The caller guarantees no recording is in
-    /// progress, and on `Ok` retargets its own `JobStore` at the new root.
+    /// Move the queue to a new working folder; the caller guarantees no recording is in
+    /// progress (the controller thread sends it). The status with the new `store_root` is
+    /// sent before the reply.
     Relocate {
         to: PathBuf,
-        reply: ReplySender<io::Result<()>>,
+        reply: Sender<io::Result<()>>,
     },
     /// Apply the archive limits now.
     ArchiveCleanup,
@@ -58,6 +65,7 @@ pub enum PipelineCommand {
 /// The queue as the host sees it, sent after every change.
 #[derive(Debug, Clone)]
 pub struct PipelineStatus {
+    /// Counts for the tray and the status tab.
     pub summary: QueueSummary,
     /// Every job the worker holds (queued, failed, delivered-not-yet-archived).
     pub jobs: Vec<JobRow>,
@@ -69,10 +77,12 @@ pub struct PipelineStatus {
 
 /// What the host runs with.
 pub struct HostDeps {
-    /// `archive_root` is replaced by `archive.root()`.
+    /// `archive_root` is replaced by `archive.root()`; `events` is the sender of
+    /// [`events`](Self::events).
     pub worker: WorkerDeps,
     /// The receiver of `worker.events`.
     pub events: UnboundedReceiver<WorkerEvent>,
+    /// Where and how long delivered notes are kept.
     pub archive: ArchiveSettings,
     /// The longest single wait ([`MAX_WAIT`] in the app).
     pub max_wait: Duration,
@@ -85,12 +95,16 @@ pub struct PipelineHost {
 }
 
 impl PipelineHost {
-    /// Starts the host thread; `on_change` runs on it after every change.
+    /// Starts the host thread and returns once the queue has been resumed (the core rule:
+    /// `resume` runs before any recording starts, so start the recorder side after this).
+    /// `on_change` runs on the host thread after every change, the first time before this
+    /// returns.
     ///
     /// # Panics
     /// The OS refused to create the thread or the tokio runtime.
     pub fn spawn(deps: HostDeps, on_change: impl Fn(PipelineStatus) + Send + 'static) -> Self {
         let (tx, rx) = unbounded_channel();
+        let (ready_tx, ready) = crossbeam_channel::bounded(1);
         let thread = std::thread::Builder::new()
             .name("pipeline".into())
             .spawn(move || {
@@ -98,9 +112,11 @@ impl PipelineHost {
                     .enable_all()
                     .build()
                     .expect("pipeline runtime");
-                rt.block_on(run(deps, rx, on_change));
+                rt.block_on(run(deps, rx, ready_tx, on_change));
             })
             .expect("spawn pipeline thread");
+        // An error means the thread died early; the join in `stop` reports it.
+        let _ = ready.recv();
         Self {
             commands: tx,
             thread: Some(thread),
@@ -119,17 +135,15 @@ impl PipelineHost {
         self.commands.clone()
     }
 
-    /// Stops the host and waits for its thread.
+    /// Stops the host and waits for its thread (dropping it does the same).
     pub fn shutdown(mut self) {
         self.stop();
     }
 
     fn stop(&mut self) {
-        let _ = self.commands.send(PipelineCommand::Shutdown);
-        if let Some(t) = self.thread.take()
-            && t.join().is_err()
-        {
-            tracing::warn!("pipeline thread panicked");
+        if let Some(t) = self.thread.take() {
+            let _ = self.commands.send(PipelineCommand::Shutdown);
+            join_logged(t, "pipeline");
         }
     }
 }
@@ -153,6 +167,7 @@ struct Host<F> {
 async fn run(
     deps: HostDeps,
     mut commands: UnboundedReceiver<PipelineCommand>,
+    ready: Sender<()>,
     on_change: impl Fn(PipelineStatus),
 ) {
     let HostDeps {
@@ -180,6 +195,7 @@ async fn run(
     }
     host.cleanup_archive();
     host.report();
+    let _ = ready.send(());
 
     let mut backlog: VecDeque<PipelineCommand> = VecDeque::new();
     loop {
@@ -189,24 +205,33 @@ async fn run(
                 return;
             }
         }
-        // One due job; commands that arrive meanwhile wait, except Shutdown.
-        let ran = {
+        // One due job; commands that arrive meanwhile wait, except Shutdown and Relocate,
+        // which abort it (the job stays queued as last saved).
+        let step = {
             let step = host.worker.run_once();
             tokio::pin!(step);
             loop {
                 tokio::select! {
                     biased;
-                    r = &mut step => break r,
+                    r = &mut step => break Step::Ran(r.is_some()),
                     c = commands.recv() => match c {
                         None | Some(PipelineCommand::Shutdown) => return,
+                        Some(c @ PipelineCommand::Relocate { .. }) => {
+                            backlog.push_front(c);
+                            break Step::Aborted;
+                        }
                         Some(c) => backlog.push_back(c),
                     },
                 }
             }
         };
-        if ran.is_some() {
-            host.after_step();
-            continue;
+        match step {
+            Step::Ran(true) => {
+                host.after_step();
+                continue;
+            }
+            Step::Aborted => continue,
+            Step::Ran(false) => {}
         }
         if !backlog.is_empty() {
             continue;
@@ -224,6 +249,13 @@ async fn run(
             host.report();
         }
     }
+}
+
+enum Step {
+    /// `run_once` finished; `true` if a job was attempted.
+    Ran(bool),
+    /// A command preempted it.
+    Aborted,
 }
 
 impl<F: Fn(PipelineStatus)> Host<F> {
@@ -261,7 +293,10 @@ impl<F: Fn(PipelineStatus)> Host<F> {
                 if let Err(e) = &r {
                     tracing::warn!(kind = ?e.kind(), "job queue not moved");
                 }
+                // The new root is reported before anyone acting on the reply can record.
+                self.report();
                 let _ = reply.send(r);
+                return true;
             }
             PipelineCommand::ArchiveCleanup => self.cleanup_archive(),
         }

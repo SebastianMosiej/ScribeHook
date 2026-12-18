@@ -11,7 +11,7 @@ use scribehook_app::runtime::pipeline_host::{
     HostDeps, PipelineCommand, PipelineHost, PipelineStatus,
 };
 use scribehook_core::audio::wav::WavSink;
-use scribehook_core::clock::FakeClock;
+use scribehook_core::clock::{Clock, FakeClock};
 use scribehook_core::destination::{AuthMode, DestinationId, PayloadFormat};
 use scribehook_core::errors::{Stage, StageError};
 use scribehook_core::jobs::store::JobStore;
@@ -145,7 +145,7 @@ impl Env {
     /// A `Recorded` job with real audio in `root`, as the controller runtime creates it.
     fn recorded_in(&self, root: &Path) -> Job {
         let store = JobStore::open(root).unwrap();
-        let now = self.clock.now_utc();
+        let now = self.clock.now();
         let mut job = store
             .create(now, local(now), Quality::Khz16, "Mic", &dest())
             .unwrap();
@@ -159,16 +159,6 @@ impl Env {
 
     fn recorded(&self) -> Job {
         self.recorded_in(&self.jobs_dir())
-    }
-}
-
-trait NowUtc {
-    fn now_utc(&self) -> DateTime<Utc>;
-}
-
-impl NowUtc for FakeClock {
-    fn now_utc(&self) -> DateTime<Utc> {
-        scribehook_core::clock::Clock::now(self)
     }
 }
 
@@ -294,12 +284,13 @@ async fn host_relocate_failure_is_reported_and_keeps_the_root() {
     let (reply, answer) = crossbeam_channel::bounded(1);
     host.send(PipelineCommand::Relocate { to: blocked, reply });
     assert!(answer.recv_timeout(WAIT).unwrap().is_err());
-    let s = wait_for(&rx, |_| true);
-    assert_eq!(s.store_root, env.jobs_dir());
+    // The status sent with the failed move (before the reply) keeps the root.
+    let last = rx.try_iter().last().expect("a status after the move");
+    assert_eq!(last.store_root, env.jobs_dir());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn host_shutdown_leaves_jobs_on_disk() {
+async fn host_shutdown_keeps_the_job_and_a_new_host_resumes_it() {
     let env = Env::new(200).await;
     // Transcription fails with a retryable status first: the job stays Recorded.
     env.stt.reset().await;
@@ -356,7 +347,7 @@ async fn host_wakes_for_retry_without_commands() {
         .respond_with(ResponseTemplate::new(200))
         .mount(&env.hook)
         .await;
-    // No command: only time passes.
+    // No command: only time passes (seen within the env's 20 ms `max_wait`).
     env.clock.advance(Duration::hours(2));
     wait_for(&rx, |s| {
         has_event(s, |e| *e == WorkerEvent::Delivered { id })
