@@ -1,4 +1,7 @@
-use scribehook_core::errors::{ErrorClass, classify_transport};
+use scribehook_core::errors::{
+    ErrorClass, UNREPAIRABLE_RECORDING, classify_io, classify_transport,
+};
+use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::time::Duration;
 
@@ -40,4 +43,18 @@ async fn invalid_url_is_config() {
         .unwrap_err();
     assert!(e.is_builder());
     assert_eq!(classify_transport(&e), ErrorClass::Config);
+}
+
+#[test]
+fn io_table() {
+    for (kind, class) in [
+        (ErrorKind::NotFound, ErrorClass::Content),
+        (ErrorKind::InvalidData, ErrorClass::Content),
+        (ErrorKind::PermissionDenied, ErrorClass::Retryable),
+        (ErrorKind::Interrupted, ErrorClass::Retryable),
+        (ErrorKind::Other, ErrorClass::Retryable),
+    ] {
+        assert_eq!(classify_io(kind), class, "{kind:?}");
+    }
+    assert_eq!(UNREPAIRABLE_RECORDING, ErrorClass::Content);
 }

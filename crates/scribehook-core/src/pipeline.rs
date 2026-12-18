@@ -14,7 +14,7 @@
 use crate::archive::archive_job;
 use crate::audio::wav::{WAV_HEADER_LEN, repair_wav};
 use crate::clock::Clock;
-use crate::errors::{ErrorClass, Stage, StageError};
+use crate::errors::{Stage, StageError, UNREPAIRABLE_RECORDING};
 use crate::fs_move::sweep_leftovers;
 use crate::jobs::store::JobStore;
 use crate::jobs::{FailureClass, Job, JobId, JobState};
@@ -453,7 +453,7 @@ impl Worker {
             Err(_) => {
                 let err = StageError::new(
                     Stage::Transcription,
-                    ErrorClass::Content,
+                    UNREPAIRABLE_RECORDING,
                     None,
                     "unreadable recording",
                 );

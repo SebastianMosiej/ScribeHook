@@ -1,7 +1,8 @@
-//! Error classification: the single table mapping HTTP and transport failures
-//! to an [`ErrorClass`].
+//! Error classification: the single table mapping HTTP, transport and local file
+//! failures to an [`ErrorClass`].
 
 use serde::{Deserialize, Serialize};
+use std::io;
 
 /// How a failure should be handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +91,19 @@ pub fn classify_transport(e: &reqwest::Error) -> ErrorClass {
     // retries are bounded by the 24 h give-up.
     ErrorClass::Retryable
 }
+
+/// THE local-file table: reading a job's audio failed with `kind`. A missing or malformed
+/// file will not get better (`Content`); anything else (locked, denied, ...) may.
+pub fn classify_io(kind: io::ErrorKind) -> ErrorClass {
+    match kind {
+        io::ErrorKind::NotFound | io::ErrorKind::InvalidData => ErrorClass::Content,
+        _ => ErrorClass::Retryable,
+    }
+}
+
+/// A crashed recording whose WAV exists but cannot be repaired at startup, whatever the
+/// I/O kind. Terminal: the job never entered the queue, so nothing would retry it.
+pub const UNREPAIRABLE_RECORDING: ErrorClass = ErrorClass::Content;
 
 /// Short fixed label for a transport failure. Never the URL or the Display text
 /// (reqwest errors embed the URL).

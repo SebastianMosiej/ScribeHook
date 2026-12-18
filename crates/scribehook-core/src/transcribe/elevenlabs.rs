@@ -13,7 +13,9 @@ use tokio_util::io::ReaderStream;
 
 use super::{AudioUpload, Transcriber};
 use crate::audio::wav::pcm_data_range;
-use crate::errors::{ErrorClass, Stage, StageError, classify_transport, transport_kind};
+use crate::errors::{
+    ErrorClass, Stage, StageError, classify_io, classify_transport, transport_kind,
+};
 use crate::jobs::{Transcript, UploadMode};
 use crate::settings::Settings;
 
@@ -114,11 +116,12 @@ fn err(class: ErrorClass, detail: &str) -> StageError {
 }
 
 fn io_err(e: &io::Error) -> StageError {
-    match e.kind() {
-        io::ErrorKind::NotFound => err(ErrorClass::Content, "audio file missing"),
-        io::ErrorKind::InvalidData => err(ErrorClass::Content, "invalid audio file"),
-        _ => err(ErrorClass::Retryable, "audio file unreadable"),
-    }
+    let detail = match e.kind() {
+        io::ErrorKind::NotFound => "audio file missing",
+        io::ErrorKind::InvalidData => "invalid audio file",
+        _ => "audio file unreadable",
+    };
+    err(classify_io(e.kind()), detail)
 }
 
 fn transport_err(e: reqwest::Error) -> StageError {
