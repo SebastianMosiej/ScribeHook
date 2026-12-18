@@ -274,7 +274,7 @@ pub fn encode(format: PayloadFormat, p:&Payload) -> Vec<u8>  // ONE match over P
 
 ---
 
-### Task 8: ElevenLabs transcriber
+### Task 8: ElevenLabs transcriber — 🔄 in progress on `feat/core`
 
 **Files:** Create `src/transcribe/mod.rs`, `src/transcribe/elevenlabs.rs`; Test `tests/elevenlabs.rs` (wiremock)
 
