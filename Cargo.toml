@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/scribehook-core", "crates/scribehook-dev"]
+members = ["crates/scribehook-core", "crates/scribehook-dev", "crates/scribehook-app"]
 exclude = ["spikes"]
 
 [workspace.package]
