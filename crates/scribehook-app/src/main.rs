@@ -6,6 +6,8 @@
 #[allow(dead_code)]
 mod i18n;
 mod probe;
+#[allow(dead_code)]
+mod theme;
 
 fn main() {
     // Dev-only flag until Task 19. A release build has no console, so its output is
