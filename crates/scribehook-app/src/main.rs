@@ -2,7 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-// Used from Task 9 (first usable app) on.
+// Not wired up yet: the first consumers are the tray and the widget.
 #[allow(dead_code)]
 mod i18n;
 mod probe;

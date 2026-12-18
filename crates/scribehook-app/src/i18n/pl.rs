@@ -1,4 +1,4 @@
-//! Polish texts.
+//! Polish texts (spec §6.8b; wording of the widget and tray from §6.7).
 
 use super::{Catalog, Lang, T, format_bytes};
 use scribehook_core::audio::AudioError;
@@ -15,14 +15,14 @@ impl Catalog for Pl {
             T::TrayRecord => "Nagrywaj",
             T::TrayStop => "Zatrzymaj i wyślij",
             T::TrayRetryAll => "Ponów wszystkie",
-            T::TrayOpenQueueFolder => "Otwórz folder kolejki",
+            T::TrayOpenFolder => "Otwórz folder",
             T::TraySettings => "Ustawienia…",
             T::TrayOpenLog => "Otwórz log",
             T::TrayResetWidget => "Przywróć pozycję widżetu",
             T::TrayQuit => "Zakończ",
             T::WidgetStarting => "Uruchamianie…",
             T::WidgetRec => "NAGR",
-            T::WidgetSaved => "Zapisano",
+            T::WidgetSaved => "Zapisano – przetwarzanie",
             T::WidgetStopSend => "Zatrzymaj i wyślij",
             T::WidgetDiscard => "Odrzuć",
             T::TabStatus => "Stan",

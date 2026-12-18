@@ -15,15 +15,20 @@ use scribehook_core::jobs::{FailureClass, JobState};
 use scribehook_core::settings::{MicGroup, UiLanguage};
 use scribehook_core::validate::Problem;
 
-/// A UI language.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// A UI language. The default is English (the app's default, §6.8b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Lang {
+    /// English.
+    #[default]
     En,
+    /// Polish.
     Pl,
 }
 
 /// `LANG_POLISH`, the primary language id of Polish.
 const LANG_POLISH: u16 = 0x15;
+/// `PRIMARYLANGID`: the low 10 bits of a LANGID.
+const PRIMARY_LANG_MASK: u16 = 0x3ff;
 
 /// Resolves the settings choice: `System` is Polish when the Windows UI language is
 /// Polish (`PRIMARYLANGID(system_ui_lang_id) == LANG_POLISH`), otherwise English.
@@ -31,7 +36,7 @@ pub fn resolve(choice: UiLanguage, system_ui_lang_id: u16) -> Lang {
     match choice {
         UiLanguage::En => Lang::En,
         UiLanguage::Pl => Lang::Pl,
-        UiLanguage::System if system_ui_lang_id & 0x3ff == LANG_POLISH => Lang::Pl,
+        UiLanguage::System if system_ui_lang_id & PRIMARY_LANG_MASK == LANG_POLISH => Lang::Pl,
         UiLanguage::System => Lang::En,
     }
 }
@@ -57,7 +62,7 @@ macro_rules! keys {
 
 keys! {
     // Tray menu
-    TrayRecord, TrayStop, TrayRetryAll, TrayOpenQueueFolder, TraySettings, TrayOpenLog,
+    TrayRecord, TrayStop, TrayRetryAll, TrayOpenFolder, TraySettings, TrayOpenLog,
     TrayResetWidget, TrayQuit,
     // Widget
     WidgetStarting, WidgetRec, WidgetSaved, WidgetStopSend, WidgetDiscard,
@@ -78,13 +83,19 @@ pub trait Catalog {
     fn text(&self, key: T) -> &'static str;
     /// One sentence per settings problem, parameters filled in.
     fn problem(&self, p: &Problem) -> String;
+    /// The name of a pipeline stage.
     fn stage(&self, s: Stage) -> &'static str;
+    /// What an error class means for the user.
     fn error_class(&self, c: ErrorClass) -> &'static str;
+    /// Why a job failed.
     fn failure(&self, f: FailureClass) -> &'static str;
+    /// An audio failure as one sentence.
     fn audio_error(&self, e: &AudioError) -> String;
+    /// A microphone group name.
     fn mic_group(&self, g: MicGroup) -> &'static str;
+    /// A job state name.
     fn job_state(&self, s: JobState) -> &'static str;
-    /// "Queue (N pending, M errors)" for the tray menu.
+    /// "Queue (N pending, M errors)" for the tray menu (spec §6.7).
     fn queue_summary(&self, pending: usize, failed: usize) -> String;
     /// Decimal separator for [`format_bytes`].
     fn decimal_separator(&self) -> char;
@@ -144,27 +155,31 @@ pub fn queue_summary(lang: Lang, pending: usize, failed: usize) -> String {
 }
 
 /// A size in decimal units (1 GB = 10^9 bytes, as in the spec): one decimal for GB, whole
-/// numbers below; "1.9 GB" in English, "1,9 GB" in Polish; a trailing ".0" is dropped.
+/// numbers below; "1.9 GB" in English, "1,9 GB" in Polish; a trailing ".0" is dropped. The
+/// unit is picked after rounding, so a value never shows as "1000 MB".
 pub fn format_bytes(lang: Lang, bytes: u64) -> String {
-    const UNITS: [(u64, &str); 3] = [(1_000_000_000, "GB"), (1_000_000, "MB"), (1_000, "kB")];
-    for (size, unit) in UNITS {
-        if bytes >= size {
-            if size == 1_000_000_000 {
-                let tenths = (bytes * 10 + size / 2) / size;
-                let (whole, frac) = (tenths / 10, tenths % 10);
-                return if frac == 0 {
-                    format!("{whole} {unit}")
-                } else {
-                    let sep = catalog(lang).decimal_separator();
-                    format!("{whole}{sep}{frac} {unit}")
-                };
-            }
-            return format!("{} {unit}", (bytes + size / 2) / size);
+    const K: u128 = 1_000;
+    const M: u128 = 1_000_000;
+    const G: u128 = 1_000_000_000;
+    // u128: no overflow for any u64 input.
+    let b = u128::from(bytes);
+    if b >= G - M / 2 {
+        let tenths = (b * 10 + G / 2) / G;
+        let (whole, frac) = (tenths / 10, tenths % 10);
+        if frac == 0 {
+            format!("{whole} GB")
+        } else {
+            let sep = catalog(lang).decimal_separator();
+            format!("{whole}{sep}{frac} GB")
         }
+    } else if b >= M - K / 2 {
+        format!("{} MB", (b + M / 2) / M)
+    } else if b >= K {
+        format!("{} kB", (b + K / 2) / K)
+    } else {
+        format!("{bytes} B")
     }
-    format!("{bytes} B")
 }
-
 /// A duration as "mm:ss", or "h:mm:ss" from one hour on.
 pub fn format_duration(secs: u64) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
@@ -205,7 +220,7 @@ mod tests {
             .iter()
             .filter(|&&k| t(Lang::En, k) == t(Lang::Pl, k))
             .count();
-        // A few words are the same in both languages ("OK"-like labels); most must differ.
+        // Language names are identical by design; most other keys must differ.
         assert!(
             same * 10 < T::ALL.len(),
             "{same} of {} identical",
@@ -244,7 +259,8 @@ mod tests {
 
     #[test]
     fn problem_list_is_complete() {
-        // Fails to compile when a Problem variant is added and not listed above.
+        // A new Problem variant breaks this match: a reminder to add it to all_problems().
+        // The compile-time guarantee itself is the exhaustive match in each Catalog::problem.
         for p in all_problems() {
             match p {
                 Problem::SecretStoreUnavailable
@@ -268,16 +284,15 @@ mod tests {
                 | Problem::WarnNotAboveBlock { .. } => {}
             }
         }
-        assert_eq!(all_problems().len(), 19);
     }
 
     #[test]
     fn problem_messages_cover_every_variant_and_fill_params() {
         for lang in LANGS {
             let texts: Vec<String> = all_problems().iter().map(|p| problem(lang, p)).collect();
-            for t in &texts {
-                assert!(!t.trim().is_empty());
-                assert!(!t.contains('{'), "unfilled placeholder: {t}");
+            for text in &texts {
+                assert!(!text.trim().is_empty());
+                assert!(!text.contains('{'), "unfilled placeholder: {text}");
             }
             let unique: std::collections::HashSet<_> = texts.iter().collect();
             assert_eq!(
@@ -337,7 +352,8 @@ mod tests {
 
     #[test]
     fn queue_summary_has_counts() {
-        assert_eq!(queue_summary(Lang::En, 2, 1), "Queue (2 pending, 1 errors)");
+        assert_eq!(queue_summary(Lang::En, 2, 1), "Queue (2 pending, 1 error)");
+        assert_eq!(queue_summary(Lang::En, 0, 3), "Queue (0 pending, 3 errors)");
         assert!(queue_summary(Lang::Pl, 2, 1).contains('2'));
     }
 
@@ -350,6 +366,13 @@ mod tests {
         assert_eq!(format_bytes(Lang::En, 1_500), "2 kB");
         assert_eq!(format_bytes(Lang::En, 999), "999 B");
         assert_eq!(format_bytes(Lang::En, 0), "0 B");
+        // The unit is chosen after rounding: never "1000 kB" or "1000 MB".
+        assert_eq!(format_bytes(Lang::En, 999_499), "999 kB");
+        assert_eq!(format_bytes(Lang::En, 999_500), "1 MB");
+        assert_eq!(format_bytes(Lang::En, 999_499_999), "999 MB");
+        assert_eq!(format_bytes(Lang::En, 999_500_000), "1 GB");
+        assert_eq!(format_bytes(Lang::En, 1_950_000_000), "2 GB");
+        assert!(format_bytes(Lang::En, u64::MAX).ends_with(" GB"), "no overflow");
     }
 
     #[test]

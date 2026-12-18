@@ -1,4 +1,4 @@
-//! English texts.
+//! English texts (spec §6.8b; wording of the widget and tray from §6.7).
 
 use super::{Catalog, Lang, T, format_bytes};
 use scribehook_core::audio::AudioError;
@@ -13,17 +13,17 @@ impl Catalog for En {
     fn text(&self, key: T) -> &'static str {
         match key {
             T::TrayRecord => "Record",
-            T::TrayStop => "Stop and send",
+            T::TrayStop => "Stop & send",
             T::TrayRetryAll => "Retry all",
-            T::TrayOpenQueueFolder => "Open queue folder",
+            T::TrayOpenFolder => "Open folder",
             T::TraySettings => "Settings…",
             T::TrayOpenLog => "Open log",
             T::TrayResetWidget => "Reset widget position",
             T::TrayQuit => "Quit",
             T::WidgetStarting => "Starting…",
             T::WidgetRec => "REC",
-            T::WidgetSaved => "Saved",
-            T::WidgetStopSend => "Stop and send",
+            T::WidgetSaved => "Saved – processing",
+            T::WidgetStopSend => "Stop & send",
             T::WidgetDiscard => "Discard",
             T::TabStatus => "Status",
             T::TabMicrophones => "Microphones",
@@ -155,7 +155,8 @@ impl Catalog for En {
     }
 
     fn queue_summary(&self, pending: usize, failed: usize) -> String {
-        format!("Queue ({pending} pending, {failed} errors)")
+        let noun = if failed == 1 { "error" } else { "errors" };
+        format!("Queue ({pending} pending, {failed} {noun})")
     }
 
     fn decimal_separator(&self) -> char {
