@@ -1,0 +1,203 @@
+//! Persistent user settings: model, defaults, migrations and atomic storage.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error("settings I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("settings JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Quality {
+    #[default]
+    Khz16,
+    Khz24,
+    Khz48,
+}
+
+impl Quality {
+    pub fn sample_rate(self) -> u32 {
+        match self {
+            Quality::Khz16 => 16_000,
+            Quality::Khz24 => 24_000,
+            Quality::Khz48 => 48_000,
+        }
+    }
+
+    /// Bytes of 16-bit mono PCM per minute of audio.
+    pub fn bytes_per_min(self) -> u64 {
+        u64::from(self.sample_rate()) * 2 * 60
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MicGroup {
+    Preferred,
+    Neutral,
+    Blocked,
+}
+
+/// Order of `Preferred` entries in `Settings::microphones` is their priority.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct MicEntry {
+    pub id: String,
+    pub last_name: String,
+    pub group: MicGroup,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockMode {
+    Fixed { bytes: u64 },
+    FromLimit,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(default)]
+pub struct DiskSettings {
+    pub warn_bytes: u64,
+    pub block: BlockMode,
+}
+
+impl Default for DiskSettings {
+    fn default() -> Self {
+        Self {
+            warn_bytes: 2_000_000_000,
+            block: BlockMode::Fixed { bytes: 500_000_000 },
+        }
+    }
+}
+
+/// `max_days` / `max_entries`: 0 means no limit.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(default)]
+pub struct ArchiveSettings {
+    pub enabled: bool,
+    pub dir: Option<PathBuf>,
+    pub max_days: u32,
+    pub max_entries: u32,
+}
+
+impl Default for ArchiveSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dir: None,
+            max_days: 30,
+            max_entries: 500,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLanguage {
+    System,
+    Pl,
+    #[default]
+    En,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct WindowPlacement {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub monitor: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub schema_version: u32,
+    pub hotkey: String,
+    pub microphones: Vec<MicEntry>,
+    pub transcription_language: String,
+    pub model_id: String,
+    pub source: String,
+    pub tag_audio_events: bool,
+    pub quality: Quality,
+    pub max_recording_min: u32,
+    pub work_dir: Option<PathBuf>,
+    pub archive: ArchiveSettings,
+    pub disk: DiskSettings,
+    pub failed_reminder_days: u32,
+    pub autostart: bool,
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+    pub notify_on_success: bool,
+    pub ui_language: UiLanguage,
+    pub windows: BTreeMap<String, WindowPlacement>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            hotkey: "Ctrl+Alt+R".into(),
+            microphones: Vec::new(),
+            transcription_language: "pl".into(),
+            model_id: "scribe_v1".into(),
+            source: "windows-scribehook".into(),
+            tag_audio_events: false,
+            quality: Quality::default(),
+            max_recording_min: 30,
+            work_dir: None,
+            archive: ArchiveSettings::default(),
+            disk: DiskSettings::default(),
+            failed_reminder_days: 7,
+            autostart: false,
+            start_minimized: true,
+            close_to_tray: true,
+            notify_on_success: false,
+            ui_language: UiLanguage::default(),
+            windows: BTreeMap::new(),
+        }
+    }
+}
+
+/// Upgrades older settings documents to the current schema (v1 is the identity).
+fn migrate(value: serde_json::Value) -> serde_json::Value {
+    value
+}
+
+/// Loads settings; a missing file yields defaults.
+pub fn load(path: &Path) -> Result<Settings, SettingsError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
+        Err(e) => return Err(e.into()),
+    };
+    let value = migrate(serde_json::from_str(&text)?);
+    Ok(serde_json::from_value(value)?)
+}
+
+/// Saves atomically: writes `<path>.tmp`, then renames over `path`.
+pub fn save(path: &Path, s: &Settings) -> Result<(), SettingsError> {
+    let json = serde_json::to_string_pretty(s)?;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// `%LOCALAPPDATA%\ScribeHook`, falling back to the temp dir if unset.
+pub fn data_root() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("ScribeHook")
+}
