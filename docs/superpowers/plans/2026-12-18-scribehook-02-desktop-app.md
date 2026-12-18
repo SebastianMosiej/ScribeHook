@@ -428,7 +428,7 @@ pub async fn run_test(recorder: &RecorderHandle, transcriber: &dyn Transcriber, 
 
 ---
 
-### Task 15: Storage, General and Status tabs
+### Task 15: Storage, General and Status tabs — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/ui/tab_storage.rs`, `ui/tab_general.rs`, `ui/tab_status.rs`; Test unit tests for pure helpers
 
