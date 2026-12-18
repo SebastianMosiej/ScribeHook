@@ -450,7 +450,7 @@ pub fn spawn_recorder(source: Box<dyn CaptureSource>) -> RecorderHandle  // own 
 
 ---
 
-### Task 15: Logging + developer CLI + manual end-to-end — 🔄 in progress on `feat/core`
+### Task 15: Logging + developer CLI + manual end-to-end — ✅ done: `0065223`, `abbe79e`, `e76f14e`, `0a7b033`, `78b8fb2`, `1c2dc29`, `d2461f7` on `feat/core` (manual hardware run of `docs/manual-checks.md` pending — user)
 
 **Files:** Create `src/logging.rs`, `crates/scribehook-dev/Cargo.toml`, `crates/scribehook-dev/src/main.rs`, `docs/manual-checks.md`; Test `tests/logging.rs`
 
@@ -460,10 +460,14 @@ pub fn init_logging(dir:&Path) -> tracing_appender::non_blocking::WorkerGuard //
 pub fn mask_url(url:&str) -> String  // "https://hook.eu2.make.com/abc?x=1" → "https://hook.eu2.make.com/…"
 ```
 CLI `scribehook-dev` subcommands: `devices` (list with group from settings), `secret set <elevenlabs-api-key | destination-url <id> | destination-secret <id>>` (value read from stdin, never argv; names mapped in one table next to `SecretKey::account()`), `destinations list | add <generic|make|zapier|n8n> <id> <name> | use <id> | test <id>` (`test` sends a payload with `"test": true` to that destination), `validate` (prints Problem codes + severity), `record <seconds>` (uses select_device + recorder, creates job), `run` (resume + run_once until queue idle, printing WorkerEvents), `archive-cleanup`.
-- [ ] **Step 1:** Tests: `mask_url_keeps_scheme_and_host_only`; `log_never_contains_secret` (init into tempdir, log a StageError whose detail was built by the transcriber from a 401 — assert the API key string does not appear in the file).
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** Write `docs/manual-checks.md` (kept for Plan 2 too) and run it: a real USB microphone: `record 5` → `run` with the user's real key and a local test webhook (`python -I` one-shot server) → transcript arrives, Polish text intact, job gone, archive entry present; repeat with a second destination (`destinations add make …`, `use`) and confirm a job queued before the switch still goes to the first; unplug mic during `record 20` → partial WAV delivered; disconnect network → `run` shows Retrying, reconnect → Delivered; kill the CLI during `record` → next `run` resumes the job.
-- [ ] **Step 6:** Commit `Add logging, developer CLI and manual end-to-end checklist`.
+// added in review: init_logging(dir) -> io::Result<WorkerGuard> (RUST_LOG override, else default_filter()); init_logging_with(dir, filter); default_filter();
+// DEFAULT_FILTER = "warn,scribehook=info,wasapi=off" (prefix match covers every scribehook_* crate); paths::{work_dir_in, archive_dir_in, log_dir_in, default_log_dir};
+// Settings::effective_work_dir(); secrets::{SERVICE, DEV_SERVICE}, SecretKey::{NAMES, from_name, name}; CLI default credential service = ScribeHook-dev,
+// global --data-root/--secret-service, extra `devices prefer <index>`, `secret delete`, `run --retry-failed` (requeue_config_failures after resume; exit 1 when failed remain).
+- [x] **Step 1:** Tests: `mask_url_keeps_scheme_and_host_only`; `log_never_contains_secret` (init into tempdir, log a StageError whose detail was built by the transcriber from a 401 — assert the API key string does not appear in the file).
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** *(checklist written ✅; the hardware/network run is the user's — see docs/manual-checks.md)* Write `docs/manual-checks.md` (kept for Plan 2 too) and run it: a real USB microphone: `record 5` → `run` with the user's real key and a local test webhook (`python -I` one-shot server) → transcript arrives, Polish text intact, job gone, archive entry present; repeat with a second destination (`destinations add make …`, `use`) and confirm a job queued before the switch still goes to the first; unplug mic during `record 20` → partial WAV delivered; disconnect network → `run` shows Retrying, reconnect → Delivered; kill the CLI during `record` → next `run` resumes the job.
+- [x] **Step 6:** Commit `Add logging, developer CLI and manual end-to-end checklist`.
 
 ---
 
