@@ -1,0 +1,361 @@
+//! The main window: a tab list, a banner with every problem at once (§6.6) and a
+//! Save / Revert bar. Edits go to a [`Draft`]; nothing takes effect before Save.
+//!
+//! The draft is validated live, off the UI thread (validation reads Credential Manager
+//! and probes folders), [`VALIDATE_DELAY`] after the last edit.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender};
+use eframe::egui::{self, RichText};
+use scribehook_core::paths::RealFsProbe;
+use scribehook_core::pipeline::QueueSummary;
+use scribehook_core::secrets::SecretStore;
+use scribehook_core::settings::{MainTab, Settings};
+use scribehook_core::validate::{Problem, Severity, validate};
+
+use crate::debounce::Debouncer;
+use crate::hotkey::HotkeyIssue;
+use crate::i18n::{self, Lang, T};
+use crate::theme::Theme;
+use crate::ui::draft::{Draft, DraftSecretView, SecretEdits};
+
+/// Quiet time after the last edit before the draft is validated.
+pub const VALIDATE_DELAY: Duration = Duration::from_millis(300);
+
+/// The tabs in display order.
+pub const TABS: [MainTab; 6] = [
+    MainTab::Status,
+    MainTab::Microphones,
+    MainTab::Transcription,
+    MainTab::Destinations,
+    MainTab::Storage,
+    MainTab::General,
+];
+
+/// A tab's name.
+pub fn tab_label(lang: Lang, tab: MainTab) -> &'static str {
+    i18n::t(
+        lang,
+        match tab {
+            MainTab::Status => T::TabStatus,
+            MainTab::Microphones => T::TabMicrophones,
+            MainTab::Transcription => T::TabTranscription,
+            MainTab::Destinations => T::TabDestinations,
+            MainTab::Storage => T::TabStorage,
+            MainTab::General => T::TabGeneral,
+        },
+    )
+}
+
+/// The tab where a problem is fixed.
+pub fn problem_tab(p: &Problem) -> MainTab {
+    match p {
+        // The store holds the API key first of all; the Transcription tab edits it.
+        Problem::SecretStoreUnavailable | Problem::ApiKeyMissing | Problem::MaxRecordingZero => {
+            MainTab::Transcription
+        }
+        Problem::ActiveDestinationMissing
+        | Problem::DuplicateDestinationId
+        | Problem::WebhookUrlMissing
+        | Problem::WebhookUrlInvalid
+        | Problem::WebhookUrlInsecureHttp
+        | Problem::DestinationUrlUnexpectedHost
+        | Problem::DestinationSecretMissing => MainTab::Destinations,
+        Problem::NoPreferredMicrophone => MainTab::Microphones,
+        Problem::WorkDirNotWritable
+        | Problem::WorkDirNetwork
+        | Problem::WorkDirCloudSynced
+        | Problem::ArchiveDirNotWritable
+        | Problem::ArchiveDirNetwork
+        | Problem::ArchiveDirCloudSynced
+        | Problem::ArchiveUnbounded
+        | Problem::WarnNotAboveBlock { .. } => MainTab::Storage,
+    }
+}
+
+/// One line of the problem banner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BannerItem {
+    /// Blocks recording (otherwise a warning).
+    pub error: bool,
+    /// The translated sentence.
+    pub text: String,
+    /// Where to fix it ("Go to").
+    pub tab: MainTab,
+}
+
+/// Every problem at once, errors first (each group in its original order); a shortcut
+/// that cannot be used is an error of the General tab.
+pub fn banner(lang: Lang, problems: &[Problem], hotkey: Option<HotkeyIssue>) -> Vec<BannerItem> {
+    let hotkey = hotkey.map(|i| BannerItem {
+        error: true,
+        text: i18n::hotkey_issue(lang, i).to_string(),
+        tab: MainTab::General,
+    });
+    let problems = problems.iter().map(|p| BannerItem {
+        error: p.severity() == Severity::Error,
+        text: i18n::problem(lang, p),
+        tab: problem_tab(p),
+    });
+    let mut items: Vec<BannerItem> = hotkey.into_iter().chain(problems).collect();
+    // Stable: each group keeps its order.
+    items.sort_by_key(|i| !i.error);
+    items
+}
+
+/// What the window asks the app to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowAction {
+    /// Save the draft.
+    Save,
+}
+
+/// A validation request: the draft as it was, numbered.
+struct Request {
+    id: u64,
+    settings: Settings,
+    secrets: SecretEdits,
+}
+
+/// The main window's state.
+pub struct MainWindow {
+    /// The tab shown.
+    pub tab: MainTab,
+    /// The edits.
+    pub draft: Draft,
+    /// Problems of the draft (of the saved settings until the first live result).
+    problems: Vec<Problem>,
+    /// Why the last save failed, until the next edit or save.
+    pub save_error: Option<T>,
+    /// The draft as last seen, to notice edits.
+    seen: (Settings, SecretEdits),
+    debounce: Debouncer,
+    requests: Sender<Request>,
+    results: Receiver<(u64, Vec<Problem>)>,
+    last_request: u64,
+}
+
+impl MainWindow {
+    /// The window for `saved` settings with their `problems`; live validation reads
+    /// `secrets` and asks `ctx` for a repaint when a result arrives.
+    pub fn new(
+        saved: Settings,
+        problems: Vec<Problem>,
+        secrets: Arc<dyn SecretStore>,
+        ctx: &egui::Context,
+    ) -> Self {
+        let (requests, request_rx) = crossbeam_channel::unbounded::<Request>();
+        let (result_tx, results) = crossbeam_channel::unbounded();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("validate".into())
+            .spawn(move || {
+                // Ends when the window (the sender) is gone.
+                while let Ok(mut r) = request_rx.recv() {
+                    // Only the newest draft matters.
+                    while let Ok(newer) = request_rx.try_recv() {
+                        r = newer;
+                    }
+                    let view = DraftSecretView::new(secrets.clone(), r.secrets);
+                    let problems = validate(&r.settings, &view, &RealFsProbe);
+                    if result_tx.send((r.id, problems)).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::error!(error = ?e, "live validation unavailable");
+        }
+        Self {
+            tab: saved.main_tab,
+            seen: (saved.clone(), SecretEdits::default()),
+            draft: Draft::new(saved),
+            problems,
+            save_error: None,
+            debounce: Debouncer::new(VALIDATE_DELAY),
+            requests,
+            results,
+            last_request: 0,
+        }
+    }
+
+    /// The problems shown: of the draft, as last validated.
+    pub fn problems(&self) -> &[Problem] {
+        &self.problems
+    }
+
+    /// Validates the draft after edits settle; takes in finished results.
+    fn validate_live(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        if self.seen.0 != self.draft.settings || self.seen.1 != self.draft.secrets {
+            self.seen = (self.draft.settings.clone(), self.draft.secrets.clone());
+            self.save_error = None;
+            self.debounce.touch(now);
+        }
+        if self.debounce.due(now) {
+            self.last_request += 1;
+            let _ = self.requests.send(Request {
+                id: self.last_request,
+                settings: self.draft.settings.clone(),
+                secrets: self.draft.secrets.clone(),
+            });
+        }
+        if let Some(at) = self.debounce.deadline() {
+            ctx.request_repaint_after(at.saturating_duration_since(now));
+        }
+        while let Ok((id, problems)) = self.results.try_recv() {
+            if id == self.last_request {
+                self.problems = problems;
+            }
+        }
+    }
+
+    /// Draws the window; returns what the app must do.
+    pub fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        lang: Lang,
+        theme: &Theme,
+        hotkey: Option<HotkeyIssue>,
+        queue: QueueSummary,
+    ) -> Option<WindowAction> {
+        self.validate_live(ui.ctx());
+        let mut action = None;
+        egui::Panel::left("main_tabs")
+            .resizable(false)
+            .show(ui, |ui| {
+                for tab in TABS {
+                    if ui
+                        .selectable_label(self.tab == tab, tab_label(lang, tab))
+                        .clicked()
+                    {
+                        self.tab = tab;
+                    }
+                }
+            });
+        egui::Panel::top("main_problems").show(ui, |ui| {
+            ui.strong(i18n::t(lang, T::ProblemsHeading));
+            let items = banner(lang, &self.problems, hotkey);
+            if items.is_empty() {
+                ui.colored_label(theme.success, i18n::t(lang, T::NoProblems));
+            }
+            for item in items {
+                ui.horizontal(|ui| {
+                    let (color, severity) = if item.error {
+                        (theme.error, T::SeverityError)
+                    } else {
+                        (theme.warning, T::SeverityWarning)
+                    };
+                    ui.label(RichText::new(i18n::t(lang, severity)).color(color).strong());
+                    ui.label(&item.text);
+                    if ui.link(i18n::t(lang, T::GoTo)).clicked() {
+                        self.tab = item.tab;
+                    }
+                });
+            }
+        });
+        egui::Panel::bottom("main_save").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let dirty = self.draft.is_dirty();
+                if ui
+                    .add_enabled(dirty, egui::Button::new(i18n::t(lang, T::Save)))
+                    .clicked()
+                {
+                    action = Some(WindowAction::Save);
+                }
+                if ui
+                    .add_enabled(dirty, egui::Button::new(i18n::t(lang, T::Revert)))
+                    .clicked()
+                {
+                    self.draft.revert();
+                }
+                if let Some(e) = self.save_error {
+                    ui.colored_label(theme.error, i18n::t(lang, e));
+                } else if dirty {
+                    ui.colored_label(theme.muted_text, i18n::t(lang, T::UnsavedChanges));
+                }
+            });
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading(tab_label(lang, self.tab));
+            // The tabs' contents come with their own tasks; Status shows the queue so far.
+            if self.tab == MainTab::Status {
+                ui.label(i18n::queue_summary(lang, queue.pending, queue.failed));
+            }
+        });
+        action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn problems_point_to_the_tab_that_fixes_them() {
+        use Problem::*;
+        for (p, tab) in [
+            (SecretStoreUnavailable, MainTab::Transcription),
+            (ApiKeyMissing, MainTab::Transcription),
+            (MaxRecordingZero, MainTab::Transcription),
+            (ActiveDestinationMissing, MainTab::Destinations),
+            (DuplicateDestinationId, MainTab::Destinations),
+            (WebhookUrlMissing, MainTab::Destinations),
+            (WebhookUrlInvalid, MainTab::Destinations),
+            (WebhookUrlInsecureHttp, MainTab::Destinations),
+            (DestinationUrlUnexpectedHost, MainTab::Destinations),
+            (DestinationSecretMissing, MainTab::Destinations),
+            (NoPreferredMicrophone, MainTab::Microphones),
+            (WorkDirNotWritable, MainTab::Storage),
+            (WorkDirNetwork, MainTab::Storage),
+            (WorkDirCloudSynced, MainTab::Storage),
+            (ArchiveDirNotWritable, MainTab::Storage),
+            (ArchiveDirNetwork, MainTab::Storage),
+            (ArchiveDirCloudSynced, MainTab::Storage),
+            (ArchiveUnbounded, MainTab::Storage),
+            (WarnNotAboveBlock { warn: 1, block: 2 }, MainTab::Storage),
+        ] {
+            assert_eq!(problem_tab(&p), tab, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn banner_lists_errors_first_with_their_tabs() {
+        let warning = Problem::ArchiveUnbounded;
+        let error = Problem::ApiKeyMissing;
+        assert_eq!(warning.severity(), Severity::Warning);
+        assert_eq!(error.severity(), Severity::Error);
+        let items = banner(
+            Lang::En,
+            &[warning.clone(), error.clone()],
+            Some(HotkeyIssue::InUse),
+        );
+        let summary: Vec<(bool, MainTab)> = items.iter().map(|i| (i.error, i.tab)).collect();
+        assert_eq!(
+            summary,
+            [
+                (true, MainTab::General),
+                (true, MainTab::Transcription),
+                (false, MainTab::Storage)
+            ]
+        );
+        assert_eq!(items[1].text, i18n::problem(Lang::En, &error));
+        assert_eq!(
+            items[0].text,
+            i18n::hotkey_issue(Lang::En, HotkeyIssue::InUse)
+        );
+        assert!(banner(Lang::Pl, &[], None).is_empty());
+    }
+
+    #[test]
+    fn every_tab_has_a_label_in_both_languages() {
+        for lang in [Lang::En, Lang::Pl] {
+            let labels: std::collections::HashSet<_> =
+                TABS.iter().map(|&t| tab_label(lang, t)).collect();
+            assert_eq!(labels.len(), TABS.len(), "{lang:?}");
+        }
+    }
+}

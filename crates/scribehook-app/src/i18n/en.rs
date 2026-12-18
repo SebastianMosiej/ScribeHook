@@ -56,6 +56,17 @@ impl Catalog for En {
             }
             T::HotkeyInUse => "The shortcut is already used by another program",
             T::HotkeyUnavailable => "Shortcuts are unavailable; record from the tray menu",
+            T::GoTo => "Go to",
+            T::UnsavedChanges => "Unsaved changes",
+            T::SaveFailedSecret => {
+                "A secret could not be stored in Windows Credential Manager; nothing was saved"
+            }
+            T::SaveFailedFile => {
+                "The settings file could not be written; the secrets are already stored"
+            }
+            T::SettingsUnreadable => {
+                "The settings file could not be read, so it is not overwritten; fix or remove it and restart"
+            }
         }
     }
 

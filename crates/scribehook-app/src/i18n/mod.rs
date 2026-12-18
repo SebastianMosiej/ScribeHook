@@ -76,6 +76,8 @@ keys! {
     UnnamedDevice, LanguageSystem, LanguageEnglish, LanguagePolish,
     // Shortcut problems
     HotkeyUnparsable, HotkeyInUse, HotkeyUnavailable,
+    // Main window
+    GoTo, UnsavedChanges, SaveFailedSecret, SaveFailedFile, SettingsUnreadable,
 }
 
 /// Everything one language provides. A new key or core code is added to every language

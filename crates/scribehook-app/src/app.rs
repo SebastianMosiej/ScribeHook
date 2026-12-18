@@ -6,7 +6,7 @@
 //! visibility".
 
 use std::any::Any;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -25,7 +25,7 @@ use scribehook_core::logging::init_logging;
 use scribehook_core::paths::{RealFsProbe, default_log_dir, default_work_dir};
 use scribehook_core::pipeline::{QueueSummary, WorkerDeps};
 use scribehook_core::secrets::{KeyringStore, SecretKey, SecretStore};
-use scribehook_core::settings::{Settings, SettingsError, load_or_recover, settings_path};
+use scribehook_core::settings::{MainTab, Settings, SettingsError, load_or_recover, settings_path};
 use scribehook_core::sink::SettingsSinkResolver;
 use scribehook_core::transcribe::Transcriber;
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
@@ -35,12 +35,14 @@ use tray_icon::{MouseButton, TrayIconEvent};
 
 use crate::controller::{Effect, Input};
 use crate::hotkey::{HotkeyBinding, HotkeyIssue};
-use crate::i18n::{self, Lang};
+use crate::i18n::{self, Lang, T};
 use crate::runtime::control::{self, ControlDeps, ControlMsg, ControlThread, UiEvent};
 use crate::runtime::pipeline_host::{HostDeps, MAX_WAIT, PipelineCommand, PipelineHost};
 use crate::runtime::snapshot::{RecPhaseView, UiSnapshot};
 use crate::theme::Theme;
 use crate::tray::{self, MenuId, Tray};
+use crate::ui::draft::{self, ApplyError};
+use crate::ui::main_window::{MainWindow, WindowAction};
 use crate::ui::widget;
 use crate::win::main_pump::MainPump;
 use crate::win::{self, Hwnd, placement, widget as win_widget};
@@ -85,6 +87,9 @@ pub fn run() -> i32 {
         .map(|g| Box::new(g) as LogGuard);
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
     let path = settings_path();
+    // A file that exists but cannot be read must never be overwritten by a save (a JSON
+    // error is safe: `load_or_recover` moved that file aside).
+    let mut loaded = true;
     let settings = match load_or_recover(&path) {
         Ok((s, recovered)) => {
             if recovered.is_some() {
@@ -97,6 +102,7 @@ pub fn run() -> i32 {
             match &e {
                 SettingsError::Io(e) => {
                     tracing::error!(kind = ?e.kind(), "settings unreadable; using defaults");
+                    loaded = false;
                 }
                 SettingsError::Json(e) => tracing::error!(
                     line = e.line(),
@@ -134,7 +140,7 @@ pub fn run() -> i32 {
             worker: WorkerDeps {
                 store,
                 transcriber: transcriber(&settings, secrets.as_ref()),
-                sinks: Arc::new(SettingsSinkResolver::new(path, secrets.clone())),
+                sinks: Arc::new(SettingsSinkResolver::new(path.clone(), secrets.clone())),
                 source: settings.source.clone(),
                 // Set by the host from `archive`.
                 archive_root: None,
@@ -166,6 +172,9 @@ pub fn run() -> i32 {
                 Startup {
                     settings,
                     problems,
+                    secrets,
+                    settings_path: path,
+                    loaded,
                     store: store_again,
                     pipeline,
                     control_channel,
@@ -188,6 +197,10 @@ type LogGuard = Box<dyn Any>;
 struct Startup {
     settings: Settings,
     problems: Vec<Problem>,
+    secrets: Arc<dyn SecretStore>,
+    settings_path: PathBuf,
+    /// The settings file was read (or did not exist): saving over it is safe.
+    loaded: bool,
     store: JobStore,
     pipeline: PipelineHost,
     control_channel: (Sender<ControlMsg>, Receiver<ControlMsg>),
@@ -223,6 +236,12 @@ struct App {
     show_root: bool,
     /// Until when startup waits for eframe's one show of the root; `None` once settled.
     root_settle_until: Option<Instant>,
+    /// The main window (drawn in the root viewport).
+    main: MainWindow,
+    secrets: Arc<dyn SecretStore>,
+    settings_path: PathBuf,
+    /// Saving over the settings file is safe (see `Startup::loaded`).
+    loaded: bool,
 }
 
 impl App {
@@ -256,6 +275,13 @@ impl App {
             .ok();
 
         let (tray, tray_actions) = start_tray(ctx, &theme, lang, &to_control);
+
+        let main = MainWindow::new(
+            s.settings.clone(),
+            s.problems.clone(),
+            s.secrets.clone(),
+            ctx,
+        );
 
         let (ui_tx, ui_events) = crossbeam_channel::unbounded();
         let snapshot = Arc::new(RwLock::new(UiSnapshot::default()));
@@ -307,6 +333,10 @@ impl App {
             widget_pending_show: false,
             show_root,
             root_settle_until: Some(Instant::now() + ROOT_SETTLE),
+            main,
+            secrets: s.secrets,
+            settings_path: s.settings_path,
+            loaded: s.loaded,
         }
     }
 
@@ -348,14 +378,63 @@ impl App {
         self.widget = Some(h);
     }
 
+    /// Shows the main window in front, on `tab` (`None`: the tab it was on).
+    fn open_main_window(&mut self, tab: Option<MainTab>) {
+        if let Some(tab) = tab {
+            self.main.tab = tab;
+        }
+        if let Some(h) = self.root() {
+            win::bring_to_front(h);
+        }
+    }
+
+    /// Saves the main window's draft and applies what changed without a restart (§6.6):
+    /// the controller and pipeline get the new settings, the shortcut is rebound and the
+    /// language switched here.
+    fn save_settings(&mut self, ctx: &egui::Context) {
+        if !self.loaded {
+            self.main.save_error = Some(T::SettingsUnreadable);
+            return;
+        }
+        let applied =
+            match draft::apply(&self.main.draft, self.secrets.as_ref(), &self.settings_path) {
+                Ok(a) => a,
+                Err(e) => {
+                    let (text, kind) = match &e {
+                        ApplyError::Secret(_) => (T::SaveFailedSecret, "secret"),
+                        ApplyError::Settings(_) => (T::SaveFailedFile, "file"),
+                    };
+                    tracing::error!(kind, "settings not saved");
+                    self.main.save_error = Some(text);
+                    return;
+                }
+            };
+        self.main.draft.mark_saved();
+        let saved = self.main.draft.settings.clone();
+        // Validated again: the live result may be a moment old.
+        let problems = validate(&saved, self.secrets.as_ref(), &RealFsProbe);
+        let _ = self.to_control.send(ControlMsg::Settings {
+            transcriber: transcriber(&saved, self.secrets.as_ref()),
+            archive: saved.archive.clone(),
+            problems,
+            settings: Box::new(saved.clone()),
+        });
+        if applied.hotkey
+            && let Some(h) = self.hotkey.as_mut()
+        {
+            self.hotkey_error = h.rebind(&saved.hotkey).err();
+        }
+        if applied.language {
+            self.lang = i18n::resolve(saved.ui_language, i18n::system_ui_lang_id());
+            ctx.request_repaint_of(widget_id());
+        }
+        tracing::info!(?applied, "settings saved");
+    }
+
     /// Runs a tray command that stays on this thread.
     fn on_tray_action(&mut self, id: MenuId) {
         match id {
-            MenuId::Settings => {
-                if let Some(h) = self.root() {
-                    win::bring_to_front(h);
-                }
-            }
+            MenuId::Settings => self.open_main_window(None),
             MenuId::RetryAll => {
                 if let Some(p) = &self.pipeline {
                     p.send(PipelineCommand::RetryFailed(None));
@@ -447,11 +526,7 @@ impl App {
                 }
             }
             UiEvent::Effect(Effect::RepaintWidget) => ctx.request_repaint_of(widget_id()),
-            UiEvent::Effect(Effect::OpenSettings { .. }) => {
-                if let Some(h) = self.root() {
-                    win::bring_to_front(h);
-                }
-            }
+            UiEvent::Effect(Effect::OpenSettings { tab }) => self.open_main_window(Some(tab)),
             UiEvent::Effect(Effect::Exit) => self.quit(),
             // These get their own windows and notifications later; until then only their
             // kind is logged (never a payload).
@@ -586,19 +661,13 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let (problems, queue) = match self.snapshot.read() {
-            Ok(s) => (s.problems.clone(), s.queue),
-            Err(_) => (Vec::new(), Default::default()),
-        };
-        // A placeholder until the settings window exists.
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.label(i18n::queue_summary(self.lang, queue.pending, queue.failed));
-            if let Some(issue) = self.hotkey_error {
-                ui.colored_label(self.theme.error, i18n::hotkey_issue(self.lang, issue));
-            }
-            for p in &problems {
-                ui.label(i18n::problem(self.lang, p));
-            }
-        });
+        let queue = self.snapshot.read().map(|s| s.queue).unwrap_or_default();
+        let action = self
+            .main
+            .draw(ui, self.lang, &self.theme, self.hotkey_error, queue);
+        if action == Some(WindowAction::Save) {
+            let ctx = ui.ctx().clone();
+            self.save_settings(&ctx);
+        }
     }
 }
