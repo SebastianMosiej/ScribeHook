@@ -1,0 +1,64 @@
+//! THE retention policy table (spec §6.2a). Every deletion/expiry rule lives here.
+//!
+//! | What      | Rule                                                                 |
+//! |-----------|----------------------------------------------------------------------|
+//! | Delivered | job dir moved to the archive (if enabled), else deleted              |
+//! | Failed    | never deleted automatically; reminder after [`FAILED_REMINDER_DAYS`] |
+//! | Archive   | oldest entries go by the day limit OR the entry limit                |
+//! | Logs      | deleted after [`LOG_RETENTION_DAYS`]                                 |
+//!
+//! Deletion is plain deletion, bypassing the Recycle Bin.
+
+use crate::jobs::{Job, JobId, JobState};
+use chrono::{DateTime, Duration, Utc};
+use std::path::PathBuf;
+
+/// Failed jobs are reminded about (never deleted) after this many days.
+pub const FAILED_REMINDER_DAYS: u32 = 7;
+/// Log files older than this many days are deleted.
+pub const LOG_RETENTION_DAYS: u32 = 14;
+
+/// One archived delivery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveEntry {
+    pub dir: PathBuf,
+    pub delivered_at: DateTime<Utc>,
+}
+
+/// Entries to delete: older than `max_days` (strictly) UNION the oldest beyond
+/// `max_entries`. A limit of 0 disables it. Oldest first, ties broken by `dir`, no duplicates.
+pub fn expired_archive_entries(
+    entries: &[ArchiveEntry],
+    now: DateTime<Utc>,
+    max_days: u32,
+    max_entries: u32,
+) -> Vec<PathBuf> {
+    let mut sorted: Vec<&ArchiveEntry> = entries.iter().collect();
+    sorted.sort_by(|a, b| (a.delivered_at, &a.dir).cmp(&(b.delivered_at, &b.dir)));
+    // Oldest first, so the entries beyond the cap are exactly the leading ones.
+    let over_count = match max_entries {
+        0 => 0,
+        n => sorted.len().saturating_sub(n as usize),
+    };
+    sorted
+        .into_iter()
+        .enumerate()
+        .filter(|(i, e)| {
+            *i < over_count
+                || (max_days > 0 && now - e.delivered_at > Duration::days(max_days.into()))
+        })
+        .map(|(_, e)| e.dir.clone())
+        .collect()
+}
+
+/// Failed jobs whose first failure is more than `days` ago (reminder candidates).
+pub fn overdue_failed(jobs: &[Job], now: DateTime<Utc>, days: u32) -> Vec<JobId> {
+    jobs.iter()
+        .filter(|j| j.state == JobState::Failed)
+        .filter(|j| {
+            j.first_failure_at
+                .is_some_and(|t| now - t > Duration::days(days.into()))
+        })
+        .map(|j| j.id)
+        .collect()
+}

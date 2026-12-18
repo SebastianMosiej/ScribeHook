@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod audio;
 pub mod destination;
 pub mod disk;
@@ -8,6 +9,7 @@ mod http_client;
 pub mod jobs;
 pub mod paths;
 pub mod payload;
+pub mod retention;
 pub mod retry;
 pub mod secrets;
 pub mod settings;
