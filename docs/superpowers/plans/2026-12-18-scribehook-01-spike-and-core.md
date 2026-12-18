@@ -214,7 +214,7 @@ Presets: `Generic` → V1, `Hmac`, no hosts; `Make` → V1, `None`, `["make.com"
 
 ---
 
-### Task 6: Job model + on-disk job store
+### Task 6: Job model + on-disk job store — ✅ done: `f7374ae`, `f496a2a`, `cac1f17`, `28c1ba7` on `feat/core`
 
 **Files:** Create `src/jobs/mod.rs`, `src/jobs/store.rs`; Test `tests/jobs.rs`
 
@@ -243,10 +243,13 @@ impl JobStore {
   pub fn remove(&self, id: JobId) -> io::Result<()>; // whole dir, not via Recycle Bin
   pub fn job_dir(&self, id: JobId) -> PathBuf;
   pub fn relocate(&mut self, to:&Path) -> io::Result<()>; // §6.8a: caller guarantees idle; same volume → rename each job dir, else copy + size check + remove source; root switches only after all jobs moved
+// added in review: jobs::{JOB_FILE, AUDIO_FILE} consts; UploadMode::for_quality(Quality) (exhaustive); FailureClass::from_terminal(ErrorClass) -> Option<FailureClass>;
+// root = dir directly holding <id>\ dirs (pass paths::default_work_dir()); load_all skips non-canonical-uuid names (incl. `.<id>.moved` leftovers);
+// crate-private fs_move::move_dir(src,dst): dst must be absent; rename, else copy + sync_all + size check + rename src aside `.<id>.moved` + best-effort delete — reuse in Task 10
 }
 ```
-- [ ] **Step 1:** Tests: `create_save_load_roundtrip` (incl. `destination_id`); `ids_sort_in_creation_order` (3 jobs created at increasing times); `save_is_atomic`; `corrupt_job_json_is_skipped_not_deleted`; `remove_deletes_dir`; `relocate_moves_all_jobs_and_switches_root` (2 jobs, tempdir → other tempdir; load_all on new root returns both, old dirs gone).
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add job model and atomic on-disk job store`.
+- [x] **Step 1:** Tests: `create_save_load_roundtrip` (incl. `destination_id`); `ids_sort_in_creation_order` (3 jobs created at increasing times); `save_is_atomic`; `corrupt_job_json_is_skipped_not_deleted`; `remove_deletes_dir`; `relocate_moves_all_jobs_and_switches_root` (2 jobs, tempdir → other tempdir; load_all on new root returns both, old dirs gone).
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add job model and atomic on-disk job store`.
 
 ---
 
