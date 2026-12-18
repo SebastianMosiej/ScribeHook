@@ -171,3 +171,13 @@ fn settings_path_is_settings_json_under_data_root() {
     assert!(p.ends_with("settings.json"));
     assert!(p.starts_with(scribehook_core::settings::data_root()));
 }
+
+#[test]
+fn archive_root_follows_enabled_and_dir() {
+    let mut a = ArchiveSettings::default();
+    assert_eq!(a.root(), Some(scribehook_core::paths::default_archive_dir()));
+    a.dir = Some(PathBuf::from("D:/notes"));
+    assert_eq!(a.root(), Some(PathBuf::from("D:/notes")));
+    a.enabled = false;
+    assert_eq!(a.root(), None);
+}

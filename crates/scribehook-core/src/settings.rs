@@ -97,6 +97,18 @@ impl Default for ArchiveSettings {
     }
 }
 
+impl ArchiveSettings {
+    /// Where delivered notes are archived: `None` when archiving is off, else the
+    /// configured directory or [`crate::paths::default_archive_dir`].
+    pub fn root(&self) -> Option<PathBuf> {
+        self.enabled.then(|| {
+            self.dir
+                .clone()
+                .unwrap_or_else(crate::paths::default_archive_dir)
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum UiLanguage {
