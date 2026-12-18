@@ -1,0 +1,364 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use chrono::DateTime;
+use scribehook_core::destination::{
+    AuthMode, Destination, DestinationId, DestinationKind, PayloadFormat,
+};
+use scribehook_core::errors::{ErrorClass, Stage};
+use scribehook_core::payload::{Payload, sign, test_payload};
+use scribehook_core::secrets::{MemoryStore, SecretKey, SecretStore};
+use scribehook_core::settings::{self, Settings};
+use scribehook_core::sink::{HttpSink, SettingsSinkResolver, Sink, SinkResolver, build_sink};
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn payload() -> Payload {
+    test_payload(
+        "voice",
+        DateTime::parse_from_rfc3339("2026-12-18T10:00:00+01:00").unwrap(),
+    )
+}
+
+fn id(s: &str) -> DestinationId {
+    DestinationId::new(s).unwrap()
+}
+
+fn dest(slug: &str, kind: DestinationKind, auth: AuthMode) -> Destination {
+    let mut d = Destination::from_preset(id(slug), kind, slug);
+    d.auth = auth;
+    d
+}
+
+fn store(d: &Destination, url: &str, secret: Option<&str>) -> MemoryStore {
+    let s = MemoryStore::new();
+    s.put(&SecretKey::DestinationUrl(d.id.clone()), url)
+        .unwrap();
+    if let Some(sec) = secret {
+        s.put(&SecretKey::DestinationSecret(d.id.clone()), sec)
+            .unwrap();
+    }
+    s
+}
+
+async fn ok_server() -> MockServer {
+    let s = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    s
+}
+
+fn hdr(r: &wiremock::Request, name: &str) -> Option<String> {
+    r.headers.get(name).map(|v| v.to_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn posts_json_with_idempotency_key() {
+    let srv = ok_server().await;
+    let d = dest("t", DestinationKind::Generic, AuthMode::None);
+    let sink = build_sink(&d, &store(&d, &srv.uri(), None)).unwrap();
+    let p = payload();
+    sink.deliver(&p).await.unwrap();
+    let r = &srv.received_requests().await.unwrap()[0];
+    assert_eq!(
+        hdr(r, "content-type").unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(hdr(r, "idempotency-key").unwrap(), p.id);
+    assert_eq!(
+        r.body,
+        scribehook_core::payload::encode(PayloadFormat::ScribeHookV1, &p)
+    );
+}
+
+#[tokio::test]
+async fn signature_matches_body() {
+    let srv = ok_server().await;
+    let d = dest("t", DestinationKind::Generic, AuthMode::Hmac);
+    let sink = build_sink(&d, &store(&d, &srv.uri(), Some("s3cret"))).unwrap();
+    sink.deliver(&payload()).await.unwrap();
+    let r = &srv.received_requests().await.unwrap()[0];
+    let ts: i64 = hdr(r, "x-scribehook-timestamp").unwrap().parse().unwrap();
+    assert_eq!(
+        hdr(r, "x-scribehook-signature").unwrap(),
+        sign(b"s3cret", ts, &r.body)
+    );
+}
+
+#[tokio::test]
+async fn no_signature_headers_without_secret() {
+    for secret in [None, Some("")] {
+        let srv = ok_server().await;
+        let d = dest("t", DestinationKind::Generic, AuthMode::Hmac);
+        let st = store(&d, &srv.uri(), secret.filter(|s| !s.is_empty()));
+        let sink = build_sink(&d, &st).unwrap();
+        sink.deliver(&payload()).await.unwrap();
+        let r = &srv.received_requests().await.unwrap()[0];
+        assert!(r.headers.get("x-scribehook-signature").is_none());
+        assert!(r.headers.get("x-scribehook-timestamp").is_none());
+    }
+    // An empty secret passed straight to the adapter behaves the same.
+    let srv = ok_server().await;
+    let sink = HttpSink::new(
+        srv.uri(),
+        PayloadFormat::ScribeHookV1,
+        AuthMode::Hmac,
+        Some(String::new()),
+    );
+    sink.deliver(&payload()).await.unwrap();
+    let r = &srv.received_requests().await.unwrap()[0];
+    assert!(r.headers.get("x-scribehook-signature").is_none());
+}
+
+#[tokio::test]
+async fn header_token_sent() {
+    let srv = ok_server().await;
+    let d = dest(
+        "t",
+        DestinationKind::Generic,
+        AuthMode::HeaderToken {
+            header: "X-Api-Token".into(),
+        },
+    );
+    let sink = build_sink(&d, &store(&d, &srv.uri(), Some("tok"))).unwrap();
+    sink.deliver(&payload()).await.unwrap();
+    let r = &srv.received_requests().await.unwrap()[0];
+    assert_eq!(hdr(r, "x-api-token").unwrap(), "tok");
+    assert!(r.headers.get("x-scribehook-signature").is_none());
+}
+
+#[tokio::test]
+async fn header_token_invalid_name_is_config() {
+    for name in [
+        "bad name",
+        "",
+        "x\n",
+        "content-type",
+        "Idempotency-Key",
+        "HOST",
+        "x-scribehook-signature",
+        "X-ScribeHook-Timestamp",
+        "Content-Length",
+    ] {
+        let d = dest(
+            "t",
+            DestinationKind::Generic,
+            AuthMode::HeaderToken {
+                header: name.into(),
+            },
+        );
+        let e = build_sink(&d, &store(&d, "http://127.0.0.1:1/", Some("tok")))
+            .err()
+            .unwrap_or_else(|| panic!("{name:?} accepted"));
+        assert_eq!(e.class, ErrorClass::Config, "{name:?}");
+        assert_eq!(e.stage, Stage::Delivery);
+    }
+}
+
+#[test]
+fn header_token_missing_secret_is_config() {
+    let d = dest(
+        "t",
+        DestinationKind::Generic,
+        AuthMode::HeaderToken {
+            header: "X-Token".into(),
+        },
+    );
+    let e = build_sink(&d, &store(&d, "http://127.0.0.1:1/", None))
+        .err()
+        .unwrap();
+    assert_eq!(e.class, ErrorClass::Config);
+}
+
+#[tokio::test]
+async fn status_mapping() {
+    for (status, want) in [
+        (204u16, None),
+        (404, Some(ErrorClass::Config)),
+        (503, Some(ErrorClass::Retryable)),
+        (301, Some(ErrorClass::Config)),
+    ] {
+        let srv = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status).set_body_string("secret-body"))
+            .mount(&srv)
+            .await;
+        let d = dest("t", DestinationKind::Generic, AuthMode::None);
+        let sink = build_sink(&d, &store(&d, &srv.uri(), None)).unwrap();
+        let r = sink.deliver(&payload()).await;
+        match want {
+            None => r.unwrap(),
+            Some(class) => {
+                let e = r.unwrap_err();
+                assert_eq!(e.class, class, "{status}");
+                assert_eq!(e.stage, Stage::Delivery);
+                assert_eq!(e.http_status, Some(status));
+                assert!(!e.detail.contains("secret-body"));
+                assert!(!e.detail.contains("127.0.0.1"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn redirect_is_not_followed() {
+    let target = ok_server().await;
+    let srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", target.uri()))
+        .mount(&srv)
+        .await;
+    let d = dest("t", DestinationKind::Generic, AuthMode::None);
+    let sink = build_sink(&d, &store(&d, &srv.uri(), None)).unwrap();
+    let e = sink.deliver(&payload()).await.unwrap_err();
+    assert_eq!(e.class, ErrorClass::Config);
+    assert_eq!(target.received_requests().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn connect_failure_is_retryable_and_leaks_nothing() {
+    let d = dest("t", DestinationKind::Generic, AuthMode::None);
+    let url = "http://127.0.0.1:1/hook/TOKEN123";
+    let sink = build_sink(&d, &store(&d, url, None)).unwrap();
+    let e = sink.deliver(&payload()).await.unwrap_err();
+    assert_eq!(e.class, ErrorClass::Retryable);
+    assert!(!e.detail.contains("TOKEN123"));
+    assert!(!e.detail.contains("127.0.0.1"));
+}
+
+#[test]
+fn factory_missing_url_is_config() {
+    let d = dest("t", DestinationKind::Generic, AuthMode::None);
+    let e = build_sink(&d, &MemoryStore::new()).err().unwrap();
+    assert_eq!(e.class, ErrorClass::Config);
+    assert_eq!(e.stage, Stage::Delivery);
+}
+
+#[test]
+fn non_http_scheme_is_config() {
+    let d = dest("t", DestinationKind::Generic, AuthMode::None);
+    for url in [
+        "ftp://example.com/x",
+        "file:///c:/x",
+        "not a url",
+        "javascript:alert(1)",
+    ] {
+        let e = build_sink(&d, &store(&d, url, None)).err().unwrap();
+        assert_eq!(e.class, ErrorClass::Config, "{url}");
+        assert!(!e.detail.contains("example.com"));
+    }
+}
+
+struct BrokenStore;
+impl SecretStore for BrokenStore {
+    fn get(&self, _: &SecretKey) -> Result<Option<String>, scribehook_core::secrets::SecretError> {
+        Err(scribehook_core::secrets::SecretError::Store("boom"))
+    }
+    fn put(&self, _: &SecretKey, _: &str) -> Result<(), scribehook_core::secrets::SecretError> {
+        Ok(())
+    }
+    fn delete(&self, _: &SecretKey) -> Result<(), scribehook_core::secrets::SecretError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn store_error_is_config() {
+    let d = dest("t", DestinationKind::Generic, AuthMode::None);
+    let e = build_sink(&d, &BrokenStore).err().unwrap();
+    assert_eq!(e.class, ErrorClass::Config);
+}
+
+#[test]
+fn debug_hides_url_path_and_secret() {
+    let sink = HttpSink::new(
+        "https://hook.example.com/path/TOKEN123?k=QUERYSECRET".into(),
+        PayloadFormat::ScribeHookV1,
+        AuthMode::Hmac,
+        Some("HMACSECRET".into()),
+    );
+    let s = format!("{sink:?}");
+    assert!(s.contains("hook.example.com"));
+    for bad in ["TOKEN123", "QUERYSECRET", "HMACSECRET", "/path"] {
+        assert!(!s.contains(bad), "{bad} leaked: {s}");
+    }
+    let hdr = HttpSink::new(
+        "https://h.example.com/x".into(),
+        PayloadFormat::ScribeHookV1,
+        AuthMode::HeaderToken {
+            header: "X-T".into(),
+        },
+        Some("TOKVALUE".into()),
+    );
+    assert!(!format!("{hdr:?}").contains("TOKVALUE"));
+}
+
+#[tokio::test]
+async fn make_and_zapier_presets_send_identical_body() {
+    let (a, b) = (ok_server().await, ok_server().await);
+    let make = Destination::from_preset(id("mk"), DestinationKind::Make, "Make");
+    let zap = Destination::from_preset(id("zp"), DestinationKind::Zapier, "Zapier");
+    let st = store(&make, &a.uri(), None);
+    st.put(&SecretKey::DestinationUrl(zap.id.clone()), &b.uri())
+        .unwrap();
+    let p = payload();
+    build_sink(&make, &st).unwrap().deliver(&p).await.unwrap();
+    build_sink(&zap, &st).unwrap().deliver(&p).await.unwrap();
+    let ra = &a.received_requests().await.unwrap()[0];
+    let rb = &b.received_requests().await.unwrap()[0];
+    assert_eq!(ra.body, rb.body);
+}
+
+fn resolver_fixture(srv_uri: &str) -> (tempfile::TempDir, PathBuf, Arc<MemoryStore>, Destination) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let d = dest("hook", DestinationKind::Generic, AuthMode::None);
+    let s = Settings {
+        destinations: vec![d.clone()],
+        active_destination: d.id.clone(),
+        ..Settings::default()
+    };
+    settings::save(&path, &s).unwrap();
+    let st = Arc::new(store(&d, srv_uri, None));
+    (dir, path, st, d)
+}
+
+#[tokio::test]
+async fn resolver_builds_sink_and_reloads_settings() {
+    let srv = ok_server().await;
+    let (_dir, path, st, d) = resolver_fixture(&srv.uri());
+    let r = SettingsSinkResolver::new(path.clone(), st);
+    r.sink_for(&d.id)
+        .await
+        .unwrap()
+        .deliver(&payload())
+        .await
+        .unwrap();
+    assert_eq!(srv.received_requests().await.unwrap().len(), 1);
+    // Removing the destination from settings applies to the next call.
+    let mut s = settings::load(&path).unwrap();
+    s.destinations.clear();
+    settings::save(&path, &s).unwrap();
+    assert!(r.sink_for(&d.id).await.is_err());
+}
+
+#[tokio::test]
+async fn resolver_unknown_destination_is_config() {
+    let (_dir, path, st, _d) = resolver_fixture("http://127.0.0.1:1/");
+    let r = SettingsSinkResolver::new(path, st);
+    let e = r.sink_for(&id("nope")).await.err().unwrap();
+    assert_eq!(e.class, ErrorClass::Config);
+    assert_eq!(e.stage, Stage::Delivery);
+}
+
+#[tokio::test]
+async fn resolver_unreadable_settings_is_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, "{ not json").unwrap();
+    let r = SettingsSinkResolver::new(path, Arc::new(MemoryStore::new()));
+    let e = r.sink_for(&id("hook")).await.err().unwrap();
+    assert_eq!(e.class, ErrorClass::Config);
+}

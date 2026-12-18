@@ -134,3 +134,21 @@ fn sign_matches_encoded_body() {
     tampered[2] ^= 1;
     assert_ne!(sig, sign(b"k", 1, &tampered));
 }
+
+#[test]
+fn test_payload_has_test_flag_and_fresh_id() {
+    let now = local("2026-12-18T10:00:00+01:00");
+    let a = scribehook_core::payload::test_payload("cli", now);
+    let b = scribehook_core::payload::test_payload("cli", now);
+    assert_eq!(a.test, Some(true));
+    assert_eq!(a.source, "cli");
+    assert_eq!(a.duration_sec, 0);
+    assert_eq!(a.language, None);
+    assert_eq!(a.text, scribehook_core::payload::TEST_TEXT);
+    assert_eq!(a.timestamp, "2026-12-18 10:00:00");
+    assert_eq!(a.recorded_at, "2026-12-18T10:00:00+01:00");
+    assert_ne!(a.id, b.id);
+    let id = uuid::Uuid::parse_str(&a.id).unwrap();
+    assert_eq!(id.get_version_num(), 7);
+    assert!(serde_json::to_string(&a).unwrap().contains("\"test\":true"));
+}

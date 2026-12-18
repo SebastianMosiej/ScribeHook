@@ -2,7 +2,7 @@
 
 use crate::destination::PayloadFormat;
 use crate::jobs::Job;
-use chrono::SecondsFormat;
+use chrono::{DateTime, FixedOffset, SecondsFormat};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
 use sha2::Sha256;
@@ -56,6 +56,26 @@ pub fn build_payload(job: &Job, source: &str) -> Payload {
         language,
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
         test: None,
+    }
+}
+
+/// Body text of the test payload.
+pub const TEST_TEXT: &str = "ScribeHook test message";
+
+/// THE test-payload builder (`destinations test`, the Test button): a fresh id, fixed
+/// placeholder text, `test: true`.
+pub fn test_payload(source: &str, now: DateTime<FixedOffset>) -> Payload {
+    Payload {
+        text: TEST_TEXT.to_owned(),
+        timestamp: now.format("%Y-%m-%d %H:%M:%S").to_string(),
+        duration_sec: 0,
+        source: source.to_owned(),
+        id: uuid::Uuid::now_v7().to_string(),
+        schema_version: SCHEMA_VERSION,
+        recorded_at: now.to_rfc3339_opts(SecondsFormat::Secs, false),
+        language: None,
+        app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        test: Some(true),
     }
 }
 
