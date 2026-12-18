@@ -252,3 +252,8 @@ Proposal: `winit` + `egui` (via `eframe` or manual integration) + `tray-icon` + 
 
 ## 10. What next (outside this design)
 The user's further iterations are unknown at the time of writing; the architecture assumes: profiles (different shortcuts → different webhooks/languages), additional transcription providers, post-transcription actions (e.g. clipboard), note history.
+
+### 10.1 Future goal: colors and themes (user requirement, not in Plan 1/2 scope)
+- Selectable color themes for the widget and windows, taken from established community palettes on the internet, e.g. **Gruvbox**, **Nord** (Polar Night / Snow Storm / Frost / Aurora), **Everforest**; light and dark variants where the theme has them.
+- Groundwork now (Plan 2): the UI never hardcodes colors; every color comes from one theme struct of semantic tokens (background, surface, text, muted text, accent, recording = red, busy = yellow, success = green, error, border). The built-in default theme is just one instance of it, so adding themes later is data, not code changes.
+- Later: themes are pure data (a small JSON/TOML palette mapped onto the tokens). Downloaded or imported themes are treated as untrusted input: colors only, validated, no code or remote resources; HTTPS only; a bundled fallback if a theme is invalid or the network is unavailable. Status colors (recording/busy/success/error) must stay distinguishable in every theme.
