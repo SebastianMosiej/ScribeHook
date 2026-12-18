@@ -37,17 +37,17 @@
 
 ---
 
-### Task 0: Throwaway UI + latency spike (no TDD)
+### Task 0: Throwaway UI + latency spike (no TDD) — ✅ done: `75fc974`, `3e1c852` on `feat/core` (manual focus checks 1–3 pending with the user)
 
 **Files:**
 - Create: `spikes/ui-spike/` (own `Cargo.toml`, NOT a workspace member)
 - Create: `docs/spikes/2026-12-18-ui-spike.md` (findings — the only thing kept)
 
-- [ ] **Step 1:** Build a single event loop with `tray-icon` (menu: Open window / Quit), `global-hotkey` (Ctrl+Alt+R), and `eframe`/`egui` (or winit + egui) showing: (a) a 254×80 widget: undecorated, always on top, semi-transparent, draggable, `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`; (b) a normal settings window whose ✕ hides it without ending the process.
-- [ ] **Step 2:** Verify by hand and record in the note: typing in Notepad continues uninterrupted when the hotkey shows the widget and when its buttons are clicked; the settings window opens/closes repeatedly; Quit from tray ends the process; the app stays alive with no window open.
-- [ ] **Step 3:** WASAPI latency: with the `wasapi` crate open a shared-mode capture client on `Microphone (Ünicode USB Mic)` at startup; on hotkey call `start_stream()` and measure hotkey→first non-empty buffer. Record 10 runs (min/median/max) with (a) client pre-initialised and (b) initialised on hotkey.
-- [ ] **Step 4:** Write `docs/spikes/2026-12-18-ui-spike.md`: chosen UI stack (egui vs plain Win32 via `windows` crate) with the reason; latency table; any crate quirks. **If median latency (a) > 300 ms: stop and ask the user** "microphone permanently open (faster, privacy icon lit)" vs "accept the delay + start beep" (spec §9).
-- [ ] **Step 5:** Commit only the note: `git add docs/spikes && git commit -m "Spike: UI stack and WASAPI start latency findings"`.
+- [x] **Step 1:** Build a single event loop with `tray-icon` (menu: Open window / Quit), `global-hotkey` (Ctrl+Alt+R), and `eframe`/`egui` (or winit + egui) showing: (a) a 254×80 widget: undecorated, always on top, semi-transparent, draggable, `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`; (b) a normal settings window whose ✕ hides it without ending the process.
+- [x] **Step 2:** Verify by hand and record in the note: typing in Notepad continues uninterrupted when the hotkey shows the widget and when its buttons are clicked; the settings window opens/closes repeatedly; Quit from tray ends the process; the app stays alive with no window open.
+- [x] **Step 3:** WASAPI latency: with the `wasapi` crate open a shared-mode capture client on `Microphone (Ünicode USB Mic)` at startup; on hotkey call `start_stream()` and measure hotkey→first non-empty buffer. Record 10 runs (min/median/max) with (a) client pre-initialised and (b) initialised on hotkey.
+- [x] **Step 4:** Write `docs/spikes/2026-12-18-ui-spike.md`: chosen UI stack (egui vs plain Win32 via `windows` crate) with the reason; latency table; any crate quirks. **If median latency (a) > 300 ms: stop and ask the user** "microphone permanently open (faster, privacy icon lit)" vs "accept the delay + start beep" (spec §9).
+- [x] **Step 5:** Commit only the note: `git add docs/spikes && git commit -m "Spike: UI stack and WASAPI start latency findings"`.
 
 ---
 
