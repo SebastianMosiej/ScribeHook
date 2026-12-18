@@ -49,7 +49,7 @@ thread_local! {
 }
 
 fn find_own_window(title: &str) -> Option<HWND> {
-    crate::win::find_own_window(title).map(crate::win::Hwnd::raw)
+    scribehook_app::win::find_own_window(title).map(scribehook_app::win::Hwnd::raw)
 }
 
 fn ex_style(h: HWND) -> u32 {
