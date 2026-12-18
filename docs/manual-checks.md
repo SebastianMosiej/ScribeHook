@@ -1,7 +1,8 @@
 # Manual end-to-end checks
 
 Hardware and network checks that automated tests cannot cover. Run them after changes to
-audio capture, the pipeline or delivery, and again for the desktop app.
+audio capture, the pipeline or delivery. The desktop app has its own checklist in
+[Desktop app](#desktop-app).
 
 ## Setup
 
@@ -143,3 +144,104 @@ change that touches audio, the pipeline or delivery.
 |---|---|---|---|
 | 2026-12-18 | 1–8 | ✅ pass | Configure, validate, devices, no-preferred refusal, prefer, test destination, record + deliver, second destination. |
 | — | 9–17 | pending | Failures and retry, kill/unplug, prepare, latency, reuse, archive cleanup, logs, clean-up. |
+
+# Desktop app
+
+Checks for `scribehook.exe`. Build it with `cargo build --release -p scribehook-app` and
+run `target\release\scribehook.exe`. The app uses the real data root
+`%LOCALAPPDATA%\ScribeHook` and the `ScribeHook` Credential Manager service; back up
+`settings.json` first if you have one you want to keep. A local webhook from
+[One-shot local webhook](#one-shot-local-webhook) is enough as a destination
+(`http://127.0.0.1:8787/hook`; the http warning is expected).
+
+The settings file can appear on a first run before any Save (a tab change or a window
+move writes it), so do not assume it is absent.
+
+## Checklist
+
+Each check gives the expected result after the arrow.
+
+- **D1** Press the shortcut while typing in Notepad → the widget appears; no typed key is
+  lost and Notepad keeps the focus.
+- **D2** Click **Stop & send**, and in another run **Discard**, while typing → Notepad
+  keeps the focus.
+- **D3** Drag the widget while typing → it moves; Notepad keeps the focus.
+- **D4** The widget is not in the taskbar or in Alt+Tab.
+- **D5** Privacy indicator: the microphone icon (including the tray overflow) is lit only
+  during `● REC` and while the **Microphones** tab is open, off otherwise.
+- **D6** Scaling and monitors:
+  - at 125 % and 150 % scaling the widget and windows have sensible sizes;
+  - a window dragged between monitors at 100 % and 150 % keeps a sensible size;
+  - a window left on a second monitor that is then unplugged comes back on the primary
+    monitor.
+- **D7** No preferred microphone → the shortcut opens a window listing the devices,
+  without taking the focus; the shortcut again brings the same window to the front;
+  **Microphone settings** opens the **Microphones** tab.
+- **D8** Low disk space:
+  - set the warning threshold above the current free space and Save → within seconds
+    the icon turns amber and one notice with **Open archive** appears; a second notice
+    comes only after a day or a restart;
+  - set the block above the free space → the icon turns red and the shortcut opens the
+    refusal window (also with the main window hidden, without taking the focus);
+  - during a recording, raise the block above the free space → the recording stops by
+    itself and is queued, with a notice.
+- **D9** Switch the language PL ↔ EN ↔ System without a restart → the tray menu, widget,
+  windows and notifications change.
+- **D10** Start with Windows:
+  - turn it on → `reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v
+    ScribeHook` shows the quoted exe path; turn it off → the value is gone;
+  - with it on, sign out and in → the app is in the tray only;
+  - move the exe, start it once → the Run entry points to the new place;
+  - with **Start minimized** and a settings problem, the window still opens.
+- **D11** Second start (also while the window is hidden, and while recording) → the
+  first instance's window comes up; no second tray icon, no second log.
+- **D12** Closing and quitting:
+  - ✕ hides to the tray; recording and the widget keep working; a tray double-click or a
+    second start brings the window back;
+  - with **Closing the window keeps the app running in the tray** off, ✕ quits;
+  - the quit question appears with a recording, with waiting recordings and with unsaved
+    changes, and not otherwise;
+  - quit during a recording → after a restart the note is delivered.
+- **D13** **Test ElevenLabs** → the text is shown; no job, no archive entry, no webhook
+  call. A `scribehook-test-*` folder left in `%TEMP%` (create one) is gone after a start,
+  and the log says "leftover test recordings deleted".
+- **D14** **Test** for each destination kind; switch the active destination with a note in
+  the queue → that note goes to the old destination.
+- **D15** Restart the computer with a note in the queue and no network → it is delivered
+  after the start, once the network is back.
+- **D16** Themes:
+  - switch Windows between light and dark mode while the app runs, also with the main
+    window hidden → the windows, widget and tray follow within about a second;
+    **Always use one theme** ignores the switch; the choice survives a restart;
+  - in each theme family (ScribeHook, Gruvbox, Tokyo Night, Everforest, Nord; light and
+    dark), the two dialogs, the widget text and the tray's blue, amber and red dots are
+    readable and distinct; a light theme on a dark taskbar still shows a visible icon;
+  - a theme change does not move or resize the widget or the windows.
+
+Also check:
+
+- **Notifications:** a toast for a delivery (with **Notify when a note is delivered** on) and for a
+  failure, in the UI language.
+- **Failed reminder:** make a note fail (wrong API key), set the reminder to 1 day and wait
+  a day, or edit `first_failure_at` in its `job.json` while the app is closed → after a
+  start: an amber icon and one notice.
+- **Revalidation:** delete the API key in Credential Manager → within 5 minutes, or when
+  the main window opens, the problem banner shows it and the shortcut opens the
+  **Status** tab; restore the key → the banner clears.
+- **Window positions:** the widget, the main window (place, size, last tab) and the
+  missing-microphone window come back after a restart; the widget's **first** drag of a
+  run is remembered; a window maximised at quit comes back at its normal size;
+  **Reset widget position** moves the widget to the corner, and it stays there after a
+  restart; with a read-only `settings.json` no position is written (the log says so). A
+  move within half a second before the process is killed is lost by design.
+- **Panic (debug build only):** a forced panic logs its location only, without the
+  message, and shows one notice.
+- **Logs:** the newest file in `%LOCALAPPDATA%\ScribeHook\logs` is in English, with no API
+  key, no full webhook URL and no transcript text.
+
+## Results
+
+| Date | Checks | Result | Notes |
+|---|---|---|---|
+| — | D1–D16 | pending | |
+| — | Also check | pending | |
