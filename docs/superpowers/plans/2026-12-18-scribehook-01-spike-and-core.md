@@ -420,7 +420,7 @@ pub fn merge_known(mics:&mut Vec<MicEntry>, connected:&[DeviceInfo]) // add unse
 
 ---
 
-### Task 14: Recorder thread — 🔄 in progress on `feat/core`
+### Task 14: Recorder thread — ✅ done: `dc97cad`, `fcc858d`, `5f4f18f`, `abd432e` on `feat/core`
 
 **Files:** Create `src/audio/recorder.rs`, `src/audio/capture.rs`; Test `tests/recorder.rs`
 
@@ -435,12 +435,18 @@ pub enum RecorderCommand { Prepare{device_id:String}, Start{path:PathBuf, qualit
 pub enum RecorderEvent { Live{device_name:String}, Stopped{duration_ms:u64}, DeviceLost{duration_ms:u64}, LimitReached{duration_ms:u64}, DiskBlocked{duration_ms:u64}, Error(AudioError) }
 pub struct RecorderHandle { pub fn send(&self, c:RecorderCommand); pub fn events(&self) -> &crossbeam_channel::Receiver<RecorderEvent> }
 pub fn spawn_recorder(source: Box<dyn CaptureSource>) -> RecorderHandle  // own thread, COM initialised on it
+// added in review: RecorderOptions{free_bytes, disk_check_interval} + spawn_recorder_with; CaptureSource::device_name(); consts START_WATCHDOG, DISK_CHECK_INTERVAL;
+// events also Prepared{device_name} (after immediate or deferred Prepare) and Interrupted{duration_ms, error} (read/write/finish failure, audio kept);
+// CONTRACT: duration_ms == 0 ⇔ no WAV kept; plain Error ⇔ nothing kept (prepare/start/NotPrepared/MicNotResponding/watchdog re-open);
+// DeviceLost / read failure (also during the Stop drain) ⇒ new Prepare needed; Prepare while recording is deferred; Start failure leaves no WAV
+// (caller removes its job dir); RecorderHandle::drop finishes the recording and joins (drop off the UI thread); WasapiSource must not be opened
+// before handover; AudioError += MicNotResponding, NotPrepared, Io{op, kind}; WavSink::samples(). 200 ms capture buffer — Task 15 measures latency.
 ```
 **Disk guard** (spec §6.8a, "a recording in progress is stopped automatically, saved and goes to the queue"): while recording, the recorder checks `disk::free_bytes(path)` every `DISK_CHECK_INTERVAL = 5 s` (through an injectable `fn(&Path)->io::Result<u64>` so tests can fake it); `free < block_bytes` → finish, keep the WAV, emit `DiskBlocked{duration_ms}`. An `Err` from `free_bytes` never stops the recording (log a warning code and continue). The *pre-start* refusal ("a new recording does not start") belongs to the app orchestrator (Plan 2) and to Task 15's CLI `record`, both via `disk::evaluate`.
 `Live` is emitted when the first non-empty buffer has been written (widget turns red then). `Discard` deletes the WAV. `DeviceLost`/`LimitReached` finish and keep the WAV.
 **Start watchdog** (from Task 0 note: in ~2/150 starts no audio arrived although the stream start returned OK): the recorder remembers `device_id` from `Prepare`; if no non-empty buffer arrives within `START_WATCHDOG = 500 ms` of `Start`, it calls `stop()`, `open(device_id)` again (`open` must release any previous client), `start()`, and waits another 500 ms; if still nothing → `Error(AudioError::MicNotResponding)` and the empty WAV is deleted. `Live` is only sent after real data. Prepared clients are reused between recordings (`stop` + reset), per the Task 0 note.
-- [ ] **Step 1:** Tests with a `FakeSource` (44.1 kHz stereo sine, optional "lose device after N reads"): `start_emits_live_then_stop_writes_wav` (duration ≈ real elapsed ± 150 ms, file at 16 kHz); `discard_deletes_file`; `device_lost_keeps_partial_wav`; `limit_reached_stops_automatically` (max_duration 300 ms); `watchdog_reinitialises_when_first_start_gives_no_data` (FakeSource returns `Empty` for 700 ms after the first `start`, data after re-open → `Live`, `open` called twice); `watchdog_gives_up_with_mic_not_responding` (never data → `Error(MicNotResponding)` after ≈ 1 s, no WAV left). `disk_guard_stops_and_keeps_wav` (fake free_bytes drops below block_bytes → `DiskBlocked`, WAV kept); `disk_probe_error_does_not_stop` (fake free_bytes returns Err → recording continues until `Stop`). Real-mic check goes to Task 15's manual checklist.
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add recorder thread with live, stop, discard and device-loss handling`.
+- [x] **Step 1:** Tests with a `FakeSource` (44.1 kHz stereo sine, optional "lose device after N reads"): `start_emits_live_then_stop_writes_wav` (duration ≈ real elapsed ± 150 ms, file at 16 kHz); `discard_deletes_file`; `device_lost_keeps_partial_wav`; `limit_reached_stops_automatically` (max_duration 300 ms); `watchdog_reinitialises_when_first_start_gives_no_data` (FakeSource returns `Empty` for 700 ms after the first `start`, data after re-open → `Live`, `open` called twice); `watchdog_gives_up_with_mic_not_responding` (never data → `Error(MicNotResponding)` after ≈ 1 s, no WAV left). `disk_guard_stops_and_keeps_wav` (fake free_bytes drops below block_bytes → `DiskBlocked`, WAV kept); `disk_probe_error_does_not_stop` (fake free_bytes returns Err → recording continues until `Stop`). Real-mic check goes to Task 15's manual checklist.
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add recorder thread with live, stop, discard and device-loss handling`.
 
 ---
 
