@@ -32,37 +32,51 @@ fn aside_path(src: &Path) -> PathBuf {
     src.with_file_name(name)
 }
 
+fn partial_path(dst: &Path) -> PathBuf {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(dst.file_name().unwrap_or_default());
+    name.push(".partial");
+    dst.with_file_name(name)
+}
+
+/// The copy is built in the sibling `.<dst name>.partial` and renamed to `dst` only when
+/// complete and verified, so a crash never leaves a partial `dst` that would block retries.
+/// Cleanup deletes only `.partial`, never `dst`. If the final aside rename fails after `dst`
+/// was published, the job exists twice (complete `dst`, intact `src`): nothing is lost, the
+/// error is returned and the caller's retry then sees `dst` already present.
 fn copy_then_remove(src: &Path, dst: &Path) -> io::Result<()> {
-    // Created first and outside the cleanup scope: if another party made `dst` meanwhile
-    // this fails (AlreadyExists) and we never delete a dir we did not create.
-    std::fs::create_dir(dst)?;
+    ensure_absent(dst)?;
+    let partial = partial_path(dst);
+    // By its name a leftover `.partial` is our own earlier, unfinished copy.
+    clear_stale(&partial)?;
+    std::fs::create_dir(&partial)?;
     let aside = aside_path(src);
-    // From here on `dst` is created by this call, so cleanup only deletes our own copy.
-    let result = copy_children(src, dst)
-        .and_then(|()| verify_tree(src, dst))
-        .and_then(|()| clear_stale_aside(&aside))
-        .and_then(|()| std::fs::rename(src, &aside));
-    if let Err(e) = result {
-        let _ = std::fs::remove_dir_all(dst);
+    let built = copy_children(src, &partial)
+        .and_then(|()| verify_tree(src, &partial))
+        .and_then(|()| clear_stale(&aside));
+    if let Err(e) = built {
+        let _ = std::fs::remove_dir_all(&partial);
         return Err(e);
     }
+    // Same volume: atomic. `dst` was checked absent above; a rename onto an empty dir
+    // created since would succeed, which is the accepted residual race.
+    if let Err(e) = std::fs::rename(&partial, dst) {
+        let _ = std::fs::remove_dir_all(&partial);
+        return Err(e);
+    }
+    std::fs::rename(src, &aside)?;
     if let Err(e) = std::fs::remove_dir_all(&aside) {
         tracing::warn!(dir = ?aside.file_name(), kind = ?e.kind(), "could not remove moved-aside job dir");
     }
     Ok(())
 }
 
-/// A leftover aside dir is by construction the remains of an earlier verified move.
-fn clear_stale_aside(aside: &Path) -> io::Result<()> {
+/// A leftover aside or partial dir is by construction our own earlier remains.
+fn clear_stale(aside: &Path) -> io::Result<()> {
     match aside.try_exists()? {
         true => std::fs::remove_dir_all(aside),
         false => Ok(()),
     }
-}
-
-fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
-    std::fs::create_dir(dst)?;
-    copy_children(src, dst)
 }
 
 fn copy_children(src: &Path, dst: &Path) -> io::Result<()> {
@@ -70,7 +84,8 @@ fn copy_children(src: &Path, dst: &Path) -> io::Result<()> {
         let entry = entry?;
         let to = dst.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &to)?;
+            std::fs::create_dir(&to)?;
+            copy_children(&entry.path(), &to)?;
         } else {
             std::fs::copy(entry.path(), &to)?;
             std::fs::OpenOptions::new()
@@ -152,6 +167,36 @@ mod tests {
         assert!(copy_then_remove(&src, &dst).is_err());
         assert!(src.join("a").is_file());
         assert!(!dst.exists());
+        assert!(!partial_path(&dst).exists());
+    }
+
+    #[test]
+    fn stale_partial_is_replaced() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a"), "x").unwrap();
+        let dst = t.path().join("dst");
+        std::fs::create_dir_all(partial_path(&dst)).unwrap();
+        std::fs::write(partial_path(&dst).join("junk"), "j").unwrap();
+        copy_then_remove(&src, &dst).unwrap();
+        assert!(!partial_path(&dst).exists());
+        assert!(dst.join("a").is_file());
+        assert!(!dst.join("junk").exists());
+    }
+
+    #[test]
+    fn failed_copy_leaves_no_partial_and_keeps_src() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a"), "x").unwrap();
+        // The destination's parent is missing, so building the partial copy fails.
+        let dst = t.path().join("missing").join("dst");
+        assert!(copy_then_remove(&src, &dst).is_err());
+        assert!(src.join("a").is_file());
+        assert!(!dst.exists());
+        assert!(!partial_path(&dst).exists());
     }
 
     #[test]
