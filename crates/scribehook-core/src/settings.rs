@@ -134,7 +134,7 @@ pub enum MainTab {
     General,
 }
 
-/// A color theme of the app (Â§10.1). The palettes themselves are the app's.
+/// A color theme of the app (§10.1). The palettes themselves are the app's.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeId {
