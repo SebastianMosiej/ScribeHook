@@ -27,8 +27,8 @@ use scribehook_core::paths::{FsProbe, RealFsProbe, default_log_dir, default_work
 use scribehook_core::pipeline::{QueueSummary, WorkerDeps};
 use scribehook_core::secrets::{KeyringStore, SecretKey, SecretStore};
 use scribehook_core::settings::{
-    MainTab, MicGroup, Settings, SettingsError, WIN_MAIN, WIN_MISSING_MIC, WIN_WIDGET,
-    WindowPlacement, load_or_recover, settings_path,
+    MainTab, MicGroup, Settings, SettingsError, ThemeChoice, ThemeId, WIN_MAIN, WIN_MISSING_MIC,
+    WIN_WIDGET, WindowPlacement, load_or_recover, settings_path,
 };
 use scribehook_core::sink::SettingsSinkResolver;
 use scribehook_core::transcribe::Transcriber;
@@ -48,7 +48,7 @@ use crate::runtime::control::{self, ControlDeps, ControlMsg, ControlThread, UiEv
 use crate::runtime::pipeline_host::{HostDeps, MAX_WAIT, PipelineCommand, PipelineHost};
 use crate::runtime::snapshot::{RecPhaseView, UiSnapshot};
 use crate::runtime::test_transcription;
-use crate::theme::Theme;
+use crate::theme::{self, Theme};
 use crate::tray::{self, MenuId, Tray};
 use crate::ui::disk_blocked::{self, DiskBlockedAction};
 use crate::ui::draft::{self, ApplyError};
@@ -58,7 +58,7 @@ use crate::ui::quit::{self, QuitAsk};
 use crate::ui::tab_status::StatusAction;
 use crate::ui::widget;
 use crate::win::main_pump::MainPump;
-use crate::win::{self, Hwnd, placement, widget as win_widget};
+use crate::win::{self, Hwnd, placement, system_theme, widget as win_widget};
 
 /// The root (settings) window's title; also used to find its HWND.
 pub const ROOT_TITLE: &str = "ScribeHook";
@@ -69,6 +69,8 @@ const WIDGET_MARGIN: i32 = 16;
 /// How long startup keeps repainting while it waits for eframe to show the root once
 /// (eframe shows it after its first painted frame; only then can it be hidden for good).
 const ROOT_SETTLE: Duration = Duration::from_secs(3);
+/// How often Windows' light or dark mode is read while the theme follows it.
+const THEME_POLL: Duration = Duration::from_secs(1);
 /// How often the saved settings are checked again: a folder or a stored secret can
 /// change outside the app.
 const VALIDATE_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -358,6 +360,10 @@ struct Startup {
 struct App {
     lang: Lang,
     theme: Theme,
+    /// The theme in use (one of the choice's pair while following the system).
+    theme_id: ThemeId,
+    /// When Windows' light or dark mode is read next.
+    next_theme_poll: Instant,
     snapshot: Arc<RwLock<UiSnapshot>>,
     to_control: Sender<ControlMsg>,
     ui_events: Receiver<UiEvent>,
@@ -424,7 +430,8 @@ struct App {
 
 impl App {
     fn new(ctx: &egui::Context, s: Startup) -> Self {
-        let theme = Theme::default_dark();
+        let theme_id = theme::resolve(s.settings.theme, system_theme::system_prefers_dark());
+        let theme = Theme::of(theme_id);
         theme.apply(ctx);
         let lang = i18n::resolve_ui(s.settings.ui_language);
         let to_control = s.control_channel.0.clone();
@@ -547,6 +554,8 @@ impl App {
             last_tab: main_tab,
             validation: None,
             next_validation: Instant::now() + VALIDATE_EVERY,
+            theme_id,
+            next_theme_poll: Instant::now() + THEME_POLL,
         };
         for n in s.notices {
             app.notify(n);
@@ -839,6 +848,10 @@ impl App {
             panic::set_lang(self.lang);
             ctx.request_repaint_of(widget_id());
         }
+        if applied.theme {
+            let id = theme::resolve(saved.theme, system_theme::system_prefers_dark());
+            self.set_theme(ctx, id);
+        }
         // The settings are saved either way; the window says the Run key did not follow
         // (unless it already reports a cleanup failure). The next start tries again.
         if applied.autostart && !sync_autostart(saved.autostart) && self.main.save_error.is_none() {
@@ -1043,6 +1056,38 @@ impl App {
                 false
             }
         }
+    }
+
+    /// While the theme follows Windows' light or dark mode: switches when the mode
+    /// changes (read at most once a [`THEME_POLL`]).
+    fn follow_system_theme(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        if now < self.next_theme_poll {
+            return;
+        }
+        self.next_theme_poll = now + THEME_POLL;
+        let choice = self.main.draft.base().theme;
+        if matches!(choice, ThemeChoice::FollowSystem { .. }) {
+            let id = theme::resolve(choice, system_theme::system_prefers_dark());
+            self.set_theme(ctx, id);
+        }
+    }
+
+    /// Switches to theme `id`: the windows' style, the widget's opacity and its look; the
+    /// tray follows at its next sync, which redraws when the colors differ.
+    fn set_theme(&mut self, ctx: &egui::Context, id: ThemeId) {
+        if id == self.theme_id {
+            return;
+        }
+        self.theme_id = id;
+        self.theme = Theme::of(id);
+        self.theme.apply(ctx);
+        if let Some(h) = self.widget {
+            win_widget::set_alpha(h, self.theme.widget_alpha);
+        }
+        ctx.request_repaint_of(widget_id());
+        ctx.request_repaint();
+        tracing::info!(theme = ?id, "theme changed");
     }
 
     /// Checks the saved settings again on a thread of its own (validating reads
@@ -1360,6 +1405,7 @@ impl eframe::App for App {
         self.track_root_visibility();
         self.observe_windows(Instant::now());
         self.save_placements(false);
+        self.follow_system_theme(ctx);
         self.poll_validation();
         self.poll_relocation(ctx);
         if ctx.input(|i| i.viewport().close_requested()) {

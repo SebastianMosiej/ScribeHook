@@ -176,6 +176,8 @@ pub struct Applied {
     pub dirs: bool,
     /// Start with Windows.
     pub autostart: bool,
+    /// The color theme: apply it.
+    pub theme: bool,
 }
 
 /// Why a save failed. Carries no secret and no path.
@@ -236,6 +238,7 @@ pub fn changes(draft: &Draft) -> Applied {
             || destination_secrets,
         dirs: old.work_dir != new.work_dir || old.archive != new.archive,
         autostart: old.autostart != new.autostart,
+        theme: old.theme != new.theme,
     }
 }
 
@@ -349,6 +352,22 @@ mod tests {
         assert!(!d.is_dirty());
     }
 
+    #[test]
+    fn a_theme_change_is_applied_alone() {
+        let mut d = Draft::new(Settings::default());
+        d.settings.theme = settings::ThemeChoice::Fixed {
+            theme: settings::ThemeId::NordPolarNight,
+        };
+        let applied = changes(&d);
+        assert!(applied.theme);
+        assert_eq!(
+            Applied {
+                theme: false,
+                ..applied
+            },
+            Applied::default()
+        );
+    }
     #[test]
     fn draft_dirty_and_revert() {
         let mut d = Draft::new(Settings::default());

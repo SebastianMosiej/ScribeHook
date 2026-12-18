@@ -6,6 +6,7 @@
 
 pub mod main_pump;
 pub mod placement;
+pub mod system_theme;
 pub mod toast;
 pub mod widget;
 
