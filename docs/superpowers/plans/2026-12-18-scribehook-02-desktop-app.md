@@ -137,7 +137,7 @@ Language is passed explicitly (no global). A change in settings swaps the `Lang`
 
 ---
 
-### Task 5: Theme tokens
+### Task 5: Theme tokens — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/theme.rs`; Test unit tests
 
@@ -147,9 +147,9 @@ pub struct Theme { pub background, surface, text, muted_text, accent, recording,
 impl Theme { pub fn default_dark() -> Self; pub fn apply(&self, ctx: &egui::Context); } // maps tokens onto egui::Visuals
 pub fn contrast_ratio(a: Color32, b: Color32) -> f32 // WCAG relative luminance
 ```
-- [ ] **Step 1:** Tests: `text_contrast_on_background_at_least_4_5`; `status_colors_pairwise_distinct` (recording/busy/success/error: pairwise sRGB distance above a threshold, and each with contrast ≥ 3 against `surface`); `widget_alpha_is_215` (spike quirk 6 value).
-- [ ] **Step 2–4:** FAIL → implement → PASS. Add a clippy `disallowed-methods`/grep check to the CI task later: `Color32::from_rgb` appears only in `theme.rs`.
-- [ ] **Step 5:** Commit `Add semantic theme tokens with a default dark theme`.
+- [x] **Step 1:** Tests: `text_contrast_on_background_at_least_4_5`; `status_colors_pairwise_distinct` (recording/busy/success/error: pairwise sRGB distance above a threshold, and each with contrast ≥ 3 against `surface`); `widget_alpha_is_215` (spike quirk 6 value).
+- [x] **Step 2–4:** FAIL → implement → PASS. Add a clippy `disallowed-methods`/grep check to the CI task later: `Color32::from_rgb` appears only in `theme.rs`.
+- [x] **Step 5:** Commit `Add semantic theme tokens with a default dark theme`.
 
 ---
 
