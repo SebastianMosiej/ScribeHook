@@ -54,6 +54,12 @@ pub enum Input {
     SettingsApplied(Box<Settings>, Vec<Problem>),
     /// The missing-microphone window was closed (on every close path).
     MissingMicClosed,
+    /// A transcription test started recording: the hotkey is refused and device changes
+    /// wait until it ends.
+    TestStarted,
+    /// The test's recording ended; `reprepare`: the microphone must be prepared again
+    /// (the recording failed or lost the device).
+    TestEnded { reprepare: bool },
     /// Time passed: the runtime sends it when [`Controller::next_deadline`] is reached.
     Tick,
 }
@@ -116,6 +122,15 @@ pub enum Effect {
     Exit,
 }
 
+/// Why a transcription test cannot start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestRefusal {
+    /// A recording, or another test, is in progress.
+    Busy,
+    /// No preferred microphone is prepared.
+    NoMicrophone,
+}
+
 /// The state machine. See the module docs for the flow.
 #[derive(Debug)]
 pub struct Controller {
@@ -131,6 +146,8 @@ pub struct Controller {
     missing_mic_open: bool,
     /// A device change during a recording, handled when the controller is idle again.
     device_change_pending: bool,
+    /// A transcription test is recording (the recorder is not free).
+    testing: bool,
     /// When a quit waits for the recording's ending, the latest moment to exit anyway.
     quit_deadline: Option<Instant>,
     exited: bool,
@@ -148,9 +165,26 @@ impl Controller {
             widget_visible: false,
             missing_mic_open: false,
             device_change_pending: false,
+            testing: false,
             quit_deadline: None,
             exited: false,
         }
+    }
+
+    /// Why a transcription test cannot start now, if it cannot.
+    pub fn test_refusal(&self) -> Option<TestRefusal> {
+        if self.phase != RecPhase::Idle || self.testing {
+            Some(TestRefusal::Busy)
+        } else if self.prepared.is_none() || !self.in_flight.is_empty() {
+            Some(TestRefusal::NoMicrophone)
+        } else {
+            None
+        }
+    }
+
+    /// Idle with the recorder free: device changes can be acted on now.
+    fn recorder_free(&self) -> bool {
+        self.phase == RecPhase::Idle && !self.testing
     }
 
     /// The current phase; the widget is drawn from it.
@@ -193,7 +227,7 @@ impl Controller {
             Input::Quit => self.on_quit(now, &mut out),
             Input::Recorder(ev) => self.on_recorder(now, ev, &mut out),
             Input::DeviceChanged => {
-                if self.phase == RecPhase::Idle {
+                if self.recorder_free() {
                     out.push(Effect::ListDevices);
                 } else {
                     self.device_change_pending = true;
@@ -205,20 +239,36 @@ impl Controller {
                 self.settings = *settings;
                 self.problems = problems;
                 // The preferred microphone may have changed: prepare it now, or once the
-                // current recording is over.
-                if self.phase == RecPhase::Idle {
+                // current recording (or test) is over.
+                if self.recorder_free() {
                     out.push(Effect::ListDevices);
                 } else {
                     self.device_change_pending = true;
                 }
             }
             Input::MissingMicClosed => self.missing_mic_open = false,
+            Input::TestStarted => self.testing = true,
+            Input::TestEnded { reprepare } => {
+                self.testing = false;
+                if reprepare {
+                    self.prepared = None;
+                }
+                if reprepare || self.device_change_pending {
+                    self.device_change_pending = false;
+                    out.push(Effect::ListDevices);
+                }
+            }
             Input::Tick => self.on_tick(now, &mut out),
         }
         out
     }
 
     fn on_hotkey(&mut self, out: &mut Vec<Effect>) {
+        if self.testing {
+            // The recorder is busy with the test; it ends within seconds.
+            tracing::info!("hotkey ignored during a transcription test");
+            return;
+        }
         if !self.phase.is_idle_or_saved() {
             self.request_stop(out);
             return;

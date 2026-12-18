@@ -3,7 +3,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
@@ -11,14 +11,18 @@ use scribehook_app::controller::{Effect, Input};
 use scribehook_app::runtime::control::{ControlDeps, ControlMsg, ControlThread, UiEvent, channel};
 use scribehook_app::runtime::pipeline_host::{PipelineCommand, PipelineStatus};
 use scribehook_app::runtime::snapshot::{RecPhaseView, UiSnapshot};
+use scribehook_app::runtime::test_transcription::{TestError, TestEvent, TestRequest};
 use scribehook_core::audio::capture::{CaptureFormat, CaptureSource, ReadOutcome};
 use scribehook_core::audio::recorder::spawn_recorder;
 use scribehook_core::audio::{AudioError, DeviceInfo};
 use scribehook_core::clock::SystemClock;
+use scribehook_core::errors::{Stage, StageError};
 use scribehook_core::jobs::JobState;
+use scribehook_core::jobs::Transcript;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::pipeline::{QueueSummary, WorkerEvent};
-use scribehook_core::settings::{MicEntry, MicGroup, Settings};
+use scribehook_core::settings::{MicEntry, MicGroup, Quality, Settings};
+use scribehook_core::transcribe::{AudioUpload, Transcriber};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -278,4 +282,161 @@ fn quit_when_idle_exits_and_ends_the_thread() {
     rig.input(Input::Quit);
     rig.wait_ui(&Effect::Exit);
     rig.control.join();
+}
+
+/// How a fake transcriber answers.
+#[derive(Clone, Copy)]
+enum Answer {
+    Text,
+    Unauthorized,
+    Never,
+}
+
+/// Records the uploaded file's path (and that it existed) and answers as told.
+struct FakeTranscriber {
+    answer: Answer,
+    seen: Mutex<Option<(PathBuf, bool)>>,
+}
+
+impl FakeTranscriber {
+    fn new(answer: Answer) -> Arc<Self> {
+        Arc::new(Self {
+            answer,
+            seen: Mutex::new(None),
+        })
+    }
+
+    fn uploaded(&self) -> PathBuf {
+        let (path, existed) = self.seen.lock().unwrap().clone().expect("no upload");
+        assert!(existed, "the recording existed while it was transcribed");
+        path
+    }
+}
+
+#[async_trait::async_trait]
+impl Transcriber for FakeTranscriber {
+    async fn transcribe(&self, a: &AudioUpload) -> Result<Transcript, StageError> {
+        *self.seen.lock().unwrap() = Some((a.path.clone(), a.path.exists()));
+        match self.answer {
+            Answer::Text => Ok(Transcript {
+                text: "hello".into(),
+                language: None,
+            }),
+            Answer::Unauthorized => Err(StageError::http(Stage::Transcription, 401, "test")),
+            Answer::Never => std::future::pending().await,
+        }
+    }
+}
+
+impl Rig {
+    /// Starts a 1 s test; retries while the microphone is still being prepared.
+    fn start_test(&self, t: &Arc<FakeTranscriber>) -> Receiver<TestEvent> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let (reply, events) = crossbeam_channel::unbounded();
+            self.control
+                .send(ControlMsg::TestTranscription(TestRequest {
+                    transcriber: t.clone(),
+                    quality: Quality::Khz16,
+                    secs: 1,
+                    reply,
+                }));
+            match events.recv_timeout(WAIT).unwrap() {
+                TestEvent::Done(Err(TestError::NoMicrophone)) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the microphone was never prepared"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                TestEvent::Recording => return events,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    /// The test's last event.
+    fn test_result(events: &Receiver<TestEvent>) -> Result<String, TestError> {
+        loop {
+            if let TestEvent::Done(r) = events.recv_timeout(WAIT).unwrap() {
+                return r;
+            }
+        }
+    }
+
+    /// Nothing reached the pipeline and no job exists.
+    fn assert_no_job(&mut self) {
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            self.pipeline.try_recv().is_err(),
+            "a test must never be enqueued"
+        );
+        assert_eq!(self.jobs_in(&self.dir.path().join("jobs")), 0);
+    }
+}
+
+#[test]
+fn test_recording_is_deleted_and_never_enqueued() {
+    let mut rig = Rig::new();
+    let t = FakeTranscriber::new(Answer::Text);
+    let events = rig.start_test(&t);
+    assert_eq!(Rig::test_result(&events), Ok("hello".into()));
+    assert!(!t.uploaded().exists(), "the test recording is deleted");
+    rig.assert_no_job();
+}
+
+#[test]
+fn test_recording_deleted_on_transcription_error() {
+    let mut rig = Rig::new();
+    let t = FakeTranscriber::new(Answer::Unauthorized);
+    let events = rig.start_test(&t);
+    assert!(matches!(
+        Rig::test_result(&events),
+        Err(TestError::Transcription(e)) if e.http_status == Some(401)
+    ));
+    assert!(!t.uploaded().exists());
+    rig.assert_no_job();
+}
+
+#[test]
+fn test_recording_deleted_on_cancel() {
+    let mut rig = Rig::new();
+    // Cancelled while transcribing.
+    let t = FakeTranscriber::new(Answer::Never);
+    let events = rig.start_test(&t);
+    loop {
+        if let TestEvent::Transcribing = events.recv_timeout(WAIT).unwrap() {
+            break;
+        }
+    }
+    // Cancel once the upload runs (an earlier cancel skips the upload altogether).
+    let deadline = Instant::now() + WAIT;
+    while t.seen.lock().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the upload never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    rig.control.send(ControlMsg::CancelTest);
+    assert_eq!(Rig::test_result(&events), Err(TestError::Cancelled));
+    assert!(!t.uploaded().exists());
+    // Cancelled while recording: nothing is uploaded.
+    let t = FakeTranscriber::new(Answer::Text);
+    let events = rig.start_test(&t);
+    rig.control.send(ControlMsg::CancelTest);
+    assert_eq!(Rig::test_result(&events), Err(TestError::Cancelled));
+    assert!(t.seen.lock().unwrap().is_none());
+    rig.assert_no_job();
+}
+
+#[test]
+fn hotkey_is_refused_while_a_test_records() {
+    let mut rig = Rig::new();
+    let t = FakeTranscriber::new(Answer::Text);
+    let events = rig.start_test(&t);
+    rig.input(Input::Hotkey);
+    assert_eq!(Rig::test_result(&events), Ok("hello".into()));
+    assert_eq!(rig.snapshot.read().unwrap().phase, RecPhaseView::Idle);
+    rig.assert_no_job();
+    // Afterwards the hotkey records again.
+    rig.input(Input::Hotkey);
+    rig.wait_snapshot(recording);
 }

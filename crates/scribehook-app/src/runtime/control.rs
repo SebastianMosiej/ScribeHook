@@ -26,8 +26,10 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::join_logged;
 use super::pipeline_host::{PipelineCommand, PipelineStatus};
 use super::snapshot::{RecPhaseView, UiSnapshot};
+use crate::controller::TestRefusal;
 use crate::controller::{Controller, Effect, Input};
 use crate::debounce::{Debouncer, SAVE_DELAY};
+use crate::runtime::test_transcription::{Step, TestError, TestEvent, TestRecording, TestRequest};
 
 /// How often the removal of a discarded job is retried.
 const REMOVE_RETRY: Duration = Duration::from_millis(100);
@@ -55,6 +57,10 @@ pub enum ControlMsg {
     },
     /// A status from the pipeline host.
     Pipeline(PipelineStatus),
+    /// Run a transcription test (refused while recording).
+    TestTranscription(TestRequest),
+    /// Cancel the running transcription test.
+    CancelTest,
     /// End the thread now (process teardown). The recorder finishes and keeps a recording
     /// in progress; its job, still `Recording` on disk, is recovered at the next start.
     Stop,
@@ -166,6 +172,10 @@ struct ControlLoop {
     /// Discarded jobs whose directory could not be removed yet (the recorder may still
     /// hold the WAV open); retried every [`REMOVE_RETRY`].
     to_remove: Vec<JobId>,
+    /// The transcription test whose recording runs.
+    test: Option<TestRecording>,
+    /// Cancels the transcription test's upload, once its recording has ended.
+    test_cancel: Option<Arc<tokio::sync::Notify>>,
     exited: bool,
 }
 
@@ -181,6 +191,8 @@ impl ControlLoop {
             debouncer: Debouncer::new(SAVE_DELAY),
             job: None,
             to_remove: Vec::new(),
+            test: None,
+            test_cancel: None,
             exited: false,
         }
     }
@@ -223,13 +235,15 @@ impl ControlLoop {
                         let _ = reply.send(self.relocate(&to));
                     }
                     Ok(ControlMsg::Pipeline(status)) => self.on_pipeline(status),
+                    Ok(ControlMsg::TestTranscription(req)) => self.start_test(req),
+                    Ok(ControlMsg::CancelTest) => self.cancel_test(),
                     Ok(ControlMsg::Stop) | Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                        return;
+                        break;
                     }
                     Err(crossbeam_channel::TryRecvError::Empty) => {}
                 },
                 Some(i) if Some(i) == i_rec => match recorder.try_recv() {
-                    Ok(ev) => self.handle(Input::Recorder(ev)),
+                    Ok(ev) => self.on_recorder(ev),
                     Err(e) => rec_open = !e.is_disconnected(),
                 },
                 // Every raw device change only touches the debouncer.
@@ -247,6 +261,60 @@ impl ControlLoop {
             if self.controller.next_deadline().is_some_and(|d| now >= d) {
                 self.handle(Input::Tick);
             }
+        }
+        // Teardown: a test recording is thrown away (its folder goes with `self.test`).
+        if self.test.take().is_some() {
+            self.deps.recorder.send(RecorderCommand::Discard);
+        }
+    }
+
+    /// A recorder event belongs to the transcription test while its recording runs
+    /// (except the answer to a `Prepare`, which is the controller's).
+    fn on_recorder(&mut self, ev: RecorderEvent) {
+        let Some(test) = self.test.take() else {
+            self.handle(Input::Recorder(ev));
+            return;
+        };
+        if matches!(ev, RecorderEvent::Prepared { .. }) {
+            self.test = Some(test);
+            self.handle(Input::Recorder(ev));
+            return;
+        }
+        match test.on_recorder(ev) {
+            Step::Recording(test) => self.test = Some(test),
+            Step::Ended { reprepare, cancel } => {
+                self.test_cancel = cancel;
+                self.handle(Input::TestEnded { reprepare });
+            }
+        }
+    }
+
+    /// Starts a transcription test when the recorder is free; answers at once otherwise.
+    fn start_test(&mut self, req: TestRequest) {
+        if let Some(refusal) = self.controller.test_refusal() {
+            let e = match refusal {
+                TestRefusal::Busy => TestError::Busy,
+                TestRefusal::NoMicrophone => TestError::NoMicrophone,
+            };
+            let _ = req.reply.send(TestEvent::Done(Err(e)));
+            return;
+        }
+        if let Some((test, start)) = TestRecording::begin(req) {
+            self.deps.recorder.send(start);
+            self.test = Some(test);
+            self.test_cancel = None;
+            self.handle(Input::TestStarted);
+        }
+    }
+
+    /// Cancels the test: stops its recording (which is then thrown away) or its upload.
+    fn cancel_test(&mut self) {
+        if let Some(test) = self.test.as_mut() {
+            if test.cancel() {
+                self.deps.recorder.send(RecorderCommand::Stop);
+            }
+        } else if let Some(cancel) = self.test_cancel.take() {
+            cancel.notify_one();
         }
     }
 

@@ -1,4 +1,6 @@
-use scribehook_app::controller::{Controller, Effect, Input, Notice, RecPhase, SAVED_SHOWN};
+use scribehook_app::controller::{
+    Controller, Effect, Input, Notice, RecPhase, SAVED_SHOWN, TestRefusal,
+};
 use scribehook_core::audio::recorder::{RecorderCommand, RecorderEvent};
 use scribehook_core::audio::{AudioError, DeviceInfo};
 use scribehook_core::settings::{BlockMode, MainTab, MicEntry, MicGroup, Settings};
@@ -686,4 +688,63 @@ fn zero_length_ending_hides_instead_of_showing_saved() {
 fn settings_are_readable_for_the_start_command() {
     let c = ctl();
     assert_eq!(c.settings().microphones[0].id, "mic-1");
+}
+
+/// An idle controller whose preferred microphone is prepared.
+fn idle_prepared(t: Instant) -> Controller {
+    let mut c = ctl();
+    c.handle(t, Input::DevicesListed(vec![mic()]));
+    c.handle(t, prepared());
+    c
+}
+
+#[test]
+fn a_test_needs_an_idle_controller_and_a_prepared_mic() {
+    let t = Instant::now();
+    assert_eq!(ctl().test_refusal(), Some(TestRefusal::NoMicrophone));
+    let mut c = idle_prepared(t);
+    assert_eq!(c.test_refusal(), None);
+    c.handle(t, Input::TestStarted);
+    assert_eq!(
+        c.test_refusal(),
+        Some(TestRefusal::Busy),
+        "one test at a time"
+    );
+    assert_eq!(live_ctl(t).test_refusal(), Some(TestRefusal::Busy));
+}
+
+#[test]
+fn hotkey_is_ignored_while_a_test_records() {
+    let t = Instant::now();
+    let mut c = idle_prepared(t);
+    c.handle(t, Input::TestStarted);
+    assert!(c.handle(t, Input::Hotkey).is_empty());
+    assert_eq!(c.phase(), &RecPhase::Idle);
+    c.handle(t, Input::TestEnded { reprepare: false });
+    assert_eq!(c.handle(t, Input::Hotkey), vec![Effect::CheckFreeSpace]);
+}
+
+#[test]
+fn device_changes_during_a_test_wait_for_its_end() {
+    let t = Instant::now();
+    let mut c = idle_prepared(t);
+    c.handle(t, Input::TestStarted);
+    assert!(c.handle(t, Input::DeviceChanged).is_empty());
+    assert_eq!(
+        c.handle(t, Input::TestEnded { reprepare: false }),
+        vec![Effect::ListDevices]
+    );
+}
+
+#[test]
+fn a_test_that_lost_the_mic_prepares_it_again() {
+    let t = Instant::now();
+    let mut c = idle_prepared(t);
+    c.handle(t, Input::TestStarted);
+    assert_eq!(
+        c.handle(t, Input::TestEnded { reprepare: true }),
+        vec![Effect::ListDevices]
+    );
+    let again = c.handle(t, Input::DevicesListed(vec![mic()]));
+    assert_eq!(again, vec![prepare("mic-1")]);
 }
