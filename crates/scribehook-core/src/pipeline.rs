@@ -1,65 +1,92 @@
 //! The durable pipeline worker: transcribe, deliver, archive, with retries and resume.
 //!
-//! Jobs live in memory (`Worker::jobs`, filled by [`Worker::resume`]). Every transition is
-//! built on a copy, saved to `job.json`, and only then applied and announced; a failed save
-//! leaves the in-memory job untouched so the job is simply tried again later.
+//! The worker owns the queue. Jobs live in memory (`Worker::jobs`, filled by
+//! [`Worker::resume`] and [`Worker::enqueue`]) and memory is authoritative within a
+//! session: every transition is applied in memory first, then saved to `job.json`, and
+//! events are sent after that. If a save fails the new state is kept, the job is marked
+//! dirty and saved again at the start of the next [`Worker::run_once`]; the retry schedule
+//! is always set in memory, so a failing disk never makes the worker spin and the
+//! transcript is never fetched twice in one session. After a crash with a lagging disk a
+//! stage may be redone once, so delivery is at-least-once (the webhook's `Idempotency-Key`
+//! is the job id).
 
+use crate::archive::archive_job;
+use crate::audio::wav::repair_wav;
 use crate::clock::Clock;
 use crate::errors::{ErrorClass, Stage, StageError};
+use crate::fs_move::sweep_leftovers;
 use crate::jobs::store::JobStore;
 use crate::jobs::{FailureClass, Job, JobId, JobState};
 use crate::payload::build_payload;
-use crate::retry::{is_exhausted, next_delay};
+use crate::retry::{TAIL, is_exhausted, next_delay};
 use crate::sink::SinkResolver;
 use crate::transcribe::{AudioUpload, Transcriber};
 use chrono::{DateTime, Utc};
+use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
-/// What the worker tells the UI.
+/// What the worker tells the UI. Sent after the transition was applied and saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerEvent {
-    Delivered {
-        id: JobId,
-    },
-    Retrying {
-        id: JobId,
-        at: DateTime<Utc>,
-    },
-    Failed {
-        id: JobId,
-        class: FailureClass,
-    },
-    QueueChanged {
-        pending: usize,
-        failed: usize,
-    },
-    /// Delivered, but moving it to the archive (or removing it) failed; retried later.
-    ArchiveError {
-        id: JobId,
-    },
+    /// The webhook accepted the note.
+    Delivered { id: JobId },
+    /// A retryable failure; the job will be tried again at `at`.
+    Retrying { id: JobId, at: DateTime<Utc> },
+    /// The job moved to `Failed` and waits for the user (or a settings fix for `Config`).
+    Failed { id: JobId, class: FailureClass },
+    /// The queue changed: `pending` is the number of Recorded + Transcribed jobs, `failed`
+    /// the number of Failed jobs.
+    QueueChanged { pending: usize, failed: usize },
+    /// The note was delivered, but archiving (or removing) the job failed. The job stays
+    /// `Delivered` and is retried by [`Worker::retry_archives`] and [`Worker::resume`].
+    ArchiveError { id: JobId },
 }
 
+/// Everything the worker needs from the outside.
 pub struct WorkerDeps {
+    /// Job storage; the worker is its only writer of job state.
     pub store: JobStore,
     pub transcriber: Arc<dyn Transcriber>,
+    /// Resolves each job's own destination.
     pub sinks: Arc<dyn SinkResolver>,
     /// Value of the payload's `source` field.
     pub source: String,
     /// `None`: delivered jobs are deleted instead of archived.
     pub archive_root: Option<PathBuf>,
     pub clock: Arc<dyn Clock>,
+    /// Receiver of [`WorkerEvent`]s; a closed receiver is ignored.
     pub events: UnboundedSender<WorkerEvent>,
 }
 
+/// The durable queue processor: one job at a time, oldest first.
+///
+/// # Driving the worker
+/// Call [`resume`](Self::resume) once at startup, before any recording starts. Then loop
+/// [`run_once`](Self::run_once) until it returns `None`, and sleep until
+/// [`next_due_at`](Self::next_due_at) or until something wakes you: [`enqueue`](Self::enqueue)
+/// of a new recording, a settings save ([`reconfigure`](Self::reconfigure) +
+/// [`requeue_config_failures`](Self::requeue_config_failures)) or a manual
+/// [`retry_failed`](Self::retry_failed). `None` from `next_due_at` means the worker is idle.
+///
+/// # Guarantees
+/// - A transition is saved to `job.json` before its event is sent, within the
+///   memory-authoritative rule described in the module docs.
+/// - Retrying a delivery never calls the transcriber again.
+/// - Delivery is at-least-once.
+/// - An [`WorkerEvent::ArchiveError`] keeps the job `Delivered` (never re-sent);
+///   [`retry_archives`](Self::retry_archives) is idempotent.
 pub struct Worker {
     deps: WorkerDeps,
     jobs: Vec<Job>,
+    /// Jobs whose latest state could not be saved yet.
+    dirty: HashSet<JobId>,
 }
 
-/// THE job-to-upload mapping.
+/// The upload description of a job's audio.
 fn upload_for(store: &JobStore, job: &Job) -> AudioUpload {
     AudioUpload {
         path: store.audio_path(job.id),
@@ -72,18 +99,70 @@ fn is_queued(j: &Job) -> bool {
     matches!(j.state, JobState::Recorded | JobState::Transcribed)
 }
 
-/// Leftover of an interrupted directory move: `.<name>.moved` / `.<name>.partial`.
-fn is_move_leftover(name: &str) -> bool {
-    name.starts_with('.') && (name.ends_with(".moved") || name.ends_with(".partial"))
+fn after(now: DateTime<Utc>, d: Duration) -> DateTime<Utc> {
+    chrono::Duration::from_std(d)
+        .ok()
+        .and_then(|c| now.checked_add_signed(c))
+        .unwrap_or(now)
 }
 
-/// Clears everything a failed attempt left behind, so the next stage starts fresh.
-fn reset_retry_state(j: &mut Job) {
+/// When a queued job is due. No schedule, or one further out than the longest backoff
+/// (the clock was corrected backwards), means due now.
+fn due_at(j: &Job, now: DateTime<Utc>) -> DateTime<Utc> {
+    match j.next_attempt_at {
+        Some(t) if t <= after(now, TAIL) => t,
+        _ => now,
+    }
+}
+
+/// A stage succeeded: the attempt counters restart. `first_failure_at` is kept so the
+/// 24 h give-up spans the whole job.
+fn finish_stage(j: &mut Job) {
     j.attempts = 0;
-    j.first_failure_at = None;
     j.next_attempt_at = None;
     j.failure = None;
     j.last_error = None;
+}
+
+/// Classifies `err` and applies it to `job`: a retry schedule, `Failed/Exhausted` or a
+/// terminal `Failed/<class>`. Returns the event to announce.
+fn apply_failure(job: &mut Job, err: StageError, now: DateTime<Utc>) -> WorkerEvent {
+    let id = job.id;
+    let event = match FailureClass::from_terminal(err.class) {
+        Some(class) => {
+            job.state = JobState::Failed;
+            job.failure = Some(class);
+            job.next_attempt_at = None;
+            WorkerEvent::Failed { id, class }
+        }
+        None => {
+            job.attempts += 1;
+            let first = *job.first_failure_at.get_or_insert(now);
+            if is_exhausted(first, now) {
+                job.state = JobState::Failed;
+                job.failure = Some(FailureClass::Exhausted);
+                job.next_attempt_at = None;
+                WorkerEvent::Failed {
+                    id,
+                    class: FailureClass::Exhausted,
+                }
+            } else {
+                let at = after(now, next_delay(job.attempts));
+                job.next_attempt_at = Some(at);
+                WorkerEvent::Retrying { id, at }
+            }
+        }
+    };
+    tracing::warn!(
+        job = %id,
+        stage = ?err.stage,
+        class = ?err.class,
+        status = ?err.http_status,
+        attempts = job.attempts,
+        "stage failed"
+    );
+    job.last_error = Some(err);
+    event
 }
 
 impl Worker {
@@ -91,14 +170,33 @@ impl Worker {
         Self {
             deps,
             jobs: Vec::new(),
+            dirty: HashSet::new(),
         }
     }
 
-    /// Startup recovery. Returns the number of queued jobs (Recorded + Transcribed).
+    /// The jobs the worker currently holds, oldest first.
+    pub fn jobs(&self) -> &[Job] {
+        &self.jobs
+    }
+
+    /// Replaces the transcriber and the archive root after a settings save. Call before
+    /// [`requeue_config_failures`](Self::requeue_config_failures).
+    pub fn reconfigure(
+        &mut self,
+        transcriber: Arc<dyn Transcriber>,
+        archive_root: Option<PathBuf>,
+    ) {
+        self.deps.transcriber = transcriber;
+        self.deps.archive_root = archive_root;
+    }
+
+    /// Startup recovery; call once, before any recording starts. Returns the number of
+    /// queued jobs (Recorded + Transcribed).
     pub fn resume(&mut self) -> io::Result<usize> {
-        self.sweep_leftovers();
+        sweep_leftovers(self.deps.store.root());
         let loaded = self.deps.store.load_all()?;
         self.jobs.clear();
+        self.dirty.clear();
         for job in loaded {
             match job.state {
                 JobState::Recording => self.recover_recording(job),
@@ -108,10 +206,28 @@ impl Worker {
         }
         self.retry_archives();
         self.emit_queue_changed();
-        Ok(self.jobs.iter().filter(|j| is_queued(j)).count())
+        Ok(self.queued_count())
     }
 
-    /// Retries archiving (or removing) every `Delivered` job; returns how many are done.
+    /// Admits a freshly recorded job. The caller created the job directory (with its own
+    /// `JobStore` on the same root) and hands over the `Recorded` job.
+    ///
+    /// # Errors
+    /// `InvalidInput` unless the job is `Recorded` and its id is not already known.
+    pub fn enqueue(&mut self, job: Job) -> io::Result<()> {
+        if job.state != JobState::Recorded || self.jobs.iter().any(|j| j.id == job.id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "only a new Recorded job can be enqueued",
+            ));
+        }
+        self.commit(job);
+        self.emit_queue_changed();
+        Ok(())
+    }
+
+    /// Retries archiving (or removing, without an archive root) every `Delivered` job;
+    /// returns how many are done. Idempotent.
     pub fn retry_archives(&mut self) -> usize {
         let delivered: Vec<Job> = self
             .jobs
@@ -119,94 +235,105 @@ impl Worker {
             .filter(|j| j.state == JobState::Delivered)
             .cloned()
             .collect();
-        delivered
-            .iter()
-            .filter(|j| self.finish_delivered(j))
-            .count()
+        let mut done = 0;
+        for job in &delivered {
+            if self.finish_delivered(job) {
+                done += 1;
+            }
+        }
+        done
     }
 
     /// Processes at most one due job (oldest first) through as many stages as succeed.
     pub async fn run_once(&mut self) -> Option<JobId> {
+        self.flush_dirty();
         let now = self.deps.clock.now();
-        let mut job = self
+        let job = self
             .jobs
             .iter()
-            .filter(|j| is_queued(j) && j.next_attempt_at.is_none_or(|t| t <= now))
+            .filter(|j| is_queued(j) && due_at(j, now) <= now)
             .min_by_key(|j| j.id)
             .cloned()?;
         let id = job.id;
 
         // A Transcribed job without a transcript cannot be delivered; redo the first stage.
-        if job.state == JobState::Recorded || job.transcript.is_none() {
-            let upload = upload_for(&self.deps.store, &job);
-            match self.deps.transcriber.transcribe(&upload).await {
-                Ok(t) => {
-                    job.transcript = Some(t);
-                    job.state = JobState::Transcribed;
-                    reset_retry_state(&mut job);
-                    if !self.commit(&job) {
-                        return Some(id);
-                    }
-                    tracing::info!(job = %id, "transcribed");
-                }
-                Err(e) => {
-                    self.fail(job, e);
-                    return Some(id);
-                }
-            }
-        }
-
-        let sink = match self.deps.sinks.sink_for(&job.destination_id).await {
-            Ok(s) => s,
-            Err(e) => {
-                self.fail(job, e);
-                return Some(id);
-            }
+        let job = if job.state == JobState::Recorded || job.transcript.is_none() {
+            self.transcribe_stage(job).await
+        } else {
+            Some(job)
         };
-        // Only Transcribed jobs reach this point.
-        let payload = build_payload(&job, &self.deps.source);
-        if let Err(e) = sink.deliver(&payload).await {
-            self.fail(job, e);
-            return Some(id);
+        if let Some(job) = job {
+            self.deliver_stage(job).await;
         }
-
-        job.state = JobState::Delivered;
-        job.delivered_at = Some(self.deps.clock.now());
-        reset_retry_state(&mut job);
-        if !self.commit(&job) {
-            // Delivered but not recorded: the next attempt re-sends (the idempotency key
-            // is the job id).
-            return Some(id);
-        }
-        tracing::info!(job = %id, "delivered");
-        self.emit(WorkerEvent::Delivered { id });
-        self.finish_delivered(&job);
-        self.emit_queue_changed();
         Some(id)
     }
 
-    /// Failed/Config jobs go back into the queue (after a settings fix).
+    /// Failed/Config jobs go back into the queue (after a settings fix). The count
+    /// includes jobs whose new state could not be saved yet.
     pub fn requeue_config_failures(&mut self) -> io::Result<usize> {
         Ok(self.requeue(|j| j.failure == Some(FailureClass::Config)))
     }
 
-    /// Manual retry of one failed job, or of every failed job for `None`.
+    /// Manual retry of one failed job, or of every failed job for `None`. The count
+    /// includes jobs whose new state could not be saved yet.
     pub fn retry_failed(&mut self, id: Option<JobId>) -> io::Result<usize> {
         Ok(self.requeue(|j| id.is_none_or(|id| id == j.id)))
     }
 
     /// When the earliest queued job becomes due; a job with no schedule is due now.
+    /// `None` means nothing is queued.
     pub fn next_due_at(&self) -> Option<DateTime<Utc>> {
         let now = self.deps.clock.now();
         self.jobs
             .iter()
             .filter(|j| is_queued(j))
-            .map(|j| j.next_attempt_at.unwrap_or(now))
+            .map(|j| due_at(j, now))
             .min()
     }
 
-    /// THE requeue: every `Failed` job matching `pred` goes back to the first stage that
-    /// still has work to do, with a clean retry state.
+    /// Transcribes a Recorded job and saves it as Transcribed. `None` after a failure
+    /// (already recorded by [`fail`](Self::fail)).
+    async fn transcribe_stage(&mut self, mut job: Job) -> Option<Job> {
+        let upload = upload_for(&self.deps.store, &job);
+        match self.deps.transcriber.transcribe(&upload).await {
+            Ok(t) => {
+                job.transcript = Some(t);
+                job.state = JobState::Transcribed;
+                finish_stage(&mut job);
+                self.commit(job.clone());
+                tracing::info!(job = %job.id, "transcribed");
+                Some(job)
+            }
+            Err(e) => {
+                self.fail(job, e);
+                None
+            }
+        }
+    }
+
+    /// Delivers a Transcribed job to its own destination, then archives or removes it.
+    async fn deliver_stage(&mut self, mut job: Job) {
+        let sink = match self.deps.sinks.sink_for(&job.destination_id).await {
+            Ok(s) => s,
+            Err(e) => return self.fail(job, e),
+        };
+        // Only Transcribed jobs reach this point.
+        let payload = build_payload(&job, &self.deps.source);
+        if let Err(e) = sink.deliver(&payload).await {
+            return self.fail(job, e);
+        }
+        job.state = JobState::Delivered;
+        job.delivered_at = Some(self.deps.clock.now());
+        finish_stage(&mut job);
+        self.commit(job.clone());
+        tracing::info!(job = %job.id, "delivered");
+        self.emit(WorkerEvent::Delivered { id: job.id });
+        self.finish_delivered(&job);
+        self.emit_queue_changed();
+    }
+
+    /// Every `Failed` job matching `pred` goes back to the first stage that still has
+    /// work to do, with a clean retry state.
     fn requeue(&mut self, pred: impl Fn(&Job) -> bool) -> usize {
         let targets: Vec<Job> = self
             .jobs
@@ -214,17 +341,16 @@ impl Worker {
             .filter(|j| j.state == JobState::Failed && pred(j))
             .cloned()
             .collect();
-        let mut n = 0;
+        let n = targets.len();
         for mut job in targets {
             job.state = if job.transcript.is_none() {
                 JobState::Recorded
             } else {
                 JobState::Transcribed
             };
-            reset_retry_state(&mut job);
-            if self.commit(&job) {
-                n += 1;
-            }
+            finish_stage(&mut job);
+            job.first_failure_at = None;
+            self.commit(job);
         }
         if n > 0 {
             self.emit_queue_changed();
@@ -232,49 +358,12 @@ impl Worker {
         n
     }
 
-    /// THE failure path for every stage.
+    /// The failure path of every stage.
     fn fail(&mut self, mut job: Job, err: StageError) {
-        let now = self.deps.clock.now();
-        let event = match FailureClass::from_terminal(err.class) {
-            Some(class) => {
-                job.state = JobState::Failed;
-                job.failure = Some(class);
-                job.next_attempt_at = None;
-                WorkerEvent::Failed { id: job.id, class }
-            }
-            None => {
-                job.attempts += 1;
-                let first = *job.first_failure_at.get_or_insert(now);
-                if is_exhausted(first, now) {
-                    job.state = JobState::Failed;
-                    job.failure = Some(FailureClass::Exhausted);
-                    job.next_attempt_at = None;
-                    WorkerEvent::Failed {
-                        id: job.id,
-                        class: FailureClass::Exhausted,
-                    }
-                } else {
-                    let delay = chrono::Duration::from_std(next_delay(job.attempts))
-                        .unwrap_or_else(|_| chrono::Duration::hours(1));
-                    let at = now + delay;
-                    job.next_attempt_at = Some(at);
-                    WorkerEvent::Retrying { id: job.id, at }
-                }
-            }
-        };
-        tracing::warn!(
-            job = %job.id,
-            stage = ?err.stage,
-            class = ?err.class,
-            status = ?err.http_status,
-            attempts = job.attempts,
-            "stage failed"
-        );
-        job.last_error = Some(err);
-        if self.commit(&job) {
-            self.emit(event);
-            self.emit_queue_changed();
-        }
+        let event = apply_failure(&mut job, err, self.deps.clock.now());
+        self.commit(job);
+        self.emit(event);
+        self.emit_queue_changed();
     }
 
     /// Archives (or removes) a `Delivered` job and drops it from memory on success.
@@ -283,13 +372,14 @@ impl Worker {
         let result = match &self.deps.archive_root {
             Some(root) => {
                 let payload = build_payload(job, &self.deps.source);
-                crate::archive::archive_job(&self.deps.store, job, &payload, root).map(|_| ())
+                archive_job(&self.deps.store, job, &payload, root).map(|_| ())
             }
             None => self.deps.store.remove(job.id),
         };
         match result {
             Ok(()) => {
                 self.jobs.retain(|j| j.id != job.id);
+                self.dirty.remove(&job.id);
                 true
             }
             Err(e) => {
@@ -300,46 +390,58 @@ impl Worker {
         }
     }
 
-    /// Saves `job`, then replaces the in-memory copy. False (nothing changed) on a save error.
-    fn commit(&mut self, job: &Job) -> bool {
-        if let Err(e) = self.deps.store.save(job) {
-            tracing::error!(job = %job.id, kind = ?e.kind(), "could not save job; state unchanged");
-            return false;
+    /// Applies `job` in memory, then saves it. A failed save keeps the new state and
+    /// marks the job dirty.
+    fn commit(&mut self, job: Job) {
+        let id = job.id;
+        let saved = self.deps.store.save(&job);
+        match self.jobs.iter_mut().find(|j| j.id == id) {
+            Some(slot) => *slot = job,
+            None => self.jobs.push(job),
         }
-        match self.jobs.iter_mut().find(|j| j.id == job.id) {
-            Some(slot) => *slot = job.clone(),
-            None => self.jobs.push(job.clone()),
+        match saved {
+            Ok(()) => {
+                self.dirty.remove(&id);
+            }
+            Err(e) => {
+                tracing::warn!(job = %id, kind = ?e.kind(), "could not save job; will retry");
+                self.dirty.insert(id);
+            }
         }
-        true
+    }
+
+    /// Best-effort save of every job whose last save failed.
+    fn flush_dirty(&mut self) {
+        let ids: Vec<JobId> = self.dirty.iter().copied().collect();
+        for id in ids {
+            match self.jobs.iter().find(|j| j.id == id) {
+                Some(job) if self.deps.store.save(job).is_err() => {}
+                _ => {
+                    self.dirty.remove(&id);
+                }
+            }
+        }
     }
 
     fn recover_recording(&mut self, mut job: Job) {
-        let outcome = crate::audio::wav::repair_wav(&self.deps.store.audio_path(job.id));
-        match outcome {
+        match repair_wav(&self.deps.store.audio_path(job.id)) {
             Ok(0) => self.remove_job_dir(job.id),
             Err(e) if e.kind() == io::ErrorKind::NotFound => self.remove_job_dir(job.id),
             Ok(ms) => {
-                let original = job.clone();
                 job.state = JobState::Recorded;
                 job.duration_ms = ms;
-                if !self.commit(&job) {
-                    self.jobs.push(original);
-                }
+                self.commit(job);
             }
             Err(e) => {
                 tracing::warn!(job = %job.id, kind = ?e.kind(), "unreadable recording");
-                let original = job.clone();
-                job.state = JobState::Failed;
-                job.failure = Some(FailureClass::Content);
-                job.last_error = Some(StageError::new(
+                let err = StageError::new(
                     Stage::Transcription,
                     ErrorClass::Content,
                     None,
                     "unreadable recording",
-                ));
-                if !self.commit(&job) {
-                    self.jobs.push(original);
-                }
+                );
+                apply_failure(&mut job, err, self.deps.clock.now());
+                self.commit(job);
             }
         }
     }
@@ -350,28 +452,8 @@ impl Worker {
         }
     }
 
-    /// Deletes `.*.moved` / `.*.partial` leftovers of interrupted moves (dirs and files).
-    fn sweep_leftovers(&self) {
-        let Ok(rd) = std::fs::read_dir(self.deps.store.root()) else {
-            return;
-        };
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !is_move_leftover(&name) {
-                continue;
-            }
-            let path = entry.path();
-            let removed = if path.is_dir() {
-                std::fs::remove_dir_all(&path)
-            } else {
-                std::fs::remove_file(&path)
-            };
-            if let Err(e) = removed {
-                tracing::warn!(entry = %name, kind = ?e.kind(), "could not remove leftover");
-            } else {
-                tracing::warn!(entry = %name, "removed leftover of an interrupted move");
-            }
-        }
+    fn queued_count(&self) -> usize {
+        self.jobs.iter().filter(|j| is_queued(j)).count()
     }
 
     fn emit(&self, ev: WorkerEvent) {
@@ -381,7 +463,7 @@ impl Worker {
 
     fn emit_queue_changed(&self) {
         self.emit(WorkerEvent::QueueChanged {
-            pending: self.jobs.iter().filter(|j| is_queued(j)).count(),
+            pending: self.queued_count(),
             failed: self
                 .jobs
                 .iter()

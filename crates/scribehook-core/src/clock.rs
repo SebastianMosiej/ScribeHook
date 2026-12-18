@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 /// "Now" for retry scheduling.
 pub trait Clock: Send + Sync {
+    /// The current time.
     fn now(&self) -> DateTime<Utc>;
 }
 
@@ -18,19 +19,22 @@ impl Clock for SystemClock {
     }
 }
 
-/// A manually driven clock. A test helper, also used by the dev CLI.
+/// A manually driven clock; a test helper.
 #[derive(Debug)]
 pub struct FakeClock(Mutex<DateTime<Utc>>);
 
 impl FakeClock {
+    /// A clock stopped at `now`.
     pub fn new(now: DateTime<Utc>) -> Self {
         Self(Mutex::new(now))
     }
 
+    /// Jumps to `now` (forwards or backwards).
     pub fn set(&self, now: DateTime<Utc>) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = now;
     }
 
+    /// Moves the clock forward by `by`.
     pub fn advance(&self, by: chrono::Duration) {
         let mut t = self.0.lock().unwrap_or_else(|e| e.into_inner());
         *t += by;

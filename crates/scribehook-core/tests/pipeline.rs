@@ -62,12 +62,22 @@ impl SinkResolver for Table {
     }
 }
 
-struct Counting(Arc<AtomicUsize>);
+struct Counting {
+    calls: Arc<AtomicUsize>,
+}
+
+impl Counting {
+    fn new(calls: &Arc<AtomicUsize>) -> Arc<Self> {
+        Arc::new(Self {
+            calls: calls.clone(),
+        })
+    }
+}
 
 #[async_trait]
 impl Transcriber for Counting {
     async fn transcribe(&self, _: &AudioUpload) -> Result<Transcript, StageError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(Transcript {
             text: "counted".into(),
             language: None,
@@ -174,6 +184,23 @@ impl Env {
     }
 }
 
+fn assert_failed(j: &Job, class: FailureClass) {
+    assert_eq!((j.state, j.failure), (JobState::Failed, Some(class)));
+}
+
+/// Makes every later `save` of this job fail: `job.json` becomes a directory.
+fn break_saves(store: &JobStore, id: JobId) {
+    let f = store.job_dir(id).join("job.json");
+    std::fs::remove_file(&f).unwrap();
+    std::fs::create_dir(&f).unwrap();
+}
+
+fn restore_saves(store: &JobStore, id: JobId) {
+    std::fs::remove_dir(store.job_dir(id).join("job.json")).unwrap();
+}
+
+fn assert_send<T: Send>(_: &T) {}
+
 fn drain(rx: &mut UnboundedReceiver<WorkerEvent>) -> Vec<WorkerEvent> {
     let mut v = Vec::new();
     while let Ok(e) = rx.try_recv() {
@@ -249,7 +276,7 @@ async fn webhook_500_then_ok_does_not_retranscribe() {
     hook_status(&env, 500).await;
     let calls = Arc::new(AtomicUsize::new(0));
     let job = env.recorded(0, "a");
-    let (mut w, mut rx) = env.worker_with(Arc::new(Counting(calls.clone())), false);
+    let (mut w, mut rx) = env.worker_with(Counting::new(&calls), false);
     w.resume().unwrap();
     assert_eq!(w.run_once().await, Some(job.id));
     let saved = env.load(job.id).unwrap();
@@ -511,13 +538,13 @@ async fn restart_resumes_queue() {
     let calls = Arc::new(AtomicUsize::new(0));
     let job = env.recorded(0, "a");
     {
-        let (mut w, _rx) = env.worker_with(Arc::new(Counting(calls.clone())), false);
+        let (mut w, _rx) = env.worker_with(Counting::new(&calls), false);
         w.resume().unwrap();
         w.run_once().await;
     }
     hook_status(&env, 200).await;
     env.clock.advance(Duration::minutes(1));
-    let (mut w2, _rx) = env.worker_with(Arc::new(Counting(calls.clone())), false);
+    let (mut w2, _rx) = env.worker_with(Counting::new(&calls), false);
     assert_eq!(w2.resume().unwrap(), 1);
     assert_eq!(w2.next_due_at(), Some(t0() + Duration::seconds(10)));
     assert_eq!(w2.run_once().await, Some(job.id));
@@ -603,4 +630,174 @@ async fn resume_sweeps_moved_and_partial_leftovers() {
     assert!(!root.join(".ghi.partial").exists());
     assert!(root.join(".keep").exists());
     assert!(root.join("notes.partial").exists());
+}
+
+#[tokio::test]
+async fn failed_save_does_not_hot_loop() {
+    let env = Env::new().await;
+    hook_status(&env, 500).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let job = env.recorded(0, "a");
+    let (mut w, mut rx) = env.worker_with(Counting::new(&calls), false);
+    w.resume().unwrap();
+    break_saves(&env.store(), job.id);
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert_eq!(w.run_once().await, None, "retry is scheduled in memory");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(w.jobs()[0].state, JobState::Transcribed);
+    assert!(w.jobs()[0].next_attempt_at.is_some());
+    assert!(
+        drain(&mut rx)
+            .iter()
+            .any(|e| matches!(e, WorkerEvent::Retrying { .. }))
+    );
+}
+
+#[tokio::test]
+async fn save_failure_after_transcription_does_not_retranscribe() {
+    let env = Env::new().await;
+    hook_status(&env, 503).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker_with(Counting::new(&calls), false);
+    w.resume().unwrap();
+    break_saves(&env.store(), job.id);
+    w.run_once().await;
+    restore_saves(&env.store(), job.id);
+    // Not due yet, but run_once first flushes the jobs that failed to save.
+    assert_eq!(w.run_once().await, None);
+    assert_eq!(env.load(job.id).unwrap().state, JobState::Transcribed);
+    hook_status(&env, 200).await;
+    env.clock.advance(Duration::seconds(10));
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(env.load(job.id).is_none());
+}
+
+#[tokio::test]
+async fn enqueue_after_resume_is_processed() {
+    let env = Env::new().await;
+    hook_status(&env, 200).await;
+    let (mut w, mut rx) = env.worker(false);
+    assert_eq!(w.resume().unwrap(), 0);
+    let job = env.recorded(0, "a");
+    w.enqueue(job.clone()).unwrap();
+    assert_eq!(w.jobs().len(), 1);
+    assert!(drain(&mut rx).contains(&WorkerEvent::QueueChanged {
+        pending: 1,
+        failed: 0
+    }));
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert!(w.jobs().is_empty());
+}
+
+#[tokio::test]
+async fn enqueue_rejects_non_recorded() {
+    let env = Env::new().await;
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    let mut job = env.recorded(0, "a");
+    job.state = JobState::Recording;
+    let e = w.enqueue(job.clone()).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+    job.state = JobState::Transcribed;
+    assert!(w.enqueue(job.clone()).is_err());
+    job.state = JobState::Recorded;
+    w.enqueue(job.clone()).unwrap();
+    assert_eq!(
+        w.enqueue(job).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput,
+        "duplicate id"
+    );
+    assert_eq!(w.jobs().len(), 1);
+}
+
+#[tokio::test]
+async fn reconfigure_uses_new_transcriber_on_requeue() {
+    let env = Env::new().await;
+    hook_status(&env, 200).await;
+    env.stt.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&env.stt)
+        .await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
+    let calls = Arc::new(AtomicUsize::new(0));
+    w.reconfigure(Counting::new(&calls), None);
+    assert_eq!(w.requeue_config_failures().unwrap(), 1);
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(env.load(job.id).is_none());
+}
+
+#[tokio::test]
+async fn give_up_window_spans_stages() {
+    let env = Env::new().await;
+    hook_status(&env, 503).await;
+    env.stt.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&env.stt)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"text":"hi"}"#))
+        .mount(&env.stt)
+        .await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await; // transcription fails, first_failure_at = t0
+    env.clock.advance(Duration::seconds(10));
+    w.run_once().await; // transcription ok, delivery fails
+    let j = env.load(job.id).unwrap();
+    assert_eq!((j.state, j.attempts), (JobState::Transcribed, 1));
+    assert_eq!(j.first_failure_at, Some(t0()));
+    env.clock.advance(Duration::hours(25));
+    w.run_once().await;
+    assert_failed(&env.load(job.id).unwrap(), FailureClass::Exhausted);
+}
+
+#[tokio::test]
+async fn future_dated_retry_after_clock_correction_is_due() {
+    let env = Env::new().await;
+    hook_status(&env, 503).await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    hook_status(&env, 200).await;
+    // The clock was set back far enough that the schedule is beyond the longest backoff.
+    env.clock.set(t0() - Duration::hours(3));
+    assert_eq!(w.next_due_at(), Some(t0() - Duration::hours(3)));
+    assert_eq!(w.run_once().await, Some(job.id));
+    assert!(env.load(job.id).is_none());
+}
+
+#[tokio::test]
+async fn retry_failed_one_leaves_others() {
+    let env = Env::new().await;
+    hook_status(&env, 422).await;
+    let a = env.recorded(0, "a");
+    let b = env.recorded(1, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    w.run_once().await;
+    assert_eq!(w.retry_failed(Some(b.id)).unwrap(), 1);
+    assert_failed(&env.load(a.id).unwrap(), FailureClass::Content);
+    assert_eq!(env.load(b.id).unwrap().state, JobState::Transcribed);
+}
+
+#[tokio::test]
+async fn worker_and_run_once_future_are_send() {
+    let env = Env::new().await;
+    let (mut w, _rx) = env.worker(false);
+    assert_send(&w);
+    let fut = w.run_once();
+    assert_send(&fut);
 }
