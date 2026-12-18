@@ -89,7 +89,7 @@ pub fn run() -> i32 {
     let path = settings_path();
     // A file that exists but cannot be read must never be overwritten by a save (a JSON
     // error is safe: `load_or_recover` moved that file aside).
-    let mut loaded = true;
+    let mut save_allowed = true;
     let settings = match load_or_recover(&path) {
         Ok((s, recovered)) => {
             if recovered.is_some() {
@@ -102,7 +102,7 @@ pub fn run() -> i32 {
             match &e {
                 SettingsError::Io(e) => {
                     tracing::error!(kind = ?e.kind(), "settings unreadable; using defaults");
-                    loaded = false;
+                    save_allowed = false;
                 }
                 SettingsError::Json(e) => tracing::error!(
                     line = e.line(),
@@ -174,7 +174,7 @@ pub fn run() -> i32 {
                     problems,
                     secrets,
                     settings_path: path,
-                    loaded,
+                    save_allowed,
                     store: store_again,
                     pipeline,
                     control_channel,
@@ -197,10 +197,12 @@ type LogGuard = Box<dyn Any>;
 struct Startup {
     settings: Settings,
     problems: Vec<Problem>,
+    /// Where secrets live (Credential Manager).
     secrets: Arc<dyn SecretStore>,
+    /// The settings file.
     settings_path: PathBuf,
     /// The settings file was read (or did not exist): saving over it is safe.
-    loaded: bool,
+    save_allowed: bool,
     store: JobStore,
     pipeline: PipelineHost,
     control_channel: (Sender<ControlMsg>, Receiver<ControlMsg>),
@@ -240,15 +242,15 @@ struct App {
     main: MainWindow,
     secrets: Arc<dyn SecretStore>,
     settings_path: PathBuf,
-    /// Saving over the settings file is safe (see `Startup::loaded`).
-    loaded: bool,
+    /// Saving over the settings file is safe (see `Startup::save_allowed`).
+    save_allowed: bool,
 }
 
 impl App {
     fn new(ctx: &egui::Context, s: Startup) -> Self {
         let theme = Theme::default_dark();
         theme.apply(ctx);
-        let lang = i18n::resolve(s.settings.ui_language, i18n::system_ui_lang_id());
+        let lang = i18n::resolve_ui(s.settings.ui_language);
         let to_control = s.control_channel.0.clone();
 
         // The hotkey is registered on this (UI) thread; its handler runs here too, and
@@ -336,7 +338,7 @@ impl App {
             main,
             secrets: s.secrets,
             settings_path: s.settings_path,
-            loaded: s.loaded,
+            save_allowed: s.save_allowed,
         }
     }
 
@@ -392,45 +394,63 @@ impl App {
     /// the controller and pipeline get the new settings, the shortcut is rebound and the
     /// language switched here.
     fn save_settings(&mut self, ctx: &egui::Context) {
-        if !self.loaded {
+        if !self.save_allowed {
             self.main.save_error = Some(T::SettingsUnreadable);
             return;
         }
-        let applied =
-            match draft::apply(&self.main.draft, self.secrets.as_ref(), &self.settings_path) {
-                Ok(a) => a,
-                Err(e) => {
-                    let (text, kind) = match &e {
-                        ApplyError::Secret(_) => (T::SaveFailedSecret, "secret"),
-                        ApplyError::Settings(_) => (T::SaveFailedFile, "file"),
-                    };
-                    tracing::error!(kind, "settings not saved");
-                    self.main.save_error = Some(text);
-                    return;
-                }
-            };
+        let draft = &mut self.main.draft;
+        // Moving the queue to another working folder needs the pipeline's relocation,
+        // which comes with the Storage tab; until then a save keeps the folder in use.
+        draft.settings.work_dir = draft.base().work_dir.clone();
+        draft.settings.main_tab = self.main.tab;
+        let applied = draft::changes(draft);
+        match draft::apply(draft, self.secrets.as_ref(), &self.settings_path) {
+            Ok(_) => self.main.save_error = None,
+            Err(ApplyError::Cleanup(_)) => {
+                tracing::warn!("settings saved; a removed secret was not deleted");
+                self.main.save_error = Some(T::SaveCleanupFailed);
+            }
+            Err(e) => {
+                let (text, kind) = match e {
+                    ApplyError::Secret(_) => (T::SaveFailedSecret, "secret"),
+                    _ => (T::SaveFailedFile, "file"),
+                };
+                tracing::error!(kind, "settings not saved");
+                self.main.save_error = Some(text);
+                return;
+            }
+        }
+        // Reuse the live result when it is current: validating reads Credential Manager
+        // and probes folders, which may stall the UI thread.
+        let problems = match self.main.fresh_problems() {
+            Some(p) => p.to_vec(),
+            None => validate(
+                &self.main.draft.settings,
+                self.secrets.as_ref(),
+                &RealFsProbe,
+            ),
+        };
         self.main.draft.mark_saved();
+        self.main.set_problems(problems.clone());
         let saved = self.main.draft.settings.clone();
-        // Validated again: the live result may be a moment old.
-        let problems = validate(&saved, self.secrets.as_ref(), &RealFsProbe);
-        let _ = self.to_control.send(ControlMsg::Settings {
-            transcriber: transcriber(&saved, self.secrets.as_ref()),
-            archive: saved.archive.clone(),
-            problems,
-            settings: Box::new(saved.clone()),
-        });
         if applied.hotkey
             && let Some(h) = self.hotkey.as_mut()
         {
             self.hotkey_error = h.rebind(&saved.hotkey).err();
         }
         if applied.language {
-            self.lang = i18n::resolve(saved.ui_language, i18n::system_ui_lang_id());
+            self.lang = i18n::resolve_ui(saved.ui_language);
             ctx.request_repaint_of(widget_id());
         }
         tracing::info!(?applied, "settings saved");
+        // Fails only once the controller has ended (quitting).
+        let _ = self.to_control.send(ControlMsg::Settings {
+            transcriber: transcriber(&saved, self.secrets.as_ref()),
+            archive: saved.archive.clone(),
+            problems,
+            settings: Box::new(saved),
+        });
     }
-
     /// Runs a tray command that stays on this thread.
     fn on_tray_action(&mut self, id: MenuId) {
         match id {

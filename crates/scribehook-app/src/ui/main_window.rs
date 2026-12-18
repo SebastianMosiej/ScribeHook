@@ -21,6 +21,9 @@ use crate::i18n::{self, Lang, T};
 use crate::theme::Theme;
 use crate::ui::draft::{Draft, DraftSecretView, SecretEdits};
 
+/// Name of the live-validation thread.
+const VALIDATE_THREAD: &str = "validate";
+
 /// Quiet time after the last edit before the draft is validated.
 pub const VALIDATE_DELAY: Duration = Duration::from_millis(300);
 
@@ -131,10 +134,17 @@ pub struct MainWindow {
     pub save_error: Option<T>,
     /// The draft as last seen, to notice edits.
     seen: (Settings, SecretEdits),
+    /// Waits for edits to settle before validating.
     debounce: Debouncer,
+    /// To the validation thread.
     requests: Sender<Request>,
+    /// From the validation thread: request id and its problems.
     results: Receiver<(u64, Vec<Problem>)>,
+    /// Id of the newest request sent.
     last_request: u64,
+    /// Id of the request problems answers (0: none yet, they belong to the saved
+    /// settings).
+    answered: u64,
 }
 
 impl MainWindow {
@@ -150,7 +160,7 @@ impl MainWindow {
         let (result_tx, results) = crossbeam_channel::unbounded();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new()
-            .name("validate".into())
+            .name(VALIDATE_THREAD.into())
             .spawn(move || {
                 // Ends when the window (the sender) is gone.
                 while let Ok(mut r) = request_rx.recv() {
@@ -179,12 +189,22 @@ impl MainWindow {
             requests,
             results,
             last_request: 0,
+            answered: 0,
         }
     }
 
-    /// The problems shown: of the draft, as last validated.
-    pub fn problems(&self) -> &[Problem] {
-        &self.problems
+    /// The draft's problems if they are current (no edit since the last validation),
+    /// so a save can reuse them instead of validating on the UI thread.
+    pub fn fresh_problems(&self) -> Option<&[Problem]> {
+        let unchanged = self.seen.0 == self.draft.settings && self.seen.1 == self.draft.secrets;
+        (unchanged && self.debounce.deadline().is_none() && self.answered == self.last_request)
+            .then_some(self.problems.as_slice())
+    }
+
+    /// Shows problems (of the settings just saved).
+    pub fn set_problems(&mut self, problems: Vec<Problem>) {
+        self.problems = problems;
+        self.answered = self.last_request;
     }
 
     /// Validates the draft after edits settle; takes in finished results.
@@ -197,6 +217,7 @@ impl MainWindow {
         }
         if self.debounce.due(now) {
             self.last_request += 1;
+            // Fails only if the thread did not start; the banner then keeps its list.
             let _ = self.requests.send(Request {
                 id: self.last_request,
                 settings: self.draft.settings.clone(),
@@ -209,6 +230,7 @@ impl MainWindow {
         while let Ok((id, problems)) = self.results.try_recv() {
             if id == self.last_request {
                 self.problems = problems;
+                self.answered = id;
             }
         }
     }
@@ -222,7 +244,6 @@ impl MainWindow {
         hotkey: Option<HotkeyIssue>,
         queue: QueueSummary,
     ) -> Option<WindowAction> {
-        self.validate_live(ui.ctx());
         let mut action = None;
         egui::Panel::left("main_tabs")
             .resizable(false)
@@ -281,11 +302,13 @@ impl MainWindow {
         });
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading(tab_label(lang, self.tab));
-            // The tabs' contents come with their own tasks; Status shows the queue so far.
+            // Tab contents are not built yet; Status shows the queue meanwhile.
             if self.tab == MainTab::Status {
                 ui.label(i18n::queue_summary(lang, queue.pending, queue.failed));
             }
         });
+        // After the panels, so this frame's edits are seen now.
+        self.validate_live(ui.ctx());
         action
     }
 }

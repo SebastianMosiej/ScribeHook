@@ -41,6 +41,11 @@ pub fn resolve(choice: UiLanguage, system_ui_lang_id: u16) -> Lang {
     }
 }
 
+/// [`resolve`] against the current Windows UI language.
+pub fn resolve_ui(choice: UiLanguage) -> Lang {
+    resolve(choice, system_ui_lang_id())
+}
+
 /// The Windows UI language of the current user (`GetUserDefaultUILanguage`).
 pub fn system_ui_lang_id() -> u16 {
     // SAFETY: no preconditions; returns a LANGID.
@@ -77,7 +82,8 @@ keys! {
     // Shortcut problems
     HotkeyUnparsable, HotkeyInUse, HotkeyUnavailable,
     // Main window
-    GoTo, UnsavedChanges, SaveFailedSecret, SaveFailedFile, SettingsUnreadable,
+    GoTo, UnsavedChanges, SaveFailedSecret, SaveFailedFile, SaveCleanupFailed,
+    SettingsUnreadable,
 }
 
 /// Everything one language provides. A new key or core code is added to every language

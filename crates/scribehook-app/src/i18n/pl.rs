@@ -56,12 +56,17 @@ impl Catalog for Pl {
             }
             T::HotkeyInUse => "Ten skrót jest już zajęty przez inny program",
             T::HotkeyUnavailable => "Skróty są niedostępne; nagrywaj z menu w zasobniku",
-            T::GoTo => "Przejdź",
+            T::GoTo => "Przejdź do karty",
             T::UnsavedChanges => "Niezapisane zmiany",
             T::SaveFailedSecret => {
-                "Nie udało się zapisać sekretu w Menedżerze poświadczeń Windows; nic nie zapisano"
+                "Nie udało się zapisać sekretu w Menedżerze poświadczeń Windows; ustawienia nie zostały zapisane"
             }
-            T::SaveFailedFile => "Nie udało się zapisać pliku ustawień; sekrety są już zapisane",
+            T::SaveFailedFile => {
+                "Nie udało się zapisać pliku ustawień; ustawienia nie zostały zapisane"
+            }
+            T::SaveCleanupFailed => {
+                "Ustawienia zapisano, ale usunięty sekret nadal jest w Menedżerze poświadczeń Windows"
+            }
             T::SettingsUnreadable => {
                 "Nie udało się odczytać pliku ustawień, więc nie zostanie nadpisany; napraw lub usuń go i uruchom ponownie"
             }

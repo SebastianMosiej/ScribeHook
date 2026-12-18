@@ -52,6 +52,15 @@ impl SecretEdits {
         self.changes().next().is_none()
     }
 
+    /// The pending change for `key`, if any.
+    pub fn get(&self, key: &SecretKey) -> Option<&SecretField> {
+        match key {
+            SecretKey::ElevenLabsApiKey => Some(&self.api_key),
+            SecretKey::DestinationUrl(id) => self.urls.get(id),
+            SecretKey::DestinationSecret(id) => self.auth.get(id),
+        }
+    }
+
     /// Each changed secret with its store key.
     fn changes(&self) -> impl Iterator<Item = (SecretKey, &SecretField)> {
         let api = std::iter::once((SecretKey::ElevenLabsApiKey, &self.api_key));
@@ -97,7 +106,7 @@ impl Draft {
 
     /// Something differs from what is saved.
     pub fn is_dirty(&self) -> bool {
-        self.settings != self.base || !self.secrets.is_empty()
+        edited_part(&self.settings) != edited_part(&self.base) || !self.secrets.is_empty()
     }
 
     /// Drops every change.
@@ -106,10 +115,27 @@ impl Draft {
         self.secrets = SecretEdits::default();
     }
 
+    /// Applies edit to the saved settings and the draft alike (for values saved outside
+    /// Save, such as the last tab or window positions).
+    pub fn rebase(&mut self, edit: impl Fn(&mut Settings)) {
+        edit(&mut self.base);
+        edit(&mut self.settings);
+    }
+
     /// After a successful [`apply`]: the draft's settings are now the saved ones.
     pub fn mark_saved(&mut self) {
         self.base = self.settings.clone();
         self.secrets = SecretEdits::default();
+    }
+}
+
+/// The settings as the window edits them: the last tab and window positions are saved
+/// on their own (`Draft::rebase`) and never count as an edit.
+fn edited_part(s: &Settings) -> Settings {
+    Settings {
+        main_tab: Default::default(),
+        windows: Default::default(),
+        ..s.clone()
     }
 }
 
@@ -136,28 +162,38 @@ pub struct Applied {
 /// Why a save failed. Carries no secret and no path.
 #[derive(Debug)]
 pub enum ApplyError {
-    /// The secret store refused a change; the settings file was not touched.
+    /// The secret store refused a new value; the settings file was not touched (values
+    /// stored before it stay stored, unused until a save succeeds).
     Secret(SecretError),
-    /// The settings file could not be written (the secrets are already stored).
+    /// The settings file could not be written; new values are stored, nothing was
+    /// deleted.
     Settings(SettingsError),
+    /// The settings were saved, but a secret to remove could not be deleted.
+    Cleanup(SecretError),
 }
 
-/// Saves the draft: secret changes first (set or delete), then the settings file. Stops
-/// at the first secret failure, so the settings never point at a secret that was not
-/// stored.
+/// Saves the draft in the order that never leaves the saved settings pointing at a
+/// missing secret: new values first, then the settings file, then deletions (the old
+/// settings may still need a secret until the new file is written). Stops at the first
+/// failure.
 ///
 /// # Errors
 /// [`ApplyError`].
 pub fn apply(draft: &Draft, store: &dyn SecretStore, path: &Path) -> Result<Applied, ApplyError> {
-    for (key, field) in draft.secrets.changes() {
-        match field {
-            SecretField::Set(v) => store.set(&key, v),
-            SecretField::Clear => store.delete(&key),
-            SecretField::Unchanged => Ok(()),
+    let removes = |f: &SecretField| match f {
+        SecretField::Set(v) => v.is_empty(),
+        SecretField::Clear => true,
+        SecretField::Unchanged => false,
+    };
+    for (key, field) in draft.secrets.changes().filter(|(_, f)| !removes(f)) {
+        if let SecretField::Set(v) = field {
+            store.put(&key, v).map_err(ApplyError::Secret)?;
         }
-        .map_err(ApplyError::Secret)?;
     }
     settings::save(path, &draft.settings).map_err(ApplyError::Settings)?;
+    for (key, _) in draft.secrets.changes().filter(|(_, f)| removes(f)) {
+        store.delete(&key).map_err(ApplyError::Cleanup)?;
+    }
     Ok(changes(draft))
 }
 
@@ -199,19 +235,16 @@ impl DraftSecretView {
 }
 
 impl SecretStore for DraftSecretView {
+    // The trait returns a plain `String`: the copy lives only for one validation check.
     fn get(&self, k: &SecretKey) -> Result<Option<String>, SecretError> {
-        let edit = match k {
-            SecretKey::ElevenLabsApiKey => Some(&self.edits.api_key),
-            SecretKey::DestinationUrl(id) => self.edits.urls.get(id),
-            SecretKey::DestinationSecret(id) => self.edits.auth.get(id),
-        };
-        match edit {
+        match self.edits.get(k) {
             Some(SecretField::Set(v)) if !v.is_empty() => Ok(Some(v.to_string())),
             Some(SecretField::Set(_) | SecretField::Clear) => Ok(None),
             Some(SecretField::Unchanged) | None => self.store.get(k),
         }
     }
 
+    // A view only answers questions; writing goes through `apply`.
     fn put(&self, _: &SecretKey, _: &str) -> Result<(), SecretError> {
         Err(SecretError::Store("read_only"))
     }
@@ -384,6 +417,80 @@ mod tests {
         assert!(
             view.put(&SecretKey::ElevenLabsApiKey, "x").is_err(),
             "read-only"
+        );
+    }
+
+    #[test]
+    fn empty_value_deletes_the_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new();
+        store.put(&SecretKey::ElevenLabsApiKey, "old").unwrap();
+        let mut d = Draft::new(Settings::default());
+        d.secrets.api_key = set("");
+        apply(&d, &store, &dir.path().join("settings.json")).unwrap();
+        assert_eq!(store.get(&SecretKey::ElevenLabsApiKey).unwrap(), None);
+    }
+
+    #[test]
+    fn deletes_wait_for_the_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new();
+        store.put(&SecretKey::DestinationSecret(id()), "s").unwrap();
+        let mut d = Draft::new(Settings::default());
+        d.secrets.auth.insert(id(), SecretField::Clear);
+        d.secrets.api_key = set("new");
+        // A directory cannot be written as the settings file.
+        let r = apply(&d, &store, dir.path());
+        assert!(matches!(r, Err(ApplyError::Settings(_))), "{r:?}");
+        assert_eq!(
+            store
+                .get(&SecretKey::DestinationSecret(id()))
+                .unwrap()
+                .as_deref(),
+            Some("s"),
+            "the saved settings may still need it"
+        );
+        assert_eq!(
+            store.get(&SecretKey::ElevenLabsApiKey).unwrap().as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn window_state_is_not_an_edit() {
+        let mut d = Draft::new(Settings::default());
+        d.settings.main_tab = scribehook_core::settings::MainTab::General;
+        d.settings.windows.insert(
+            "widget".into(),
+            scribehook_core::settings::WindowPlacement {
+                x: 1,
+                y: 2,
+                w: 3,
+                h: 4,
+                monitor: "m".into(),
+            },
+        );
+        assert!(!d.is_dirty());
+        assert_eq!(changes(&d), Applied::default());
+    }
+
+    #[test]
+    fn rebase_changes_saved_and_draft_alike() {
+        let mut d = Draft::new(Settings::default());
+        d.settings.hotkey = "Ctrl+Alt+F9".into();
+        d.rebase(|s| s.notify_on_success = !s.notify_on_success);
+        assert_eq!(d.base().notify_on_success, d.settings.notify_on_success);
+        assert_ne!(
+            d.base().notify_on_success,
+            Settings::default().notify_on_success
+        );
+        assert_eq!(
+            changes(&d),
+            Applied {
+                hotkey: true,
+                ..Applied::default()
+            },
+            "the edit stays"
         );
     }
 
