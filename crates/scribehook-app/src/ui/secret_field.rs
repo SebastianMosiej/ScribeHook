@@ -35,14 +35,19 @@ impl StoredSecrets {
     }
 
     /// The store holds a value for `key`. A store that cannot be read counts as holding
-    /// none (the field then offers to set one; the problem banner reports the store).
+    /// none for now (the field then offers to set one; the problem banner reports the
+    /// store) and is asked again next time.
     pub fn has(&mut self, key: &SecretKey) -> bool {
         if let Some(&has) = self.known.get(key) {
             return has;
         }
-        let has = self.store.get(key).is_ok_and(|v| v.is_some());
-        self.known.insert(key.clone(), has);
-        has
+        match self.store.get(key) {
+            Ok(v) => {
+                self.known.insert(key.clone(), v.is_some());
+                v.is_some()
+            }
+            Err(_) => false,
+        }
     }
 
     /// Forgets the answers (after a save changed the store).
@@ -61,6 +66,7 @@ pub fn secret_field(
     lang: Lang,
 ) {
     ui.horizontal(|ui| {
+        // A zeroized copy for the widget; it is wiped when dropped at the end of the frame.
         let mut text = match field {
             SecretField::Set(v) => v.clone(),
             SecretField::Unchanged | SecretField::Clear => Zeroizing::new(String::new()),
@@ -75,7 +81,15 @@ pub fn secret_field(
             .password(true)
             .hint_text(i18n::t(lang, hint))
             .desired_width(FIELD_WIDTH);
-        if ui.add(edit).changed() {
+        let response = ui.add(edit);
+        // egui keeps plain-text undo snapshots of the field in its memory: drop them, so
+        // no copy of the secret outlives the frame there (and Ctrl+Z cannot bring back a
+        // value after Save or Revert).
+        if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), response.id) {
+            state.clear_undoer();
+            state.store(ui.ctx(), response.id);
+        }
+        if response.changed() {
             *field = if !text.is_empty() {
                 SecretField::Set(text)
             } else if *field == SecretField::Clear {

@@ -68,6 +68,7 @@ impl Catalog for Pl {
                 "Ustawienia zapisano, ale usunięty sekret nadal jest w Menedżerze poświadczeń Windows"
             }
             T::KindGeneric => "Webhook ogólny",
+            T::UnnamedDestination => "Miejsce docelowe bez nazwy",
             T::DestActive => "aktywne",
             T::DestNewName => "Nazwa nowego miejsca docelowego",
             T::DestName => "Nazwa",
@@ -87,12 +88,12 @@ impl Catalog for Pl {
             }
             T::SaveBeforeTest => "Zapisz zmiany, aby przetestować to miejsce docelowe",
             T::TestSending => "Wysyłanie…",
-            T::TestDelivered => "OK (HTTP 2xx)",
-            T::SecretSaved => "Zapisany; wpisz, aby zastąpić",
+            T::TestDelivered => "Dostarczono (HTTP 2xx)",
+            T::SecretSaved => "Zapisano; wpisz, aby zastąpić",
             T::SecretNotSet => "Nie ustawiono",
-            T::SecretWillBeRemoved => "Zostanie usunięty po zapisaniu",
+            T::SecretWillBeRemoved => "Zostanie usunięte po zapisaniu",
             T::SecretRemove => "Usuń",
-            T::SecretKeep => "Zachowaj",
+            T::SecretKeep => "Cofnij",
             T::MicsHint => {
                 "Nagrywanie używa pierwszego podłączonego preferowanego mikrofonu, licząc od góry"
             }
@@ -213,6 +214,22 @@ impl Catalog for Pl {
 
     fn queue_summary(&self, pending: usize, failed: usize) -> String {
         format!("Kolejka (oczekujące: {pending}, błędy: {failed})")
+    }
+
+    fn jobs_of_deleted_destination(&self, n: usize) -> String {
+        let few = (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100));
+        if n == 1 {
+            "1 nagranie w kolejce jest kierowane do niego i zakończy się błędem; usuń je na karcie Stan."
+                .into()
+        } else if few {
+            format!(
+                "{n} nagrania w kolejce są kierowane do niego i zakończą się błędem; usuń je na karcie Stan."
+            )
+        } else {
+            format!(
+                "{n} nagrań w kolejce jest kierowanych do niego i zakończy się błędem; usuń je na karcie Stan."
+            )
+        }
     }
 
     fn decimal_separator(&self) -> char {

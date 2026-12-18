@@ -20,9 +20,12 @@ use crate::i18n::{self, Lang, T};
 use crate::theme::Theme;
 use crate::ui::draft::{Draft, DraftSecretView, SecretEdits};
 use crate::ui::secret_field::StoredSecrets;
-use crate::ui::tab_destinations::DestinationsTab;
+use crate::ui::tab_destinations::{DestinationsTab, DestinationsView};
 use crate::ui::tab_mics::MicsTab;
+use std::collections::BTreeMap;
+
 use scribehook_core::audio::DeviceInfo;
+use scribehook_core::destination::DestinationId;
 use scribehook_core::pipeline::QueueSummary;
 
 /// Name of the live-validation thread.
@@ -128,6 +131,8 @@ pub struct WindowView<'a> {
     pub queue: QueueSummary,
     /// Connected microphones.
     pub devices: &'a [DeviceInfo],
+    /// Queued jobs per destination.
+    pub waiting: &'a BTreeMap<DestinationId, usize>,
 }
 
 /// What the window asks the app to do.
@@ -238,10 +243,14 @@ impl MainWindow {
         self.mics.stop();
     }
 
-    /// Shows `problems` (of the settings just saved); the saved secrets may have
-    /// changed too.
-    pub fn set_problems(&mut self, problems: Vec<Problem>) {
+    /// A save wrote to the secret store (even if it then failed): which secrets are
+    /// saved must be asked again.
+    pub fn secrets_written(&mut self) {
         self.stored.forget();
+    }
+
+    /// Shows `problems` (of the settings just saved).
+    pub fn set_problems(&mut self, problems: Vec<Problem>) {
         self.problems = problems;
         self.answered = self.last_request;
     }
@@ -284,6 +293,7 @@ impl MainWindow {
             recording,
             queue,
             devices,
+            waiting,
         } = view;
         let mut action = None;
         egui::Panel::left("main_tabs")
@@ -306,10 +316,11 @@ impl MainWindow {
             }
             for item in items {
                 ui.horizontal(|ui| {
-                    let (color, severity) = if item.error {
-                        (theme.error, T::SeverityError)
+                    let color = theme.problem_color(item.error);
+                    let severity = if item.error {
+                        T::SeverityError
                     } else {
-                        (theme.warning, T::SeverityWarning)
+                        T::SeverityWarning
                     };
                     ui.label(RichText::new(i18n::t(lang, severity)).color(color).strong());
                     ui.label(&item.text);
@@ -357,14 +368,13 @@ impl MainWindow {
                         .draw(ui, &mut self.draft, devices, measure, lang, theme);
                 }
                 MainTab::Destinations => {
-                    self.dests.draw(
-                        ui,
-                        &mut self.draft,
-                        &self.problems,
-                        &mut self.stored,
+                    let view = DestinationsView {
+                        problems: &self.problems,
+                        waiting,
                         lang,
                         theme,
-                    );
+                    };
+                    self.dests.draw(ui, &mut self.draft, &mut self.stored, view);
                 }
                 // Not built yet.
                 MainTab::Transcription | MainTab::Storage | MainTab::General => {}

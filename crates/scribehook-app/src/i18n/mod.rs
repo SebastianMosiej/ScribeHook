@@ -87,7 +87,7 @@ keys! {
     // Microphones tab
     MicsHint, MicPrefer, MicMakeNeutral, MicBlock, MicUnblock, MoveUp, MoveDown, MicDisconnected,
     // Destinations tab
-    KindGeneric, DestActive, DestNewName, DestName, DestKind, WebhookUrl, AuthModeLabel,
+    KindGeneric, UnnamedDestination, DestActive, DestNewName, DestName, DestKind, WebhookUrl, AuthModeLabel,
     AuthNone, AuthHmac, AuthHeaderToken, AuthHeaderName, SigningSecret, AuthToken, SetActive,
     ConfirmDeleteDestination, DeleteActiveRefused, SaveBeforeTest, TestSending, TestDelivered,
     // Secret fields
@@ -115,6 +115,8 @@ pub trait Catalog {
     fn job_state(&self, s: JobState) -> &'static str;
     /// "Queue (N pending, M errors)" for the tray menu (spec §6.7).
     fn queue_summary(&self, pending: usize, failed: usize) -> String;
+    /// `n` (> 0) queued recordings are addressed to a destination about to be deleted.
+    fn jobs_of_deleted_destination(&self, n: usize) -> String;
     /// Decimal separator for [`format_bytes`].
     fn decimal_separator(&self) -> char;
 }
@@ -191,6 +193,19 @@ pub fn hotkey_issue(lang: Lang, i: crate::hotkey::HotkeyIssue) -> &'static str {
 /// A job state name.
 pub fn job_state(lang: Lang, s: JobState) -> &'static str {
     catalog(lang).job_state(s)
+}
+
+/// Asks to delete a destination, naming the `waiting` queued recordings addressed to it.
+pub fn confirm_delete_destination(lang: Lang, waiting: usize) -> String {
+    let ask = t(lang, T::ConfirmDeleteDestination);
+    if waiting == 0 {
+        ask.to_string()
+    } else {
+        format!(
+            "{ask} {}",
+            catalog(lang).jobs_of_deleted_destination(waiting)
+        )
+    }
 }
 
 /// "Queue (N pending, M errors)".
@@ -392,6 +407,22 @@ mod tests {
             }
         }
         assert!(audio_error(Lang::En, &all[1]).contains("0x88890004"));
+    }
+
+    #[test]
+    fn delete_confirmation_counts_waiting_jobs_with_polish_plurals() {
+        assert_eq!(
+            confirm_delete_destination(Lang::En, 0),
+            t(Lang::En, T::ConfirmDeleteDestination)
+        );
+        assert!(confirm_delete_destination(Lang::En, 1).contains("1 queued recording is"));
+        assert!(confirm_delete_destination(Lang::En, 3).contains("3 queued recordings are"));
+        let pl = |n| confirm_delete_destination(Lang::Pl, n);
+        assert!(pl(1).contains("1 nagranie "));
+        assert!(pl(3).contains("3 nagrania "));
+        assert!(pl(22).contains("22 nagrania "));
+        assert!(pl(5).contains("5 nagrań "));
+        assert!(pl(12).contains("12 nagrań "));
     }
 
     #[test]

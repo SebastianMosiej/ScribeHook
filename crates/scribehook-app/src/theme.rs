@@ -43,6 +43,10 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// The color of a problem: `error` or a warning.
+    pub fn problem_color(&self, error: bool) -> Color32 {
+        if error { self.error } else { self.warning }
+    }
     /// The built-in dark theme.
     pub fn default_dark() -> Self {
         Self {

@@ -68,6 +68,7 @@ impl Catalog for En {
                 "The settings were saved, but a removed secret is still in Windows Credential Manager"
             }
             T::KindGeneric => "Generic webhook",
+            T::UnnamedDestination => "Unnamed destination",
             T::DestActive => "active",
             T::DestNewName => "Name of the new destination",
             T::DestName => "Name",
@@ -87,12 +88,12 @@ impl Catalog for En {
             }
             T::SaveBeforeTest => "Save the changes to test this destination",
             T::TestSending => "Sending…",
-            T::TestDelivered => "OK (HTTP 2xx)",
+            T::TestDelivered => "Delivered (HTTP 2xx)",
             T::SecretSaved => "Saved; type to replace",
             T::SecretNotSet => "Not set",
             T::SecretWillBeRemoved => "Removed when you save",
             T::SecretRemove => "Remove",
-            T::SecretKeep => "Keep",
+            T::SecretKeep => "Undo",
             T::MicsHint => {
                 "Recording uses the first connected preferred microphone, counting from the top"
             }
@@ -212,6 +213,17 @@ impl Catalog for En {
     fn queue_summary(&self, pending: usize, failed: usize) -> String {
         let noun = if failed == 1 { "error" } else { "errors" };
         format!("Queue ({pending} pending, {failed} {noun})")
+    }
+
+    fn jobs_of_deleted_destination(&self, n: usize) -> String {
+        if n == 1 {
+            "1 queued recording is addressed to it and will fail; delete it on the Status tab."
+                .into()
+        } else {
+            format!(
+                "{n} queued recordings are addressed to it and will fail; delete them on the Status tab."
+            )
+        }
     }
 
     fn decimal_separator(&self) -> char {

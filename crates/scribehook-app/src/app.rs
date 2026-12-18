@@ -6,6 +6,7 @@
 //! visibility".
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
@@ -420,7 +421,9 @@ impl App {
         draft.settings.work_dir = draft.base().work_dir.clone();
         draft.settings.main_tab = self.main.tab;
         let applied = draft::changes(draft);
-        match draft::apply(draft, self.secrets.as_ref(), &self.settings_path) {
+        let result = draft::apply(draft, self.secrets.as_ref(), &self.settings_path);
+        self.main.secrets_written();
+        match result {
             Ok(_) => self.main.save_error = None,
             Err(ApplyError::Cleanup(_)) => {
                 tracing::warn!("settings saved; a removed secret was not deleted");
@@ -703,10 +706,17 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Copies of only what the window draws, taken under a short read lock.
-        let (queue, devices, recording) = self
+        let (queue, devices, recording, waiting) = self
             .snapshot
             .read()
-            .map(|s| (s.queue, s.devices.clone(), s.phase != RecPhaseView::Idle))
+            .map(|s| {
+                let mut waiting = BTreeMap::new();
+                for j in &s.jobs {
+                    *waiting.entry(j.destination_id.clone()).or_insert(0) += 1;
+                }
+                let recording = s.phase != RecPhaseView::Idle;
+                (s.queue, s.devices.clone(), recording, waiting)
+            })
             .unwrap_or_default();
         let action = self.main.draw(
             ui,
@@ -718,6 +728,7 @@ impl eframe::App for App {
                 recording,
                 queue,
                 devices: &devices,
+                waiting: &waiting,
             },
         );
         if action == Some(WindowAction::Save) {
