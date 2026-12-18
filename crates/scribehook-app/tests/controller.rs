@@ -296,6 +296,26 @@ fn disk_block_refuses_and_warn_records_with_notice() {
 }
 
 #[test]
+fn revalidated_problems_gate_the_hotkey() {
+    let t = Instant::now();
+    let mut c = Controller::new(settings(), Vec::new());
+    assert!(
+        c.handle(t, Input::Revalidated(vec![Problem::ApiKeyMissing]))
+            .is_empty()
+    );
+    assert_eq!(
+        c.handle(t, Input::Hotkey),
+        vec![
+            Effect::OpenSettings {
+                tab: MainTab::Status
+            },
+            Effect::Notify(Notice::ConfigIncomplete)
+        ]
+    );
+    c.handle(t, Input::Revalidated(Vec::new()));
+    assert_eq!(c.handle(t, Input::Hotkey), vec![Effect::CheckFreeSpace]);
+}
+#[test]
 fn config_errors_open_settings_instead_of_recording() {
     let t = Instant::now();
     let mut c = Controller::new(settings(), vec![Problem::ApiKeyMissing]);

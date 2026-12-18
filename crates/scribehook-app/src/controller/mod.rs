@@ -52,6 +52,9 @@ pub enum Input {
     FreeBytes(u64),
     /// Saved settings changed, with their validation result.
     SettingsApplied(Box<Settings>, Vec<Problem>),
+    /// The saved settings were checked again (a folder or a stored secret may have
+    /// changed outside the app): the new result.
+    Revalidated(Vec<Problem>),
     /// The missing-microphone window was closed (on every close path).
     MissingMicClosed,
     /// A transcription test started recording: the hotkey is refused and device changes
@@ -257,6 +260,7 @@ impl Controller {
                     self.device_change_pending = true;
                 }
             }
+            Input::Revalidated(problems) => self.problems = problems,
             Input::MissingMicClosed => self.missing_mic_open = false,
             Input::TestStarted => self.testing = true,
             Input::TestEnded { reprepare } => {

@@ -69,6 +69,9 @@ const WIDGET_MARGIN: i32 = 16;
 /// How long startup keeps repainting while it waits for eframe to show the root once
 /// (eframe shows it after its first painted frame; only then can it be hidden for good).
 const ROOT_SETTLE: Duration = Duration::from_secs(3);
+/// How often the saved settings are checked again: a folder or a stored secret can
+/// change outside the app.
+const VALIDATE_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// How often a queue move refused during a recording is tried again once the recorder
 /// looks idle (the controller may still be finishing the job).
@@ -413,6 +416,10 @@ struct App {
     root_placed: bool,
     /// The tab last seen, to notice a change of tab (saved with the placements).
     last_tab: MainTab,
+    /// The result of the running check of the saved settings.
+    validation: Option<crossbeam_channel::Receiver<Vec<Problem>>>,
+    /// When the saved settings are checked next.
+    next_validation: Instant,
 }
 
 impl App {
@@ -538,6 +545,8 @@ impl App {
             placements: placement::Tracker::default(),
             root_placed: false,
             last_tab: main_tab,
+            validation: None,
+            next_validation: Instant::now() + VALIDATE_EVERY,
         };
         for n in s.notices {
             app.notify(n);
@@ -670,6 +679,8 @@ impl App {
         }
         // Still settling at startup: the window stays shown instead of being hidden.
         self.show_root = true;
+        // What the window shows should be current.
+        self.start_validation();
         if let Some(h) = self.root() {
             win::bring_to_front(h);
         }
@@ -814,6 +825,9 @@ impl App {
         self.main.draft.mark_saved();
         self.unsaved_move = false;
         self.main.set_problems(problems.clone());
+        // A check started before the save would bring back the old settings' result.
+        self.validation = None;
+        self.next_validation = Instant::now() + VALIDATE_EVERY;
         let saved = self.main.draft.settings.clone();
         if applied.hotkey
             && let Some(h) = self.hotkey.as_mut()
@@ -1029,6 +1043,59 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Checks the saved settings again on a thread of its own (validating reads
+    /// Credential Manager and probes folders, which may stall); one check at a time.
+    fn start_validation(&mut self) {
+        if self.validation.is_some() {
+            return;
+        }
+        self.next_validation = Instant::now() + VALIDATE_EVERY;
+        let settings = self.main.draft.base().clone();
+        let secrets = self.secrets.clone();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let spawned = std::thread::Builder::new()
+            .name("validate".into())
+            .spawn(move || {
+                let _ = tx.send(validate(&settings, secrets.as_ref(), &RealFsProbe));
+            });
+        match spawned {
+            Ok(_) => self.validation = Some(rx),
+            Err(e) => tracing::warn!(kind = ?e.kind(), "settings check not started"),
+        }
+    }
+
+    /// Starts the periodic check when due, and takes its result once it is there.
+    fn poll_validation(&mut self) {
+        if Instant::now() >= self.next_validation {
+            self.start_validation();
+        }
+        let Some(rx) = &self.validation else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(problems) => {
+                self.validation = None;
+                self.apply_problems(problems);
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => {}
+            Err(crossbeam_channel::TryRecvError::Disconnected) => self.validation = None,
+        }
+    }
+
+    /// A new result for the saved settings: to the window (unless it shows the result
+    /// of unsaved edits) and to the controller, which also puts it in the snapshot.
+    fn apply_problems(&mut self, problems: Vec<Problem>) {
+        let unchanged = self.snapshot.read().is_ok_and(|s| s.problems == problems);
+        if unchanged {
+            return;
+        }
+        tracing::info!(count = problems.len(), "settings problems changed");
+        if !self.main.draft.is_dirty() {
+            self.main.set_problems(problems.clone());
+        }
+        let _ = self.to_control.send(ControlMsg::Problems(problems));
     }
 
     /// Closes the missing-microphone window and tells the controller (every close path
@@ -1293,6 +1360,7 @@ impl eframe::App for App {
         self.track_root_visibility();
         self.observe_windows(Instant::now());
         self.save_placements(false);
+        self.poll_validation();
         self.poll_relocation(ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

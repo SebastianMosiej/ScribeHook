@@ -51,6 +51,9 @@ pub enum ControlMsg {
         transcriber: Arc<dyn Transcriber>,
         archive: ArchiveSettings,
     },
+    /// The saved settings' new validation result (the UI checks them again from time to
+    /// time): for the snapshot and the hotkey's check.
+    Problems(Vec<Problem>),
     /// Move the job queue to a new working folder. Refused (`ResourceBusy`) unless no
     /// recording is being set up or made; on success new jobs go to the new folder before
     /// the reply is sent.
@@ -251,6 +254,7 @@ impl ControlLoop {
                         transcriber,
                         archive,
                     }) => self.on_settings(settings, problems, transcriber, archive),
+                    Ok(ControlMsg::Problems(problems)) => self.on_problems(problems),
                     Ok(ControlMsg::Relocate { to, reply }) => {
                         let _ = reply.send(self.relocate(&to));
                     }
@@ -425,6 +429,13 @@ impl ControlLoop {
         if self.deps.pipeline.send(reconfigure).is_err() {
             tracing::warn!("pipeline gone; new settings not applied to the queue");
         }
+    }
+
+    fn on_problems(&mut self, problems: Vec<Problem>) {
+        if let Ok(mut s) = self.deps.snapshot.write() {
+            s.problems = problems.clone();
+        }
+        self.handle(Input::Revalidated(problems));
     }
 
     /// Moves the queue while nothing is being recorded, and points new jobs at the new
