@@ -465,7 +465,7 @@ pub fn confirm_text(lang: Lang, action: ConfirmAction) -> String   // ConfirmAct
 
 **From Task 15:** the disk-blocked window's "Open working folder" can reuse `App::on_tray_action(MenuId::OpenQueueFolder)`; `ui::widgets::confirm` is the Yes/No used in tabs. `notify_on_success` comes from `main.draft.base()` on the UI thread.
 
-- **Missing microphone** (§6.1): its own deferred viewport, shown with `show_no_activate` when opened by the hotkey (the user is typing elsewhere). Text, connected devices with their group, buttons **"Microphone settings"** (`OpenSettings{Microphones}` + bring the main window to the front) and **"Close"**. One instance; the hotkey focuses it (Task 7). The position is remembered (`WIN_MISSING_MIC`).
+- **Missing microphone** (§6.1): its own deferred viewport, shown with `show_no_activate` when opened by the hotkey (the user is typing elsewhere). Text, connected devices with their group, buttons **"Microphone settings"** (`OpenSettings{Microphones}` + bring the main window to the front) and **"Close"**. One instance; the hotkey focuses it (Task 7). The position is remembered (`WIN_MISSING_MIC`) from Task 18.
 - **Disk blocked** (§6.8a): the same pattern; text with the free space and the block value, **"Open working folder"**, **"Close"**.
 - **Notifications** (§6.7): Windows toast through WinRT (`windows` crate: `ToastNotificationManager::CreateToastNotifierWithId`), with an AppUserModelID registered per user under `HKCU\Software\Classes\AppUserModelId\ScribeHook` (DisplayName + icon path). If toasts fail (old build, policy), use a tray balloon (`Shell_NotifyIconW` `NIF_INFO`) and log once. Success notices only when `notify_on_success`. The low-space notice includes the archive size and an "Open archive" action (§6.8a). The failed reminder appears once per day while `overdue_failed > 0` (§6.2).
 ```rust
@@ -482,6 +482,8 @@ pub fn should_show(n: &Notice, notify_on_success: bool) -> bool
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commits: `Add missing-microphone and disk-blocked windows`, `Add toast notifications with tray balloon fallback`, `Add panic hook that logs and notifies`.
 
+**As built:** dialogs are immediate viewports drawn by `App::draw_dialogs` from `ui` (state stays on the UI thread), held in `Dialog<C> { content, hwnd, focus }`; `logic` sends `ViewportCommand::RequestPaintWhileHidden` to the root while one is open, because eframe skips `ui` while the root is hidden (the app in the tray). A dialog is built hidden and not activated (`dialog_builder`); `Dialog::place` finds it by its translated caption (`T::MissingMicTitle`, `T::DiskBlockedTitle`) and shows it with `show_no_activate`, or brings it to the front when `focus` is set. New effects: `Effect::CloseMissingMic` (a preferred microphone appeared; the controller already cleared its flag) and `Effect::ShowDiskBlocked { free, block }`; a second `ShowDiskBlocked` updates the open window and focuses it. The `Notice` enum has no `Retrying` (a retry never notifies: the tray shows it, and offline a notice per retry would never stop) and adds `ArchiveFailed` (§6.8a archiving warning) and `WorkDirFallback`; `Notice::from_worker` maps pipeline events, `From<controller::Notice>` the controller's; texts live in the catalogs (`Catalog::notice`), `notify::render` forwards. The `Notifier` thread (`notify`) registers the AppUserModelID (`HKCU\Software\Classes\AppUserModelId\ScribeHook`, `DisplayName` only: no `IconUri` until an icon file ships), fills `DiskLow`'s archive size with `archive::total_bytes` and adds an "Open archive" button (a `file:` URI, protocol activation, so it works after the app has closed), and shows toasts until one fails, tray balloons from then on (logged once; `Ok` from the toast API does not mean it was seen: Focus Assist and disabled notifications are the user's choice). The balloon target is found by probing tray-icon's ids 1..=32 on `TrayIcon::window_handle()` with an empty `NIM_MODIFY`, not `with_guid` (a GUID ties the icon to one exe path; a moved exe would lose its icon); this relies on tray-icon's per-window numbering. `App::quit` drains the notifier for up to `NOTIFY_DRAIN` (2 s) before the tray goes. The panic hook logs the thread and location only, never the message (an `unwrap`/`expect` can quote a path, a response or note text), tells the user once per run on the panicking thread (`TOLD`; the process may end before another thread would), then runs the default hook; it is armed by `panic::arm` (statics `TARGET`, `LANG` instead of a late-bound sender), which also registers the app id. The Panic text says the app may stop working, not that it closed (a helper-thread panic does not end the process). Startup notices (`SettingsRecovered`, `WorkDirFallback`) travel in `Startup.notices`. Window positions are Task 18.
+
 ---
 
 ### Task 17: Single instance, autostart, close and quit semantics
@@ -495,6 +497,8 @@ pub fn should_show(n: &Notice, notify_on_success: bool) -> bool
 **From Task 14:** a running transcription test is not work: quitting during one needs no confirmation (`Effect::Exit` already discards the test recording and cancels its upload).
 
 **From Task 15:** the quit confirmation text is `i18n::confirm_text(lang, ConfirmAction::QuitWithWork { pending, recording })`; the General tab saves `autostart`, `start_minimized`, `close_to_tray` (read them from `main.draft.base()`). A quit while `App::relocation` is `Moving` must wait for the reply (the controller thread is moving the queue).
+
+**From Task 16:** the quit paths end in `App::quit`, which already drains the notifier (a `RecordingInterrupted` queued with `CompleteJob, Notify, Exit` is still shown); keep that order (notifier before the tray). A second instance exits before `panic::install` and shows no notice.
 
 ```rust
 // instance.rs — §6.7
@@ -520,6 +524,8 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 **From Task 12:** `persist_saved` must keep the merged microphone entries (newly seen devices, new names) that the Microphones tab put into the draft base, so the file and `Draft::base` do not diverge; writing them is one more reason to call it.
 
+**From Task 16:** the missing-microphone window is a `Dialog` in `App`: restore its rect in `Dialog::place` (`placement::set_rect` before `show_no_activate`, while `hwnd` is first found), poll `window_rect(hwnd)` while it is open, and save the last rect when it closes (the window is gone afterwards) and on exit while it is open. The disk-blocked window keeps its default place.
+
 - Widget, main window (position + size + last tab) and missing-mic window: on show → `placement::restore` (physical pixels + monitor id, §6.7), applied with `placement::set_rect` before the first show (not eframe's logical `with_position`); the value saved is `placement::current_placement`. On move/resize end (the main pump polls `widget::take_move_ended()`; for the main and missing-mic windows it compares `placement::window_rect` with the last value each tick) → `Debouncer` → write into `Settings::windows` and save (through the same save path as the settings window, so a dirty draft is never overwritten: placement saves touch only `windows` and `main_tab` of the **saved** settings, and the draft rebases).
 - Also save on exit. Tray "Reset widget position" → remove `WIN_WIDGET` and move the widget to `widget_default`.
 - [ ] **Step 1:** Tests: `placement_save_does_not_clobber_draft` (draft has an unsaved hotkey change; a placement save keeps both); `reset_widget_removes_saved_position`.
@@ -533,6 +539,8 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 **Files:** Create `runtime/disk.rs`; Modify `runtime/control.rs`, `runtime/snapshot.rs`; Test unit tests in `runtime/disk.rs`, `tests/runtime.rs`
 
 **From Task 9:** remove `mod probe` and the `--probe` branch from `main.rs`. **From Task 10:** add `disk: DiskStatus` and `overdue_failed: usize` to `UiSnapshot` and read them in `App::sync_tray` (same lock as phase and queue) in place of `NO_DISK_CHECK_YET` / `NO_OVERDUE_FAILED_YET`. **From Task 11:** periodic validation results go to both `UiSnapshot.problems` and `MainWindow::set_problems` (when the draft is clean); `open_main_window` triggers a fresh validation. **From Task 14:** at startup (single instance, so no test runs) delete leftover `scribehook-test-*` folders in the temp directory: a quit or crash during a transcription test can leave one behind. **From Task 15:** the periodic checks read `disk.warn_bytes`, `disk.block`, `quality`, `max_recording_min` and `failed_reminder_days` from the live `controller.settings()` (saves arrive as `ControlMsg::Settings`), never from the startup settings; the low-space notice can give the archive size with `archive::total_bytes`.
+
+**From Task 16:** periodic notices need a path to the UI: `Effect::Notify` carries `controller::Notice`, which has no `FailedOverdue`; add `controller::Notice::FailedOverdue { n }` (mapped in `From<controller::Notice>`) or a `UiEvent::Notice(notify::Notice)`. The once-a-day limit is per run unless stored. `DiskLow` from the periodic check goes through the same path (the notifier adds the archive size).
 
 - Disk checks (§6.8a): at startup, before each recording (Task 7), every 30 s while recording (the recorder already guards every 5 s; the 30 s check updates the tray/warn state), every 5 min while the queue is not empty, for each volume that holds the work folder or the archive. The schedule is a pure `DiskSchedule::next(now, recording, queue_nonempty)` in `runtime/disk.rs`; periodic results go straight to `UiSnapshot.disk` and the tray warn state, never through `Input::FreeBytes` (the controller ignores it outside `Checking`). A `Block` while recording is only displayed: the recorder already ends the recording. `DiskLow` toasts from periodic checks are rate-limited (once per day).
 - Failed reminder (§6.2): `retention::overdue_failed(jobs, now, failed_reminder_days)` → tray Warning + one notice per day.
@@ -548,6 +556,8 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 **Files:** Create `crates/scribehook-app/src/theme/palettes.rs`, `win/system_theme.rs` (turn `theme.rs` into `theme/mod.rs`); Modify core `settings.rs` (+ migration test), `ui/tab_general.rs`, `app.rs`, `tray.rs`, `i18n/{mod,en,pl}.rs`; Test unit tests in `theme`, core settings tests
 
 **From Task 11:** add `theme: bool` to `Applied`/`changes` and act on it in `save_settings` (`Theme::apply`, widget alpha).
+
+**From Task 16:** the two dialogs take their colors from the global style (`disk_blocked::draw` has no `theme` argument; `missing_mic::draw` uses `theme.muted_text`); check both in every palette.
 
 **Interfaces — Produces:**
 ```rust
@@ -577,6 +587,8 @@ pub fn system_prefers_dark() -> bool   // HKCU\Software\Microsoft\Windows\Curren
 
 **Files:** Modify `README.md`, `docs/manual-checks.md` (new section "Desktop app")
 
+**From Task 16:** the README's removal section names what stays after deleting the folder: the toast registration `HKCU\Software\Classes\AppUserModelId\ScribeHook` (`reg delete` it), besides `%LOCALAPPDATA%\ScribeHook` and the Credential Manager entries. Manual checks: the missing-microphone and disk-blocked windows open from the tray (main window hidden) without taking focus, in the UI language; a toast for a delivery (with the option on), a failure, a low-space warning with "Open archive"; a forced panic (debug build) logs location only and shows one notice.
+
 - README: install (unzip → run), first run, the SmartScreen warning for an unsigned exe (§8a), the hotkey, the tray, where data lives, how to verify the HMAC signature in n8n (§6.4), uninstall (turn off autostart, delete `%LOCALAPPDATA%\ScribeHook` and the Credential Manager entries `ScribeHook:*`).
 - Manual checks, desktop app (each with the expected result):
   - **D1** Hotkey while typing in Notepad → widget, no lost keys. **D2** Click Stop & send / Discard while typing → Notepad keeps focus. **D3** Drag the widget while typing → it moves, Notepad keeps focus. **D4** Widget not in the taskbar or Alt+Tab.
@@ -599,6 +611,8 @@ pub fn system_prefers_dark() -> bool   // HKCU\Software\Microsoft\Windows\Curren
 ### Task 21: CI, release workflow, CHANGELOG, version 1.0.0 (spec §8a)
 
 **Files:** Create `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `CHANGELOG.md`, `LICENSE` (license is the user's choice: **ask before this task**), `.cargo/config.toml` (`[target.x86_64-pc-windows-msvc] rustflags = ["-C", "target-feature=+crt-static"]`); Modify root `Cargo.toml` (version)
+
+**From Task 16:** if a package or installer is ever added, it removes `HKCU\Software\Classes\AppUserModelId\ScribeHook` on uninstall and can ship an icon for its `IconUri`.
 
 - `ci.yml` (push + pull_request, `windows-latest`): toolchain from `rust-toolchain.toml`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (hardware/Credential-Manager tests stay `#[ignore]`d); the "colors only in theme.rs" grep check from Task 5 (`Color32::(from_|[A-Z]{3,})` outside `theme.rs`, `TRANSPARENT` allowed). Cache `~/.cargo` and `target` (`Swatinem/rust-cache`), and pin actions by version.
 - `release.yml` (tag `v*`): fail unless the tag equals `v` + the workspace version (read with `cargo metadata`); `cargo build --release -p scribehook-app --target x86_64-pc-windows-msvc`; package `ScribeHook-X.Y.Z-windows-x64.zip` (`scribehook.exe`, `README.md`, `LICENSE`, the CHANGELOG section of that version) + `.sha256`; create the GitHub Release with the CHANGELOG section as notes (`gh release create`). No secrets or personal settings in the package (§8a).
