@@ -196,7 +196,7 @@ pub struct Debouncer; impl Debouncer { pub fn new(delay: Duration) -> Self; pub 
 
 ---
 
-### Task 7: Controller state machine (pure, the heart of the app)
+### Task 7: Controller state machine (pure, the heart of the app) — 🔄 in progress on `feat/desktop`
 
 **Files:** Create `crates/scribehook-app/src/controller/mod.rs`, `controller/state.rs`; Test `crates/scribehook-app/tests/controller.rs` (+ `src/lib.rs` exposing testable modules; the binary stays thin)
 
