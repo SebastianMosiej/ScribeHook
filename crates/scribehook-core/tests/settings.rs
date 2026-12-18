@@ -98,3 +98,69 @@ fn quality_rates() {
     assert_eq!(Quality::Khz24.bytes_per_min(), 2_880_000);
     assert_eq!(Quality::Khz48.bytes_per_min(), 5_760_000);
 }
+
+#[test]
+fn empty_file_loads_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, "  \n").unwrap();
+    assert_eq!(load(&path).unwrap(), Settings::default());
+    std::fs::write(&path, "").unwrap();
+    assert_eq!(load(&path).unwrap(), Settings::default());
+}
+
+#[test]
+fn truncated_json_is_err_in_strict_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, r#"{"schema_version":1,"hotk"#).unwrap();
+    assert!(matches!(load(&path), Err(SettingsError::Json(_))));
+}
+
+#[test]
+fn load_or_recover_backs_up_corrupt_file_and_returns_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let bad = br#"{"schema_version":1,"hotk"#;
+    std::fs::write(&path, bad).unwrap();
+    let (s, backup) = load_or_recover(&path).unwrap();
+    assert_eq!(s, Settings::default());
+    let backup = backup.expect("backup path");
+    assert_eq!(backup.parent(), path.parent());
+    let name = backup.file_name().unwrap().to_string_lossy().into_owned();
+    let suffix = name.strip_prefix("settings.json.corrupt-").expect(&name);
+    assert_eq!(suffix.len(), 15);
+    assert_eq!(suffix.as_bytes()[8], b'-');
+    assert!(
+        suffix
+            .chars()
+            .filter(|c| *c != '-')
+            .all(|c| c.is_ascii_digit())
+    );
+    assert_eq!(std::fs::read(&backup).unwrap(), bad);
+    assert!(!path.exists());
+}
+
+#[test]
+fn load_or_recover_ok_file_returns_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let missing = load_or_recover(&path).unwrap();
+    assert_eq!(missing, (Settings::default(), None));
+    let s = Settings {
+        hotkey: "F13".into(),
+        ..Settings::default()
+    };
+    save(&path, &s).unwrap();
+    assert_eq!(load_or_recover(&path).unwrap(), (s, None));
+}
+
+#[test]
+fn failed_save_removes_tmp_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::create_dir(&path).unwrap(); // rename onto a directory fails
+    assert!(save(&path, &Settings::default()).is_err());
+    let tmp = dir.path().join("settings.json.tmp");
+    assert!(!tmp.exists());
+}

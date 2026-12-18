@@ -169,18 +169,66 @@ fn migrate(value: serde_json::Value) -> serde_json::Value {
     value
 }
 
-/// Loads settings; a missing file yields defaults.
+/// Loads settings strictly. A missing, empty or whitespace-only file yields
+/// defaults; invalid JSON is an error (see [`load_or_recover`]).
 pub fn load(path: &Path) -> Result<Settings, SettingsError> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
         Err(e) => return Err(e.into()),
     };
+    if text.trim().is_empty() {
+        return Ok(Settings::default());
+    }
     let value = migrate(serde_json::from_str(&text)?);
     Ok(serde_json::from_value(value)?)
 }
 
-/// Saves atomically: writes `<path>.tmp`, then renames over `path`.
+/// Like [`load`], but on a JSON error renames the bad file to
+/// `<file name>.corrupt-<YYYYMMDD-HHMMSS>` (UTC, same directory, never deleted)
+/// and returns defaults plus the backup path.
+pub fn load_or_recover(path: &Path) -> Result<(Settings, Option<PathBuf>), SettingsError> {
+    match load(path) {
+        Ok(s) => Ok((s, None)),
+        Err(SettingsError::Json(_)) => {
+            let mut name = path.file_name().unwrap_or_default().to_owned();
+            name.push(format!(".corrupt-{}", utc_stamp()));
+            let backup = path.with_file_name(name);
+            std::fs::rename(path, &backup)?;
+            Ok((Settings::default(), Some(backup)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Current UTC time as `YYYYMMDD-HHMMSS`.
+fn utc_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Civil-from-days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}{m:02}{d:02}-{:02}{:02}{:02}",
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60
+    )
+}
+
+/// Saves atomically and durably: writes and fsyncs `<path>.tmp`, then renames
+/// over `path` (retrying transient `PermissionDenied`). The tmp file is removed
+/// on failure.
 pub fn save(path: &Path, s: &Settings) -> Result<(), SettingsError> {
     let json = serde_json::to_string_pretty(s)?;
     let mut tmp = path.as_os_str().to_owned();
@@ -189,9 +237,29 @@ pub fn save(path: &Path, s: &Settings) -> Result<(), SettingsError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    let result = write_and_rename(&tmp, path, json.as_bytes());
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(result?)
+}
+
+fn write_and_rename(tmp: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    let mut attempt = 1;
+    loop {
+        match std::fs::rename(tmp, path) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 5 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            other => return other,
+        }
+    }
 }
 
 /// `%LOCALAPPDATA%\ScribeHook`, falling back to the temp dir if unset.
