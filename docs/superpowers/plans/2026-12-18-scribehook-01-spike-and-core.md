@@ -138,7 +138,7 @@ pub fn free_bytes(p:&Path) -> std::io::Result<u64> // GetDiskFreeSpaceExW on the
 
 ---
 
-### Task 4: Settings validation (all problems at once)
+### Task 4: Settings validation (all problems at once) — ✅ done: `c08dd58`, `1247bca` on `feat/core`
 
 **Files:** Create `src/validate.rs`; Test `tests/validate.rs`
 
@@ -146,6 +146,7 @@ pub fn free_bytes(p:&Path) -> std::io::Result<u64> // GetDiskFreeSpaceExW on the
 ```rust
 pub enum Severity { Error, Warning }      // Error blocks recording
 pub enum Problem {
+  SecretStoreUnavailable,   // added in review: a failing Credential Manager is not reported as "missing"
   ApiKeyMissing, WebhookUrlMissing, WebhookUrlInvalid, WebhookUrlInsecureHttp,
   NoPreferredMicrophone, MaxRecordingZero,
   WorkDirNotWritable, WorkDirNetwork, WorkDirCloudSynced,
@@ -154,10 +155,11 @@ pub enum Problem {
 }
 impl Problem { pub fn severity(&self) -> Severity }   // ONE match = the severity table
 pub fn validate(s:&Settings, secrets:&dyn SecretStore, fs:&dyn FsProbe) -> Vec<Problem>
+pub fn has_errors(problems:&[Problem]) -> bool   // "can I record?" — the single predicate for worker, CLI and UI
 ```
 Severity table: Warning = `WebhookUrlInsecureHttp, WorkDirCloudSynced, ArchiveDirNetwork, ArchiveDirCloudSynced, ArchiveUnbounded`; all others Error. Archive checks only when `archive.enabled`. URL valid = parses and scheme http/https.
-- [ ] **Step 1:** Tests with `MemoryStore` + a fake `FsProbe`: `fresh_install_reports_every_problem_at_once` (no secrets, no mics → contains exactly `ApiKeyMissing, WebhookUrlMissing, NoPreferredMicrophone`, in that order); `complete_config_has_no_problems`; `http_url_is_warning_only`; `ftp_url_invalid`; `network_work_dir_is_error_network_archive_is_warning`; `archive_both_limits_zero_warns`; `warn_must_exceed_block` (warn 300_000_000, Fixed 500_000_000 → `WarnNotAboveBlock{warn:300_000_000, block:500_000_000}`); `neutral_and_blocked_only_means_no_preferred`.
-- [ ] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add settings validation that reports all problems at once`.
+- [x] **Step 1:** Tests with `MemoryStore` + a fake `FsProbe`: `fresh_install_reports_every_problem_at_once` (no secrets, no mics → contains exactly `ApiKeyMissing, WebhookUrlMissing, NoPreferredMicrophone`, in that order); `complete_config_has_no_problems`; `http_url_is_warning_only`; `ftp_url_invalid`; `network_work_dir_is_error_network_archive_is_warning`; `archive_both_limits_zero_warns`; `warn_must_exceed_block` (warn 300_000_000, Fixed 500_000_000 → `WarnNotAboveBlock{warn:300_000_000, block:500_000_000}`); `neutral_and_blocked_only_means_no_preferred`.
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5:** Commit `Add settings validation that reports all problems at once`.
 
 ---
 
