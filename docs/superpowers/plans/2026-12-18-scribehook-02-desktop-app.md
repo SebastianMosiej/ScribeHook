@@ -567,7 +567,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 ---
 
-### Task 19: Background checks and housekeeping — 🔄 in progress on `feat/desktop`
+### Task 19: Background checks and housekeeping — ✅ done: `f408441`, `c3d7983`, `800abe6`, `fdebae2`, `54a31e5` on `feat/desktop`
 
 **Files:** Create `runtime/disk.rs`; Modify `runtime/control.rs`, `runtime/snapshot.rs`; Test unit tests in `runtime/disk.rs`, `tests/runtime.rs`
 
@@ -580,9 +580,9 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 - Disk checks (§6.8a): at startup, before each recording (Task 7), every 30 s while recording (the recorder already guards every 5 s; the 30 s check updates the tray/warn state), every 5 min while the queue is not empty, for each volume that holds the work folder or the archive. The schedule is a pure `DiskSchedule::next(now, recording, queue_nonempty)` in `runtime/disk.rs`; periodic results go straight to `UiSnapshot.disk` and the tray warn state, never through `Input::FreeBytes` (the controller ignores it outside `Checking`). A `Block` while recording is only displayed: the recorder already ends the recording. `DiskLow` toasts from periodic checks are rate-limited (once per day).
 - Failed reminder (§6.2): `retention::overdue_failed(jobs, now, failed_reminder_days)` → tray Warning + one notice per day.
 - Remove the `--probe` code from Task 1 (`src/probe.rs` and the `--probe` branch in `main.rs`).
-- [ ] **Step 1:** Tests: `disk_checks_follow_schedule` (in `runtime/disk.rs`; fake clock: the effects at 0, 30 s while live; 5 min with a pending queue; none while idle with an empty queue); `failed_reminder_once_per_day`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** Commit `Add periodic disk checks and the failed-job reminder`.
+- [x] **Step 1:** Tests: `disk_checks_follow_schedule` (in `runtime/disk.rs`; fake clock: the effects at 0, 30 s while live; 5 min with a pending queue; none while idle with an empty queue); `failed_reminder_once_per_day`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5:** Commit `Add periodic disk checks and the failed-job reminder`.
 
 **As built (Task 19):**
 - Commits: `Add periodic disk checks and the failed-job reminder`, `Delete leftover transcription-test folders at startup`, `Remove the --probe dev tool` and `Check the saved settings again every five minutes`, plus the review fixes.
@@ -642,10 +642,10 @@ pub fn system_prefers_dark() -> bool   // HKCU\Software\Microsoft\Windows\Curren
 - `Theme::apply` picks egui's light or dark base visuals by `is_dark()` (it now always uses dark).
 - Following the system: the app reads `system_prefers_dark()` at startup and then from `App::logic` at most once a second (the Task 10 pump keeps `logic` running), and on a change: `Theme::apply`, `win_widget::set_alpha` with the new `widget_alpha`, widget repainted; the tray follows by itself (`Tray::sync` redraws when the icon colors change). `App.theme` becomes mutable, and the widget closure (which copies `theme` when declared) picks it up on the next declaration.
 - General tab: "Theme" with **Follow system** (two pickers: "Light mode" and "Dark mode", each listing every theme, light themes first; defaults the built-in pair) or **Fixed** (one picker). Theme names are proper names and are not translated; the labels are (new i18n keys).
-- [ ] **Step 1:** Tests: `every_theme_meets_contrast_and_status_distance` (the Task 5 checks over every `ThemeId`, incl. the selection stroke); `light_themes_are_light_and_dark_themes_dark` (`is_dark()` matches the id's name and background luminance); `resolve_follows_system_and_fixed` (table); `apply_uses_light_base_for_light_themes`; core `theme_choice_default_and_round_trip` (missing field → default, both variants serialize and load back); `theme_picker_labels_in_both_languages`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** Manual (added to `docs/manual-checks.md` as part of Task 20): switch Windows between light and dark mode while the app runs → windows, widget and tray follow within a second; Fixed ignores the switch; the choice survives a restart.
-- [ ] **Step 6:** Commits: `Add theme palettes and a light default theme`, `Follow the Windows light or dark mode`, `Add the theme picker to the general tab`.
+- [x] **Step 1:** Tests: `every_theme_meets_contrast_and_status_distance` (the Task 5 checks over every `ThemeId`, incl. the selection stroke); `light_themes_are_light_and_dark_themes_dark` (`is_dark()` matches the id's name and background luminance); `resolve_follows_system_and_fixed` (table); `apply_uses_light_base_for_light_themes`; core `theme_choice_default_and_round_trip` (missing field → default, both variants serialize and load back); `theme_picker_labels_in_both_languages`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5:** Manual (added to `docs/manual-checks.md` as part of Task 20): switch Windows between light and dark mode while the app runs → windows, widget and tray follow within a second; Fixed ignores the switch; the choice survives a restart.
+- [x] **Step 6:** Commits: `Add theme palettes and a light default theme`, `Follow the Windows light or dark mode`, `Add the theme picker to the general tab`.
 
 ---
 
