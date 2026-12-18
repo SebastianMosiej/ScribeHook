@@ -1,0 +1,219 @@
+//! The controller thread: effects executed against a fake microphone, a real job store and
+//! a pipeline channel without a worker.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::Receiver;
+use scribehook_app::controller::{Effect, Input};
+use scribehook_app::runtime::control::{ControlDeps, ControlMsg, ControlThread};
+use scribehook_app::runtime::pipeline_host::{PipelineCommand, PipelineStatus};
+use scribehook_app::runtime::snapshot::{RecPhaseView, UiSnapshot};
+use scribehook_core::audio::capture::{CaptureFormat, CaptureSource, ReadOutcome};
+use scribehook_core::audio::recorder::spawn_recorder;
+use scribehook_core::audio::{AudioError, DeviceInfo};
+use scribehook_core::clock::SystemClock;
+use scribehook_core::jobs::JobState;
+use scribehook_core::jobs::store::JobStore;
+use scribehook_core::pipeline::QueueSummary;
+use scribehook_core::settings::{MicEntry, MicGroup, Settings};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+/// A microphone that always has audio: 10 ms of 16 kHz mono per read.
+struct AlwaysOn;
+
+impl CaptureSource for AlwaysOn {
+    fn open(&mut self, _: &str) -> Result<(), AudioError> {
+        Ok(())
+    }
+    fn start(&mut self) -> Result<CaptureFormat, AudioError> {
+        Ok(CaptureFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        })
+    }
+    fn read(&mut self, out: &mut Vec<f32>) -> Result<ReadOutcome, AudioError> {
+        std::thread::sleep(Duration::from_millis(10));
+        out.extend(std::iter::repeat_n(0.25, 160));
+        Ok(ReadOutcome::Data)
+    }
+    fn stop(&mut self) {}
+    fn device_name(&self) -> String {
+        "Fake Mic".into()
+    }
+}
+
+fn devices() -> Result<Vec<DeviceInfo>, AudioError> {
+    Ok(vec![DeviceInfo {
+        id: "fake".into(),
+        name: "Fake Mic".into(),
+    }])
+}
+
+fn plenty(_: &Path) -> io::Result<u64> {
+    Ok(1 << 40)
+}
+
+fn settings() -> Settings {
+    Settings {
+        microphones: vec![MicEntry {
+            id: "fake".into(),
+            last_name: "Fake Mic".into(),
+            group: MicGroup::Preferred,
+        }],
+        ..Settings::default()
+    }
+}
+
+struct Rig {
+    dir: tempfile::TempDir,
+    control: ControlThread,
+    ui: Receiver<Effect>,
+    pipeline: UnboundedReceiver<PipelineCommand>,
+    snapshot: Arc<RwLock<UiSnapshot>>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui_tx, ui) = crossbeam_channel::unbounded();
+        let (pipe_tx, pipeline) = tokio::sync::mpsc::unbounded_channel();
+        let (_dev_tx, dev_rx) = crossbeam_channel::unbounded();
+        let snapshot = Arc::new(RwLock::new(UiSnapshot::default()));
+        let control = ControlThread::spawn(ControlDeps {
+            settings: settings(),
+            problems: Vec::new(),
+            store: JobStore::open(&dir.path().join("jobs")).unwrap(),
+            recorder: spawn_recorder(Box::new(AlwaysOn)),
+            device_changes: dev_rx,
+            pipeline: pipe_tx,
+            clock: Arc::new(SystemClock),
+            list_devices: devices,
+            free_bytes: plenty,
+            snapshot: snapshot.clone(),
+            ui: Box::new(move |e| {
+                let _ = ui_tx.send(e);
+            }),
+            repaint: Box::new(|| {}),
+        });
+        Self {
+            dir,
+            control,
+            ui,
+            pipeline,
+            snapshot,
+        }
+    }
+
+    fn input(&self, i: Input) {
+        self.control.send(ControlMsg::Input(i));
+    }
+
+    fn wait_ui(&self, want: &Effect) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.ui.recv_timeout(left) {
+                Ok(e) if &e == want => return,
+                Ok(_) => {}
+                Err(_) => panic!("no {want:?}"),
+            }
+        }
+    }
+
+    fn wait_snapshot(&self, pred: impl Fn(&UiSnapshot) -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !pred(&self.snapshot.read().unwrap()) {
+            assert!(Instant::now() < deadline, "snapshot never matched");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn next_command(&mut self) -> PipelineCommand {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Ok(c) = self.pipeline.try_recv() {
+                return c;
+            }
+            assert!(Instant::now() < deadline, "no pipeline command");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn jobs_in(&self, root: &Path) -> usize {
+        JobStore::open(root).unwrap().load_all().unwrap().len()
+    }
+}
+
+fn recording(s: &UiSnapshot) -> bool {
+    matches!(s.phase, RecPhaseView::Recording { .. })
+}
+
+#[test]
+fn hotkey_records_and_enqueues_the_job() {
+    let mut rig = Rig::new();
+    rig.input(Input::Hotkey);
+    rig.wait_ui(&Effect::ShowWidget);
+    rig.wait_snapshot(recording);
+    std::thread::sleep(Duration::from_millis(200));
+    rig.input(Input::Hotkey);
+    let PipelineCommand::Enqueue(job) = rig.next_command() else {
+        panic!("expected Enqueue");
+    };
+    assert_eq!(job.state, JobState::Recorded);
+    assert!(job.duration_ms > 0);
+    assert_eq!(job.device_name, "Fake Mic");
+    let store = JobStore::open(&rig.dir.path().join("jobs")).unwrap();
+    assert!(store.audio_path(job.id).exists());
+    rig.wait_snapshot(|s| s.phase == RecPhaseView::Saved);
+}
+
+#[test]
+fn discard_removes_the_job_directory() {
+    let rig = Rig::new();
+    rig.input(Input::Hotkey);
+    rig.wait_snapshot(recording);
+    rig.input(Input::WidgetDiscard);
+    rig.wait_ui(&Effect::HideWidget);
+    rig.wait_snapshot(|s| s.phase == RecPhaseView::Idle);
+    // The recorder deletes its WAV on its own thread; the directory follows.
+    let jobs = rig.dir.path().join("jobs");
+    let deadline = Instant::now() + WAIT;
+    while std::fs::read_dir(&jobs).unwrap().next().is_some() {
+        assert!(Instant::now() < deadline, "job directory never removed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn pipeline_status_fills_the_snapshot_and_retargets_new_jobs() {
+    let mut rig = Rig::new();
+    let moved: PathBuf = rig.dir.path().join("moved");
+    rig.control.send(ControlMsg::Pipeline(PipelineStatus {
+        summary: QueueSummary {
+            pending: 2,
+            ..QueueSummary::default()
+        },
+        jobs: Vec::new(),
+        store_root: moved.clone(),
+        events: Vec::new(),
+    }));
+    rig.wait_snapshot(|s| s.queue.pending == 2);
+    rig.input(Input::Hotkey);
+    rig.wait_snapshot(recording);
+    assert_eq!(rig.jobs_in(&moved), 1);
+    rig.input(Input::Hotkey);
+    assert!(matches!(rig.next_command(), PipelineCommand::Enqueue(_)));
+}
+
+#[test]
+fn quit_when_idle_exits_and_ends_the_thread() {
+    let rig = Rig::new();
+    rig.input(Input::Quit);
+    rig.wait_ui(&Effect::Exit);
+    rig.control.join();
+}

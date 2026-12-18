@@ -15,7 +15,7 @@ eframe = { version = "0.38.1", default-features = false, features = ["glow", "de
 tray-icon = "0.28.0"
 global-hotkey = "0.11.0"
 scribehook-core = { path = "../scribehook-core" }
-chrono = { workspace = true }
+chrono = { workspace = true, features = ["clock"] }
 crossbeam-channel = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
 tracing = { workspace = true }
@@ -30,7 +30,6 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 async-trait = "0.1"
-chrono = { workspace = true, features = ["clock"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 wiremock = "0.6"
