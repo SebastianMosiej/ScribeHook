@@ -27,7 +27,8 @@ use scribehook_core::paths::{FsProbe, RealFsProbe, default_log_dir, default_work
 use scribehook_core::pipeline::{QueueSummary, WorkerDeps};
 use scribehook_core::secrets::{KeyringStore, SecretKey, SecretStore};
 use scribehook_core::settings::{
-    MainTab, MicGroup, Settings, SettingsError, load_or_recover, settings_path,
+    MainTab, MicGroup, Settings, SettingsError, WIN_MAIN, WIN_MISSING_MIC, WIN_WIDGET,
+    WindowPlacement, load_or_recover, settings_path,
 };
 use scribehook_core::sink::SettingsSinkResolver;
 use scribehook_core::transcribe::Transcriber;
@@ -140,11 +141,21 @@ impl<C> Dialog<C> {
 
     /// Finds the window once and shows it without taking focus (the user may be typing
     /// elsewhere); later brings it to the front when asked.
-    fn place(&mut self, ctx: &egui::Context, title: &str) {
+    fn place(&mut self, ctx: &egui::Context, title: &str, saved: Option<&WindowPlacement>) {
         if self.hwnd.is_none() {
             self.hwnd = win::find_own_window(title);
             match self.hwnd {
-                Some(h) => win::show_no_activate(h),
+                Some(h) => {
+                    // Before it is first shown, at its saved place when that still fits.
+                    if let Some(cur) = placement::window_rect(h) {
+                        let size = (cur.w.max(0) as u32, cur.h.max(0) as u32);
+                        let rect = placement::restore(saved, size, &placement::monitors(), cur);
+                        if rect != cur {
+                            placement::set_rect(h, rect, false);
+                        }
+                    }
+                    win::show_no_activate(h);
+                }
                 // The window is created during this pass: look again in the next one.
                 None => ctx.request_repaint(),
             }
@@ -399,6 +410,12 @@ struct App {
     /// Quit once the running queue move has answered (the controller thread is busy
     /// with it).
     quit_after_move: bool,
+    /// Where the remembered windows are; saved when they stop moving.
+    placements: placement::Tracker,
+    /// The main window was put at its saved place (its position is tracked from then).
+    root_placed: bool,
+    /// The tab last seen, to notice a change of tab (saved with the placements).
+    last_tab: MainTab,
 }
 
 impl App {
@@ -449,6 +466,7 @@ impl App {
             .inspect_err(|e| tracing::error!(kind = ?e.kind(), "notifications unavailable"))
             .ok();
 
+        let main_tab = s.settings.main_tab;
         let main = MainWindow::new(
             s.settings.clone(),
             s.problems.clone(),
@@ -520,6 +538,9 @@ impl App {
             disk_blocked: None,
             quit_ask: None,
             quit_after_move: false,
+            placements: placement::Tracker::default(),
+            root_placed: false,
+            last_tab: main_tab,
         };
         for n in s.notices {
             app.notify(n);
@@ -573,7 +594,7 @@ impl App {
             return;
         };
         win_widget::prepare_widget(h, self.theme.widget_alpha);
-        place_widget_default(h);
+        place_widget(h, self.main.draft.base().windows.get(WIN_WIDGET));
         self.widget = Some(h);
     }
 
@@ -597,6 +618,9 @@ impl App {
     /// come back from, otherwise a quit.
     fn on_close(&mut self) {
         if self.main.draft.base().close_to_tray && self.tray.is_some() {
+            // Read while it can be seen, saved now: the app may stay in the tray for days.
+            self.observe_windows(Instant::now());
+            self.save_placements(true);
             if let Some(h) = self.root() {
                 win::hide(h);
             }
@@ -842,8 +866,12 @@ impl App {
             MenuId::OpenLog => win::open_folder(&default_log_dir()),
             MenuId::ResetWidget => {
                 if let Some(h) = self.widget {
-                    place_widget_default(h);
+                    place_widget(h, None);
                 }
+                self.placements.forget(WIN_WIDGET);
+                self.persist_saved(|s| {
+                    s.windows.remove(WIN_WIDGET);
+                });
             }
             MenuId::Quit => self.request_quit(),
             // Sent to the controller by the menu handler.
@@ -871,7 +899,8 @@ impl App {
             }
         }
         if let Some(d) = &mut self.missing_mic {
-            d.place(ctx, mic_title);
+            let saved = self.main.draft.base().windows.get(WIN_MISSING_MIC).cloned();
+            d.place(ctx, mic_title, saved.as_ref());
         }
         if let Some(d) = &self.disk_blocked {
             let (free, block) = d.content;
@@ -886,14 +915,93 @@ impl App {
             }
         }
         if let Some(d) = &mut self.disk_blocked {
-            d.place(ctx, disk_title);
+            d.place(ctx, disk_title, None);
+        }
+    }
+
+    /// Forgets the missing-microphone window, saving where it was first (its window is
+    /// gone afterwards).
+    fn drop_missing_mic(&mut self) {
+        self.observe_windows(Instant::now());
+        self.save_placements(true);
+        self.missing_mic = None;
+    }
+
+    /// Puts the main window at its saved place and size once, when it first shows (it
+    /// stays where eframe put it when the saved place no longer fits a monitor).
+    fn place_root(&mut self, h: Hwnd) {
+        if self.root_placed {
+            return;
+        }
+        self.root_placed = true;
+        let saved = self.main.draft.base().windows.get(WIN_MAIN).cloned();
+        if let (Some(saved), Some(cur)) = (saved, placement::window_rect(h)) {
+            let size = (saved.w, saved.h);
+            let rect = placement::restore(Some(&saved), size, &placement::monitors(), cur);
+            if rect != cur {
+                placement::set_rect(h, rect, true);
+            }
+        }
+    }
+
+    /// Notes where the remembered windows are now (the widget once a drag has ended) and
+    /// a change of tab.
+    fn observe_windows(&mut self, now: Instant) {
+        if let Some(h) = self.widget
+            && win_widget::take_move_ended()
+            && let Some(p) = placement::current_placement(h)
+        {
+            self.placements.observe(WIN_WIDGET, p, now);
+        }
+        if self.root_placed
+            && let Some(h) = self.root_hwnd
+            && let Some(p) = placement::current_placement(h)
+        {
+            self.placements.observe(WIN_MAIN, p, now);
+        }
+        if let Some(h) = self.missing_mic.as_ref().and_then(|d| d.hwnd)
+            && let Some(p) = placement::current_placement(h)
+        {
+            self.placements.observe(WIN_MISSING_MIC, p, now);
+        }
+        if self.main.tab != self.last_tab {
+            self.last_tab = self.main.tab;
+            self.placements.changed(now);
+        }
+    }
+
+    /// Saves the window placements and the last tab once they have been still long
+    /// enough, or at once with `flush`.
+    fn save_placements(&mut self, flush: bool) {
+        let Some(windows) = self.placements.take(Instant::now(), flush) else {
+            return;
+        };
+        let tab = self.main.tab;
+        self.persist_saved(move |s| {
+            s.windows.extend(windows.clone());
+            s.main_tab = tab;
+        });
+    }
+
+    /// Writes `edit` into the saved settings without touching the window's unsaved
+    /// edits (never over a settings file that could not be read).
+    fn persist_saved(&mut self, edit: impl Fn(&mut Settings)) {
+        if !self.save_allowed {
+            return;
+        }
+        if let Err(e) = draft::persist_saved(&mut self.main.draft, &self.settings_path, edit) {
+            let kind = match &e {
+                SettingsError::Io(e) => Some(e.kind()),
+                SettingsError::Json(_) => None,
+            };
+            tracing::warn!(?kind, "window positions not saved");
         }
     }
 
     /// Closes the missing-microphone window and tells the controller (every close path
     /// does, or the hotkey would only ever focus a window that is gone).
     fn close_missing_mic(&mut self) {
-        self.missing_mic = None;
+        self.drop_missing_mic();
         let _ = self
             .to_control
             .send(ControlMsg::Input(Input::MissingMicClosed));
@@ -949,6 +1057,7 @@ impl App {
         };
         match self.root() {
             Some(h) if win::is_visible(h) => {
+                self.place_root(h);
                 if self.show_root {
                     win::bring_to_front(h);
                 } else {
@@ -986,7 +1095,7 @@ impl App {
                 }
             }
             // The controller already counts it as closed.
-            UiEvent::Effect(Effect::CloseMissingMic) => self.missing_mic = None,
+            UiEvent::Effect(Effect::CloseMissingMic) => self.drop_missing_mic(),
             UiEvent::Effect(Effect::ShowDiskBlocked { free, block }) => {
                 match &mut self.disk_blocked {
                     // Already open (the hotkey again): new numbers, and to the front.
@@ -1020,6 +1129,8 @@ impl App {
         if let Some(c) = self.control.take() {
             c.join();
         }
+        self.observe_windows(Instant::now());
+        self.save_placements(true);
         if let Some(p) = self.pipeline.take() {
             p.shutdown();
         }
@@ -1053,11 +1164,14 @@ fn sync_autostart(enabled: bool) -> bool {
     result.is_ok()
 }
 
-/// Puts the widget in its default place: the primary work area's bottom-right corner.
-fn place_widget_default(h: Hwnd) {
+/// Puts the widget at `saved` when that still fits a monitor, otherwise in its default
+/// place: the primary work area's bottom-right corner.
+fn place_widget(h: Hwnd, saved: Option<&WindowPlacement>) {
     if let Some(r) = placement::window_rect(h) {
         let size = (r.w.max(0) as u32, r.h.max(0) as u32);
-        let place = placement::widget_default(placement::primary_work_area(), size, WIDGET_MARGIN);
+        let default =
+            placement::widget_default(placement::primary_work_area(), size, WIDGET_MARGIN);
+        let place = placement::restore(saved, size, &placement::monitors(), default);
         placement::set_rect(h, place, false);
     }
 }
@@ -1150,6 +1264,8 @@ impl eframe::App for App {
         }
         self.settle_root(ctx);
         self.track_root_visibility();
+        self.observe_windows(Instant::now());
+        self.save_placements(false);
         self.poll_relocation(ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

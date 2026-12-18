@@ -129,6 +129,25 @@ impl Draft {
     }
 }
 
+/// Writes `edit` into the saved settings at `path` and applies it to the draft as well,
+/// leaving the draft's own unsaved edits unsaved (for values saved outside Save: the last
+/// tab, window positions, newly seen microphones).
+///
+/// # Errors
+/// The file could not be written; the draft is then unchanged.
+pub fn persist_saved(
+    draft: &mut Draft,
+    path: &Path,
+    edit: impl Fn(&mut Settings),
+) -> Result<(), SettingsError> {
+    let mut saved = draft.base.clone();
+    edit(&mut saved);
+    settings::save(path, &saved)?;
+    draft.base = saved;
+    edit(&mut draft.settings);
+    Ok(())
+}
+
 /// The settings as the window edits them: the last tab and window positions are saved
 /// on their own (`Draft::rebase`) and never count as an edit.
 fn edited_part(s: &Settings) -> Settings {
@@ -265,6 +284,76 @@ mod tests {
 
     fn id() -> DestinationId {
         DestinationId::default_id()
+    }
+
+    fn placement(x: i32) -> settings::WindowPlacement {
+        settings::WindowPlacement {
+            x,
+            y: 20,
+            w: 300,
+            h: 200,
+            monitor: r"\\.\DISPLAY1".into(),
+        }
+    }
+
+    #[test]
+    fn placement_save_does_not_clobber_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut d = Draft::new(Settings::default());
+        d.settings.hotkey = "Ctrl+Alt+F9".into();
+        persist_saved(&mut d, &path, |s| {
+            s.windows.insert(settings::WIN_MAIN.into(), placement(10));
+        })
+        .unwrap();
+
+        let on_disk = settings::load(&path).unwrap();
+        assert_eq!(
+            on_disk.windows.get(settings::WIN_MAIN),
+            Some(&placement(10))
+        );
+        assert_eq!(
+            on_disk.hotkey,
+            Settings::default().hotkey,
+            "the edit stays unsaved"
+        );
+        assert_eq!(d.settings.hotkey, "Ctrl+Alt+F9");
+        assert!(d.is_dirty());
+        assert_eq!(
+            d.base().windows.get(settings::WIN_MAIN),
+            Some(&placement(10))
+        );
+        assert_eq!(
+            d.settings.windows.get(settings::WIN_MAIN),
+            Some(&placement(10))
+        );
+    }
+
+    #[test]
+    fn reset_widget_removes_saved_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut saved = Settings::default();
+        saved
+            .windows
+            .insert(settings::WIN_WIDGET.into(), placement(5));
+        saved
+            .windows
+            .insert(settings::WIN_MAIN.into(), placement(10));
+        let mut d = Draft::new(saved);
+        persist_saved(&mut d, &path, |s| {
+            s.windows.remove(settings::WIN_WIDGET);
+        })
+        .unwrap();
+
+        let on_disk = settings::load(&path).unwrap();
+        assert!(!on_disk.windows.contains_key(settings::WIN_WIDGET));
+        assert_eq!(
+            on_disk.windows.get(settings::WIN_MAIN),
+            Some(&placement(10))
+        );
+        assert!(!d.base().windows.contains_key(settings::WIN_WIDGET));
+        assert!(!d.is_dirty());
     }
 
     #[test]

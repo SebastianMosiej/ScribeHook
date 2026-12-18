@@ -3,7 +3,11 @@
 //! the app is per-monitor DPI aware, so call these only after the event loop exists
 //! (winit sets the awareness).
 
+use std::collections::BTreeMap;
+use std::time::Instant;
+
 use super::Hwnd;
+use crate::debounce::{Debouncer, SAVE_DELAY};
 use scribehook_core::settings::WindowPlacement;
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -11,7 +15,7 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowPlacement, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WINDOWPLACEMENT,
+    GetWindowRect, IsIconic, IsZoomed, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
 };
 use windows::core::BOOL;
 
@@ -182,16 +186,19 @@ pub fn primary_work_area() -> Rect {
     })
 }
 
-/// The window's normal (restored) rect: for a minimised or maximised window this is the
-/// rect it returns to, never the off-screen minimised position.
+/// The window's rect in screen pixels (what [`set_rect`] takes back); `None` while it is
+/// minimised or maximised: its place then is not one to remember. (The normal-position
+/// rect of `GetWindowPlacement` is in workspace coordinates for framed windows, which
+/// differ from screen coordinates by the taskbar.)
 pub fn window_rect(h: Hwnd) -> Option<Rect> {
-    let mut wp = WINDOWPLACEMENT {
-        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `wp` is a local with `length` set; a stale handle fails harmlessly.
-    unsafe { GetWindowPlacement(h.raw(), &mut wp) }.ok()?;
-    Some(Rect::from_win(wp.rcNormalPosition))
+    // SAFETY: any handle; a stale one only answers false.
+    if unsafe { IsIconic(h.raw()).as_bool() || IsZoomed(h.raw()).as_bool() } {
+        return None;
+    }
+    let mut r = RECT::default();
+    // SAFETY: `r` is a local; a stale handle fails harmlessly.
+    unsafe { GetWindowRect(h.raw(), &mut r) }.ok()?;
+    Some(Rect::from_win(r))
 }
 
 /// The id of the monitor the window is on (the nearest one if it is off-screen).
@@ -220,9 +227,114 @@ pub fn set_rect(h: Hwnd, r: Rect, resize: bool) {
     }
 }
 
+/// Where the remembered windows are, and whether that changed since the last save
+/// (§6.7: saved once moves and resizes have been quiet for [`SAVE_DELAY`]).
+#[derive(Debug)]
+pub struct Tracker {
+    seen: BTreeMap<String, WindowPlacement>,
+    unsaved: bool,
+    quiet: Debouncer,
+}
+
+impl Default for Tracker {
+    fn default() -> Self {
+        Self {
+            seen: BTreeMap::new(),
+            unsaved: false,
+            quiet: Debouncer::new(SAVE_DELAY),
+        }
+    }
+}
+
+impl Tracker {
+    /// Records where `key` is at `now`. Its first sight is not a change (it is where it
+    /// was restored, or its default).
+    pub fn observe(&mut self, key: &str, p: WindowPlacement, now: Instant) {
+        match self.seen.get(key) {
+            Some(old) if *old == p => {}
+            Some(_) => {
+                self.seen.insert(key.to_owned(), p);
+                self.changed(now);
+            }
+            None => {
+                self.seen.insert(key.to_owned(), p);
+            }
+        }
+    }
+
+    /// Something else saved along with the placements changed (the last tab).
+    pub fn changed(&mut self, now: Instant) {
+        self.unsaved = true;
+        self.quiet.touch(now);
+    }
+
+    /// Forgets `key` (its saved place was removed).
+    pub fn forget(&mut self, key: &str) {
+        self.seen.remove(key);
+    }
+
+    /// The placements to save: once changes have been quiet long enough, or at once
+    /// with `flush` (a window about to go, the app about to exit); `None` when nothing
+    /// changed.
+    pub fn take(&mut self, now: Instant, flush: bool) -> Option<BTreeMap<String, WindowPlacement>> {
+        let quiet = self.quiet.due(now);
+        if self.unsaved && (quiet || flush) {
+            self.unsaved = false;
+            Some(self.seen.clone())
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    fn at(x: i32) -> WindowPlacement {
+        Rect {
+            x,
+            y: 0,
+            w: 100,
+            h: 50,
+        }
+        .to_placement("M1".into())
+    }
+
+    #[test]
+    fn placements_are_saved_after_a_quiet_period() {
+        let t0 = Instant::now();
+        let mut t = Tracker::default();
+        t.observe("main", at(0), t0);
+        assert_eq!(
+            t.take(t0 + SAVE_DELAY * 2, false),
+            None,
+            "first sight is no change"
+        );
+
+        t.observe("main", at(10), t0);
+        t.observe("main", at(20), t0 + Duration::from_millis(100));
+        assert_eq!(
+            t.take(t0 + Duration::from_millis(200), false),
+            None,
+            "still moving"
+        );
+        let saved = t
+            .take(t0 + Duration::from_millis(100) + SAVE_DELAY, false)
+            .unwrap();
+        assert_eq!(saved.get("main"), Some(&at(20)));
+        assert_eq!(t.take(t0 + SAVE_DELAY * 4, false), None, "saved once");
+
+        t.observe("main", at(30), t0 + SAVE_DELAY * 4);
+        assert!(
+            t.take(t0 + SAVE_DELAY * 4, true).is_some(),
+            "a flush does not wait"
+        );
+        t.forget("main");
+        t.changed(t0);
+        assert_eq!(t.take(t0, true).unwrap().get("main"), None);
+    }
 
     fn mon(id: &str, x: i32, y: i32, w: i32, h: i32) -> MonitorInfo {
         MonitorInfo {
