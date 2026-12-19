@@ -8,6 +8,7 @@ use scribehook_core::settings::MicGroup;
 
 use crate::i18n::{self, Lang, T};
 use crate::theme::Theme;
+use crate::ui::mic_list;
 use crate::ui::widgets::SECTION_GAP;
 
 /// Logical size of the window.
@@ -22,10 +23,11 @@ pub enum MissingMicAction {
     Close,
 }
 
-/// Draws the window for the `connected` microphones.
+/// Draws the window for the `connected` microphones (`short_names`: device names only).
 pub fn draw(
     ui: &mut egui::Ui,
     connected: &[(DeviceInfo, MicGroup)],
+    short_names: bool,
     lang: Lang,
     theme: &Theme,
 ) -> Option<MissingMicAction> {
@@ -40,7 +42,7 @@ pub fn draw(
         for (device, group) in connected {
             ui.label(format!(
                 "{} ({})",
-                device.name,
+                mic_list::display_name(&device.name, short_names),
                 i18n::mic_group(lang, *group)
             ));
         }

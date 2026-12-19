@@ -108,10 +108,46 @@ pub fn set_group(mics: &mut Vec<MicEntry>, id: &str, g: MicGroup) {
     }
 }
 
+/// How a microphone is named on screen. Windows names an input "<what it is> (<device>)",
+/// e.g. "Microphone (USB Audio Device)"; `short` keeps only the device part (from the
+/// first " (" to the last ")", so brackets inside it stay). The number Windows adds to
+/// tell identical devices apart ("2- USB Audio Device") is kept. A name without that
+/// shape is shown whole.
+pub fn display_name(name: &str, short: bool) -> &str {
+    if !short {
+        return name;
+    }
+    let device = name
+        .split_once(" (")
+        .and_then(|(_, rest)| rest.rfind(')').map(|end| rest[..end].trim()));
+    match device {
+        Some(d) if !d.is_empty() => d,
+        _ => name,
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn short_names_keep_the_device_part() {
+        let short = |n| display_name(n, true);
+        assert_eq!(short("Microphone (USB Audio Device)"), "USB Audio Device");
+        assert_eq!(short("Line In (Brand(R) Audio)"), "Brand(R) Audio");
+        assert_eq!(
+            short("Microphone (2- USB Audio Device)"),
+            "2- USB Audio Device"
+        );
+        assert_eq!(short("Headset Microphone (Model X )"), "Model X");
+        assert_eq!(short("Plain name"), "Plain name");
+        assert_eq!(short("Empty ()"), "Empty ()");
+        assert_eq!(short("Unclosed (part"), "Unclosed (part");
+        assert_eq!(short(""), "");
+        assert_eq!(
+            display_name("Microphone (USB Audio Device)", false),
+            "Microphone (USB Audio Device)"
+        );
+    }
     fn entry(id: &str, group: MicGroup) -> MicEntry {
         MicEntry {
             id: id.into(),

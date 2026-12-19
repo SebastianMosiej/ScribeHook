@@ -242,6 +242,9 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub notify_on_success: bool,
     pub ui_language: UiLanguage,
+    /// Show microphones by the device part of their Windows name only (the text in
+    /// brackets), e.g. "USB Audio Device" for "Microphone (USB Audio Device)".
+    pub short_device_names: bool,
     /// The color theme.
     #[serde(deserialize_with = "lenient_theme")]
     pub theme: ThemeChoice,
@@ -284,6 +287,7 @@ impl Default for Settings {
             close_to_tray: true,
             notify_on_success: false,
             ui_language: UiLanguage::default(),
+            short_device_names: false,
             theme: ThemeChoice::default(),
             windows: BTreeMap::new(),
             main_tab: MainTab::default(),

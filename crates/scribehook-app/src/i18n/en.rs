@@ -220,6 +220,7 @@ impl Catalog for En {
             T::SecretWillBeRemoved => "Removed when you save",
             T::SecretRemove => "Remove",
             T::SecretShow => "Show",
+            T::ShortDeviceNames => "Show only the device name (the part in brackets)",
             T::SecretHide => "Hide",
             T::SecretKeep => "Undo",
             T::MicsHint => {

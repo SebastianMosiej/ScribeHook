@@ -9,6 +9,7 @@ use crate::controller::Input;
 use crate::i18n::{self, Lang, T};
 use crate::runtime::snapshot::RecPhaseView;
 use crate::theme::Theme;
+use crate::ui::mic_list;
 use crate::win::widget as win_widget;
 
 /// The widget's window title: internal, used to find its HWND (never shown: no caption).
@@ -30,14 +31,22 @@ const DOT_CELL: f32 = 12.0;
 const DOT_RADIUS: f32 = DOT_CELL / 2.0 - 1.0;
 
 /// Draws the widget for `phase`; returns the input a button asks for.
-pub fn draw(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Theme) -> Option<Input> {
-    layout(ui, phase, lang, theme).0
+/// `short_names`: show the microphone by its device name only.
+pub fn draw(
+    ui: &mut egui::Ui,
+    phase: &RecPhaseView,
+    short_names: bool,
+    lang: Lang,
+    theme: &Theme,
+) -> Option<Input> {
+    layout(ui, phase, short_names, lang, theme).0
 }
 
 /// [`draw`], also giving where the two buttons went (Stop & send, Discard) when shown.
 fn layout(
     ui: &mut egui::Ui,
     phase: &RecPhaseView,
+    short_names: bool,
     lang: Lang,
     theme: &Theme,
 ) -> (Option<Input>, Option<[egui::Rect; 2]>) {
@@ -49,7 +58,7 @@ fn layout(
     ui.add_space(PAD_TOP);
     ui.horizontal(|ui| {
         ui.add_space(PAD_X);
-        status_line(ui, phase, lang, theme);
+        status_line(ui, phase, short_names, lang, theme);
     });
     if phase.is_active() {
         ui.add_space(GAP);
@@ -80,7 +89,13 @@ fn layout(
 
 /// What the phase looks like: busy "Starting…", the red dot with the time and the
 /// microphone, the busy dot while the recording is finished, or green "Saved".
-fn status_line(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Theme) {
+fn status_line(
+    ui: &mut egui::Ui,
+    phase: &RecPhaseView,
+    short_names: bool,
+    lang: Lang,
+    theme: &Theme,
+) {
     match phase {
         RecPhaseView::Idle => {}
         RecPhaseView::Starting => {
@@ -95,8 +110,9 @@ fn status_line(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Them
                     .strong(),
             );
             // One line, cut with an ellipsis: a long name must not push the buttons out.
-            ui.add(egui::Label::new(RichText::new(device_name).color(theme.muted_text)).truncate())
-                .on_hover_text(device_name);
+            let name = mic_list::display_name(device_name, short_names);
+            ui.add(egui::Label::new(RichText::new(name).color(theme.muted_text)).truncate())
+                .on_hover_text(device_name.as_str());
         }
         RecPhaseView::Finishing => {
             dot(ui, theme.busy);
@@ -133,7 +149,7 @@ mod tests {
         // Two passes: egui settles sizes on the second.
         for _ in 0..2 {
             let mut out = ctx.run_ui(input.clone(), |ui| {
-                rects = layout(ui, phase, lang, &theme).1;
+                rects = layout(ui, phase, false, lang, &theme).1;
             });
             out.textures_delta.clear();
         }

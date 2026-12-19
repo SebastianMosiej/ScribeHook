@@ -91,6 +91,11 @@ impl MicsTab {
         };
 
         ui.label(RichText::new(i18n::t(lang, T::MicsHint)).color(theme.muted_text));
+        ui.checkbox(
+            &mut draft.settings.short_device_names,
+            i18n::t(lang, T::ShortDeviceNames),
+        );
+        let short = draft.settings.short_device_names;
         let mut action = None;
         let mut group = None;
         for mut row in mic_list::rows(&draft.settings.microphones, devices) {
@@ -101,7 +106,7 @@ impl MicsTab {
                 ui.strong(i18n::mic_group(lang, row.group));
             }
             ui.horizontal(|ui| {
-                draw_row(ui, &row, lang, theme, &mut action);
+                draw_row(ui, &row, short, lang, theme, &mut action);
             });
         }
         let mics = &mut draft.settings.microphones;
@@ -114,10 +119,12 @@ impl MicsTab {
     }
 }
 
-/// One device: name, level or "not connected", and the buttons of its group.
+/// One device: name (`short`: its device part only), level or "not connected", and the
+/// buttons of its group.
 fn draw_row(
     ui: &mut egui::Ui,
     row: &MicRow,
+    short: bool,
     lang: Lang,
     theme: &Theme,
     action: &mut Option<RowAction>,
@@ -125,7 +132,7 @@ fn draw_row(
     let name = if row.name.is_empty() {
         i18n::t(lang, T::UnnamedDevice)
     } else {
-        &row.name
+        mic_list::display_name(&row.name, short)
     };
     if row.connected {
         ui.label(name);

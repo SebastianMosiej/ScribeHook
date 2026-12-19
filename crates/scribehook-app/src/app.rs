@@ -584,6 +584,7 @@ impl App {
     fn declare_widget(&self, ctx: &egui::Context) {
         let snapshot = self.snapshot.clone();
         let (lang, theme) = (self.lang, self.theme);
+        let short_names = self.main.draft.base().short_device_names;
         let tx = self.to_control.clone();
         ctx.show_viewport_deferred(
             widget_id(),
@@ -598,7 +599,7 @@ impl App {
                 .with_visible(false),
             move |ui, _class| {
                 let phase = snapshot.read().map(|s| s.phase.clone()).unwrap_or_default();
-                if let Some(input) = widget::draw(ui, &phase, lang, &theme) {
+                if let Some(input) = widget::draw(ui, &phase, short_names, lang, &theme) {
                     let _ = tx.send(ControlMsg::Input(input));
                 }
             },
@@ -913,12 +914,13 @@ impl App {
     /// Draws the open dialog windows and runs what the user chose in them.
     fn draw_dialogs(&mut self, ctx: &egui::Context) {
         let (lang, theme) = (self.lang, self.theme);
+        let short_names = self.main.draft.base().short_device_names;
         let mic_title = i18n::t(lang, T::MissingMicTitle);
         let disk_title = i18n::t(lang, T::DiskBlockedTitle);
         if let Some(d) = &self.missing_mic {
             let builder = dialog_builder(mic_title, missing_mic::SIZE);
             let action = ctx.show_viewport_immediate(missing_mic_id(), builder, |ui, _| {
-                missing_mic::draw(ui, &d.content, lang, &theme)
+                missing_mic::draw(ui, &d.content, short_names, lang, &theme)
             });
             match action {
                 Some(MissingMicAction::OpenSettings) => {

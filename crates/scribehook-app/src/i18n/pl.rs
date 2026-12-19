@@ -240,6 +240,7 @@ impl Catalog for Pl {
             T::SecretWillBeRemoved => "Zostanie usunięte po zapisaniu",
             T::SecretRemove => "Usuń",
             T::SecretShow => "Pokaż",
+            T::ShortDeviceNames => "Pokazuj tylko nazwę urządzenia (część w nawiasie)",
             T::SecretHide => "Ukryj",
             T::SecretKeep => "Cofnij",
             T::MicsHint => {
