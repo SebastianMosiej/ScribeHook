@@ -44,10 +44,12 @@ pub enum PipelineCommand {
     /// logged; the next status shows what is left.
     DeleteFailed(Option<JobId>),
     /// A settings save: the new transcriber (built by the caller, so the API key never
-    /// passes through here) and archive settings; `Failed/Config` jobs are requeued.
+    /// passes through here) and archive settings; `Failed/Config` jobs are requeued, and
+    /// when `transcription_changed`, the jobs the transcription service rejected too.
     Reconfigure {
         transcriber: Arc<dyn Transcriber>,
         archive: ArchiveSettings,
+        transcription_changed: bool,
     },
     /// Move the queue to a new working folder; the caller guarantees no recording is in
     /// progress (the controller thread sends it). The status with the new `store_root` is
@@ -281,11 +283,17 @@ impl<F: Fn(PipelineStatus)> Host<F> {
             PipelineCommand::Reconfigure {
                 transcriber,
                 archive,
+                transcription_changed,
             } => {
                 self.worker.reconfigure(transcriber, archive.root());
                 self.archive = archive;
                 if let Err(e) = self.worker.requeue_config_failures() {
                     tracing::warn!(kind = ?e.kind(), "could not requeue configuration failures");
+                }
+                if transcription_changed
+                    && let Err(e) = self.worker.requeue_rejected_transcriptions()
+                {
+                    tracing::warn!(kind = ?e.kind(), "could not requeue rejected transcriptions");
                 }
             }
             PipelineCommand::Relocate { to, reply } => {

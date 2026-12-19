@@ -53,6 +53,9 @@ pub enum ControlMsg {
         problems: Vec<Problem>,
         transcriber: Arc<dyn Transcriber>,
         archive: ArchiveSettings,
+        /// The save changed a transcription setting: the jobs the service rejected are
+        /// tried again.
+        transcription_changed: bool,
     },
     /// The saved settings' new validation result (the UI checks them again from time to
     /// time): for the snapshot and the hotkey's check.
@@ -270,7 +273,14 @@ impl ControlLoop {
                         problems,
                         transcriber,
                         archive,
-                    }) => self.on_settings(settings, problems, transcriber, archive),
+                        transcription_changed,
+                    }) => self.on_settings(
+                        settings,
+                        problems,
+                        transcriber,
+                        archive,
+                        transcription_changed,
+                    ),
                     Ok(ControlMsg::Problems(problems)) => self.on_problems(problems),
                     Ok(ControlMsg::Relocate { to, reply }) => {
                         let _ = reply.send(self.relocate(&to));
@@ -488,6 +498,7 @@ impl ControlLoop {
         problems: Vec<Problem>,
         transcriber: Arc<dyn Transcriber>,
         archive: ArchiveSettings,
+        transcription_changed: bool,
     ) {
         if let Ok(mut s) = self.deps.snapshot.write() {
             s.problems = problems.clone();
@@ -509,6 +520,7 @@ impl ControlLoop {
         let reconfigure = PipelineCommand::Reconfigure {
             transcriber,
             archive,
+            transcription_changed,
         };
         if self.deps.pipeline.send(reconfigure).is_err() {
             tracing::warn!("pipeline gone; new settings not applied to the queue");

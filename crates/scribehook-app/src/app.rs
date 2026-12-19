@@ -949,6 +949,7 @@ impl App {
             transcriber: transcriber(&saved, self.secrets.as_ref()),
             archive: saved.archive.clone(),
             problems,
+            transcription_changed: applied.transcription,
             settings: Box::new(saved),
         });
     }

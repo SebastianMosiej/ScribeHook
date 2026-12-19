@@ -403,6 +403,7 @@ fn a_block_raised_while_recording_stops_it() {
         problems: Vec::new(),
         transcriber: FakeTranscriber::new(Answer::Text),
         archive,
+        transcription_changed: false,
     });
     // The new settings reach the queue first, then the stopped recording.
     let job = loop {

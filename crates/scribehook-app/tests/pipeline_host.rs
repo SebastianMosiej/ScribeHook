@@ -64,7 +64,8 @@ struct Env {
 }
 
 impl Env {
-    /// Speech-to-text accepts only the key "good"; the webhook answers `hook_status`.
+    /// Speech-to-text accepts only the key "good" and rejects the request (422) for the
+    /// key "rejected"; the webhook answers `hook_status`.
     async fn new(hook_status: u16) -> Self {
         let stt = MockServer::start().await;
         Mock::given(method("POST"))
@@ -74,6 +75,11 @@ impl Env {
                 ResponseTemplate::new(200)
                     .set_body_string(r#"{"text":"hello world","language_code":"pl"}"#),
             )
+            .mount(&stt)
+            .await;
+        Mock::given(method("POST"))
+            .and(header("xi-api-key", "rejected"))
+            .respond_with(ResponseTemplate::new(422))
             .mount(&stt)
             .await;
         Mock::given(method("POST"))
@@ -215,6 +221,27 @@ async fn host_reconfigure_requeues_config_failures() {
     host.send(PipelineCommand::Reconfigure {
         transcriber: env.stt_with_key("good"),
         archive: env.archive(),
+        transcription_changed: false,
+    });
+    wait_for(&rx, |s| {
+        has_event(s, |e| *e == WorkerEvent::Delivered { id })
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_reconfigure_requeues_rejected_transcriptions_after_a_transcription_change() {
+    let env = Env::new(200).await;
+    let (host, rx) = env.host("rejected");
+    let job = env.recorded();
+    let id = job.id;
+    host.send(PipelineCommand::Enqueue(job));
+    let s = wait_for(&rx, |s| s.summary.failed == 1);
+    let row = s.jobs.iter().find(|j| j.id == id).unwrap();
+    assert_eq!(row.failure, Some(FailureClass::Content));
+    host.send(PipelineCommand::Reconfigure {
+        transcriber: env.stt_with_key("good"),
+        archive: env.archive(),
+        transcription_changed: true,
     });
     wait_for(&rx, |s| {
         has_event(s, |e| *e == WorkerEvent::Delivered { id })
