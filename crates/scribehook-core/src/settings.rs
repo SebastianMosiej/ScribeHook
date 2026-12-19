@@ -241,6 +241,8 @@ pub struct Settings {
     pub start_minimized: bool,
     pub close_to_tray: bool,
     pub notify_on_success: bool,
+    /// Show a notice after a start in the tray (no window) that the app runs.
+    pub notify_on_start: bool,
     pub ui_language: UiLanguage,
     /// Show microphones by the device part of their Windows name only (the text in
     /// brackets), e.g. "USB Audio Device" for "Microphone (USB Audio Device)".
@@ -286,6 +288,7 @@ impl Default for Settings {
             start_minimized: true,
             close_to_tray: true,
             notify_on_success: false,
+            notify_on_start: true,
             ui_language: UiLanguage::default(),
             short_device_names: false,
             theme: ThemeChoice::default(),

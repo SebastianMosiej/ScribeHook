@@ -26,6 +26,7 @@ fn defaults_match_spec() {
     assert!(s.start_minimized);
     assert!(s.close_to_tray);
     assert!(!s.notify_on_success);
+    assert!(s.notify_on_start);
     assert_eq!(s.ui_language, UiLanguage::En);
 }
 
@@ -208,6 +209,12 @@ fn old_settings_without_main_tab_default_to_status() {
     let s: Settings = serde_json::from_str(r#"{"schema_version":1}"#).unwrap();
     assert_eq!(s.main_tab, MainTab::Status);
     assert_eq!(Settings::default().main_tab, MainTab::Status);
+}
+
+#[test]
+fn old_settings_keep_the_start_notice() {
+    let s: Settings = serde_json::from_str(r#"{"schema_version":1}"#).unwrap();
+    assert!(s.notify_on_start);
 }
 
 #[test]
