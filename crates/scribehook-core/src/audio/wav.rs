@@ -119,15 +119,19 @@ impl WavSink {
         duration_ms(self.samples, self.sample_rate)
     }
 
-    /// Finalize the header and return the duration in ms (rounded down).
+    /// Finalize the header, force the file to the disk and return the duration in ms
+    /// (rounded down).
     pub fn finish(self) -> io::Result<u64> {
         let Self {
             writer,
+            file,
             sample_rate,
             samples,
             ..
         } = self;
         writer.finalize().map_err(to_io)?;
+        // The last seconds and the final header, which the periodic sync has not seen.
+        file.sync_all()?;
         Ok(duration_ms(samples, sample_rate))
     }
 }
@@ -255,7 +259,7 @@ pub fn repair_wav(path: &Path) -> io::Result<u64> {
 }
 
 #[cfg(test)]
-mod sync_tests {
+mod tests {
     use super::*;
 
     #[test]
