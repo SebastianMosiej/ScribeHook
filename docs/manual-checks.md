@@ -233,6 +233,15 @@ Also check:
 
 - **Notifications:** a toast for a delivery (with **Notify when a note is delivered** on)
   and for a failure, in the UI language.
+- **Moving the queue:** change the working folder to another disk with a few notes
+  queued; while it moves, press the shortcut a few times → nothing starts, then or after
+  the move; the next press after the move records normally.
+- **Settings a newer version wrote:** close the app, set `"schema_version": 99` in
+  `settings.json` → after a start, a notice says the settings come from a newer version,
+  and Save shows that they are not overwritten; the file is unchanged. Put back `1`.
+- **Settings partly understood:** close the app, set `"quality": "khz96"` in
+  `settings.json` → after a start, a notice says some settings were not understood; the
+  other settings are kept and a `settings.json.corrupt-…` copy sits next to the file.
 - **Start in the tray:** with **Start minimized** on, a start shows no flash of the
   settings window and a toast that ScribeHook is running, naming the shortcut; with
   **Notify when started in the tray** off, no toast.
