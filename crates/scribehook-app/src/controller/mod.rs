@@ -487,8 +487,20 @@ impl Controller {
 
     fn on_error(&mut self, e: AudioError, out: &mut Vec<Effect>) {
         // A plain Error answers the oldest Prepare in flight, or a failed Start; either
-        // way the device is no longer trusted.
-        let answered = self.in_flight.pop_front();
+        // way the device is no longer trusted. A recorder that is gone answers every
+        // Prepare in flight at once: no other answer will come.
+        let answered = if e == AudioError::RecorderGone {
+            let device = match &self.phase {
+                RecPhase::Preparing { device, .. } => Some(device.clone()),
+                _ => None,
+            };
+            let all: Vec<_> = self.in_flight.drain(..).collect();
+            device
+                .filter(|d| all.contains(d))
+                .or_else(|| all.into_iter().next())
+        } else {
+            self.in_flight.pop_front()
+        };
         self.prepared = None;
         match &self.phase {
             RecPhase::Preparing { device, .. } => {

@@ -664,6 +664,38 @@ fn stale_prepare_error_does_not_abort_the_current_attempt() {
 }
 
 #[test]
+fn a_recorder_that_is_gone_fails_the_attempt_with_prepares_in_flight() {
+    let t = Instant::now();
+    let mut s = settings();
+    s.microphones.push(MicEntry {
+        id: "mic-2".into(),
+        last_name: "Webcam".into(),
+        group: MicGroup::Preferred,
+    });
+    let mut c = Controller::new(s, Vec::new());
+    // Only the second preferred microphone is connected: it is prepared in the
+    // background. Then the first one returns and the hotkey prepares it.
+    c.handle(t, Input::DeviceChanged);
+    c.handle(t, Input::DevicesListed(vec![other()]));
+    c.handle(t, Input::Hotkey);
+    c.handle(t, Input::FreeBytes(PLENTY));
+    let out = c.handle(t, Input::DevicesListed(vec![mic(), other()]));
+    assert!(out.contains(&prepare("mic-1")), "{out:?}");
+    assert!(matches!(c.phase(), RecPhase::Preparing { .. }));
+    // A recorder that is gone answers once for all of them.
+    let out = c.handle(
+        t,
+        Input::Recorder(RecorderEvent::Error(AudioError::RecorderGone)),
+    );
+    assert!(
+        out.contains(&Effect::Notify(Notice::RecordingFailed(
+            AudioError::RecorderGone
+        ))),
+        "{out:?}"
+    );
+    assert!(!matches!(c.phase(), RecPhase::Preparing { .. }));
+}
+#[test]
 fn failed_start_after_discard_forces_a_new_prepare() {
     let t = Instant::now();
     let mut c = ctl();
