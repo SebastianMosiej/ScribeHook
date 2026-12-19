@@ -40,7 +40,7 @@ impl DestinationId {
     /// `<prefix>-` and 8 random hex digits, or `None` when `prefix` makes no valid id.
     /// A random suffix never brings back a deleted destination's id, which its jobs keep.
     pub fn with_random_suffix(prefix: &str) -> Option<Self> {
-        // The last 12 hex digits of a v7 UUID are random.
+        // The last 12 hex digits of a v7 UUID are random; the last 8 of them are taken.
         let random = uuid::Uuid::now_v7().simple().to_string();
         Self::new(&format!("{prefix}-{}", &random[24..]))
     }
