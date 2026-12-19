@@ -271,7 +271,7 @@ fn default_destinations() -> Vec<Destination> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: SCHEMA_VERSION,
             hotkey: "Ctrl+Alt+R".into(),
             microphones: Vec::new(),
             transcription_language: "pl".into(),
@@ -309,43 +309,258 @@ impl Settings {
     }
 }
 
-/// Upgrades older settings documents to the current schema (v1 is the identity).
+/// The settings schema this build writes. A file with a higher `schema_version` was
+/// written by a newer build: it is read as far as understood and never saved over.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Upgrades older settings documents to the current schema (v1 is the identity). A
+/// future schema change adds a step here, keyed on the document's `schema_version`.
 fn migrate(value: serde_json::Value) -> serde_json::Value {
     value
 }
 
-/// Loads settings strictly. A missing, empty or whitespace-only file yields
-/// defaults; invalid JSON is an error (see [`load_or_recover`]).
-pub fn load(path: &Path) -> Result<Settings, SettingsError> {
+/// What a settings file held, as far as this build understands it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded {
+    pub settings: Settings,
+    /// Values this build could not read, as paths such as `quality` or
+    /// `destinations[1]`: they keep their defaults, a list item is left out.
+    pub skipped: Vec<String>,
+    /// The `schema_version` of a file written by a newer build.
+    pub newer: Option<u32>,
+    /// The file was not JSON: it was moved here and defaults stand in for it.
+    pub moved_aside: Option<PathBuf>,
+    /// A copy of a file with skipped values, kept because the next save drops them.
+    pub copy: Option<PathBuf>,
+}
+
+impl From<Settings> for Loaded {
+    fn from(settings: Settings) -> Self {
+        Self {
+            settings,
+            skipped: Vec::new(),
+            newer: None,
+            moved_aside: None,
+            copy: None,
+        }
+    }
+}
+
+/// Reads the settings file: missing, empty or whitespace-only gives defaults. A value
+/// this build does not understand (a newer build's choice, a hand edit) keeps its
+/// default instead of failing the whole file; see [`Loaded::skipped`].
+///
+/// # Errors
+/// The file cannot be read, or is not JSON at all.
+pub fn read(path: &Path) -> Result<Loaded, SettingsError> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Settings::default().into());
+        }
         Err(e) => return Err(e.into()),
     };
     if text.trim().is_empty() {
-        return Ok(Settings::default());
+        return Ok(Settings::default().into());
     }
-    let value = migrate(serde_json::from_str(&text)?);
-    Ok(serde_json::from_value(value)?)
+    let value: serde_json::Value = serde_json::from_str(&text)?;
+    let newer = value
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|v| *v > u64::from(SCHEMA_VERSION))
+        .map(|v| u32::try_from(v).unwrap_or(u32::MAX));
+    let value = migrate(value);
+    let mut loaded = match serde_json::from_value::<Settings>(value.clone()) {
+        Ok(settings) => Loaded::from(settings),
+        Err(_) => {
+            let mut skipped = Vec::new();
+            let settings = read_leniently(value, &mut skipped);
+            Loaded {
+                skipped,
+                ..Loaded::from(settings)
+            }
+        }
+    };
+    loaded.newer = newer;
+    Ok(loaded)
 }
 
-/// Like [`load`], but on a JSON error renames the bad file to
-/// `<file name>.corrupt-<YYYYMMDD-HHMMSS>` (UTC, same directory, never deleted)
-/// and returns defaults plus the backup path.
-pub fn load_or_recover(path: &Path) -> Result<(Settings, Option<PathBuf>), SettingsError> {
-    match load(path) {
-        Ok(s) => Ok((s, None)),
+/// [`read`]'s settings alone.
+pub fn load(path: &Path) -> Result<Settings, SettingsError> {
+    read(path).map(|l| l.settings)
+}
+
+/// Like [`read`], and keeps what it cannot use: a file that is not JSON is renamed to
+/// `<file name>.corrupt-<YYYYMMDD-HHMMSS>` (UTC, same directory, never deleted) and
+/// defaults stand in for it; a file with skipped values is copied to that name, unless
+/// a newer build wrote it (it is never saved over, so nothing is lost).
+pub fn load_or_recover(path: &Path) -> Result<Loaded, SettingsError> {
+    match read(path) {
+        Ok(mut loaded) => {
+            if !loaded.skipped.is_empty() && loaded.newer.is_none() {
+                let copy = corrupt_name(path);
+                std::fs::copy(path, &copy)?;
+                loaded.copy = Some(copy);
+            }
+            Ok(loaded)
+        }
         Err(SettingsError::Json(_)) => {
-            let mut name = path.file_name().unwrap_or_default().to_owned();
-            name.push(format!(".corrupt-{}", utc_stamp()));
-            let backup = path.with_file_name(name);
+            let backup = corrupt_name(path);
             std::fs::rename(path, &backup)?;
-            Ok((Settings::default(), Some(backup)))
+            Ok(Loaded {
+                moved_aside: Some(backup),
+                ..Loaded::from(Settings::default())
+            })
         }
         Err(e) => Err(e),
     }
 }
 
+/// `<file name>.corrupt-<YYYYMMDD-HHMMSS>` next to `path`.
+fn corrupt_name(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".corrupt-{}", utc_stamp()));
+    path.with_file_name(name)
+}
+
+/// One step of a path into a settings document.
+enum Step {
+    Key(String),
+    Item(usize),
+}
+
+/// `steps` as a readable path, e.g. `disk.block` or `destinations[1]`.
+fn path_name(steps: &[Step]) -> String {
+    let mut s = String::new();
+    for step in steps {
+        match step {
+            Step::Key(k) if s.is_empty() => s.push_str(k),
+            Step::Key(k) => {
+                s.push('.');
+                s.push_str(k);
+            }
+            Step::Item(i) => s.push_str(&format!("[{i}]")),
+        }
+    }
+    s
+}
+
+/// The object holding the last key of `steps` (all of them keys), and that key.
+fn parent_of<'a>(
+    root: &'a mut serde_json::Value,
+    steps: &'a [Step],
+) -> Option<(&'a mut serde_json::Map<String, serde_json::Value>, &'a str)> {
+    let (Step::Key(last), above) = steps.split_last()? else {
+        return None;
+    };
+    let mut v = root;
+    for step in above {
+        let Step::Key(k) = step else { return None };
+        v = v.as_object_mut()?.get_mut(k)?;
+    }
+    Some((v.as_object_mut()?, last))
+}
+
+/// The value at `steps`, if there is one.
+fn get_at(root: &mut serde_json::Value, steps: &[Step]) -> Option<serde_json::Value> {
+    if steps.is_empty() {
+        return Some(root.clone());
+    }
+    let (map, key) = parent_of(root, steps)?;
+    map.get(key).cloned()
+}
+
+/// Sets the value at `steps`, or removes it for `None`.
+fn put_at(root: &mut serde_json::Value, steps: &[Step], value: Option<serde_json::Value>) {
+    if steps.is_empty() {
+        if let Some(v) = value {
+            *root = v;
+        }
+        return;
+    }
+    if let Some((map, key)) = parent_of(root, steps) {
+        match value {
+            Some(v) => {
+                map.insert(key.to_owned(), v);
+            }
+            None => {
+                map.remove(key);
+            }
+        }
+    }
+}
+
+fn parses(root: &serde_json::Value) -> bool {
+    serde_json::from_value::<Settings>(root.clone()).is_ok()
+}
+
+/// `file` laid over the defaults value by value. A value that would make the whole
+/// unreadable keeps its default; an object is tried key by key and a list item by item
+/// (a bad item is left out). The paths of what was left out go to `skipped`.
+fn read_leniently(file: serde_json::Value, skipped: &mut Vec<String>) -> Settings {
+    let mut root = serde_json::to_value(Settings::default()).unwrap_or_default();
+    lay_over(&mut root, &mut Vec::new(), file, skipped);
+    serde_json::from_value(root).unwrap_or_default()
+}
+
+/// Lays `value` over `root` at `steps` as far as it keeps `root` readable; `true` when
+/// any of it was taken.
+fn lay_over(
+    root: &mut serde_json::Value,
+    steps: &mut Vec<Step>,
+    value: serde_json::Value,
+    skipped: &mut Vec<String>,
+) -> bool {
+    let old = get_at(root, steps);
+    put_at(root, steps, Some(value.clone()));
+    if parses(root) {
+        return true;
+    }
+    put_at(root, steps, old.clone());
+    match value {
+        serde_json::Value::Object(map) if old.as_ref().is_some_and(|o| o.is_object()) => {
+            let before = skipped.len();
+            let mut taken = false;
+            for (k, v) in map {
+                steps.push(Step::Key(k));
+                taken |= lay_over(root, steps, v, skipped);
+                steps.pop();
+            }
+            if !taken {
+                // Nothing in it could be used (such as an unknown kind of a choice):
+                // the object as a whole was skipped.
+                skipped.truncate(before);
+                skipped.push(path_name(steps));
+            }
+            taken
+        }
+        serde_json::Value::Array(items) => {
+            put_at(root, steps, Some(serde_json::Value::Array(Vec::new())));
+            if !parses(root) {
+                put_at(root, steps, old);
+                skipped.push(path_name(steps));
+                return false;
+            }
+            let mut kept = Vec::new();
+            for (i, item) in items.into_iter().enumerate() {
+                kept.push(item);
+                put_at(root, steps, Some(serde_json::Value::Array(kept.clone())));
+                if !parses(root) {
+                    kept.pop();
+                    put_at(root, steps, Some(serde_json::Value::Array(kept.clone())));
+                    steps.push(Step::Item(i));
+                    skipped.push(path_name(steps));
+                    steps.pop();
+                }
+            }
+            true
+        }
+        _ => {
+            skipped.push(path_name(steps));
+            false
+        }
+    }
+}
 /// Current UTC time as `YYYYMMDD-HHMMSS`.
 fn utc_stamp() -> String {
     let secs = std::time::SystemTime::now()

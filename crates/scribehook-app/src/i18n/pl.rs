@@ -257,6 +257,9 @@ impl Catalog for Pl {
             T::SettingsUnreadable => {
                 "Nie udało się odczytać pliku ustawień, więc nie zostanie nadpisany; napraw lub usuń go i uruchom ponownie"
             }
+            T::SettingsNewer => {
+                "Ustawienia zapisała nowsza wersja ScribeHook, więc ta ich nie nadpisuje; zmieniaj je w nowszej wersji"
+            }
         }
     }
 
@@ -508,6 +511,14 @@ impl Catalog for Pl {
             Notice::SettingsRecovered => (
                 "Przywrócono ustawienia",
                 "Plik ustawień był uszkodzony; użyto ostatniej kopii zapasowej. Sprawdź ustawienia.".into(),
+            ),
+            Notice::SettingsPartlyRead => (
+                "Części ustawień nie rozpoznano",
+                "Mają wartości domyślne, a obok pliku ustawień zachowano jego kopię. Sprawdź ustawienia.".into(),
+            ),
+            Notice::SettingsNewer => (
+                "Ustawienia z nowszej wersji",
+                "ScribeHook używa tego, co z nich rozumie, i nie zmienia pliku. Ustawienia zmieniaj w nowszej wersji.".into(),
             ),
             Notice::WorkDirFallback => (
                 "Folder roboczy niedostępny",

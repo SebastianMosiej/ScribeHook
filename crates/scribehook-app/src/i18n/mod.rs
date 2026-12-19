@@ -84,7 +84,7 @@ keys! {
     HotkeyUnparsable, HotkeyInUse, HotkeyUnavailable,
     // Main window
     GoTo, UnsavedChanges, SaveFailedSecret, SaveFailedFile, SaveCleanupFailed, AutostartFailed,
-    SettingsUnreadable,
+    SettingsUnreadable, SettingsNewer,
     // Microphones tab
     MicsHint, MicPrefer, MicMakeNeutral, MicBlock, MicUnblock, MoveUp, MoveDown, MicDisconnected,
     // Destinations tab

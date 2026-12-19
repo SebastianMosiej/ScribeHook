@@ -33,12 +33,24 @@ impl Ctx {
 
     /// Settings as stored; the form to save back.
     pub fn load(&self) -> Result<Settings> {
-        let (s, backup) =
+        let loaded =
             settings::load_or_recover(&self.settings_path).context("cannot read settings")?;
-        if let Some(b) = backup {
+        if let Some(version) = loaded.newer {
+            anyhow::bail!(
+                "settings were written by a newer version (schema {version}); not changing them"
+            );
+        }
+        if let Some(b) = loaded.moved_aside {
             println!("settings file was corrupt; kept as {}", b.display());
         }
-        Ok(s)
+        if let Some(b) = loaded.copy {
+            println!(
+                "settings not understood, defaults used: {}; the file was copied to {}",
+                loaded.skipped.join(", "),
+                b.display()
+            );
+        }
+        Ok(loaded.settings)
     }
 
     pub fn save(&self, s: &Settings) -> Result<()> {

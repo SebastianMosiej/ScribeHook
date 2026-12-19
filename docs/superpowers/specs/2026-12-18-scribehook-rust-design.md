@@ -183,7 +183,7 @@ The user wants to try other automation platforms later (Zapier, Make, n8n, other
 - HTTPS enforced for ElevenLabs; for the webhook, a warning in settings on `http://`.
 
 ### 6.6 Settings and first run
-- `%LOCALAPPDATA%\ScribeHook\settings.json` (non-secret): shortcut, microphone groups (ID + last name), language, model, source, limits, retention, window and startup flags, window positions and sizes (widget, main window, missing-microphone window), settings `schema_version` (migrations).
+- `%LOCALAPPDATA%\ScribeHook\settings.json` (non-secret): shortcut, microphone groups (ID + last name), language, model, source, limits, retention, window and startup flags, window positions and sizes (widget, main window, missing-microphone window), settings `schema_version` (migrations). A value this version does not understand keeps its default (a list item, such as a destination of an unknown kind, is left out) and the file is copied aside before a save can drop it; a file whose `schema_version` is newer is used as far as understood and never saved over; a file that is not JSON is moved aside and defaults are used.
 - First run or invalid configuration → the settings window opens with a **list of all problems at once** (user requirement).
 - Settings window: microphone list in three groups (§6.1) + **live level indicator**, secret fields (masked), shortcut (a "press the combination" field – or text, the implementer's call), language, "Test ElevenLabs" (a short test recording → shows the transcription), "Test webhook" (sends a payload with `"test": true`), window and startup flags (below).
 - Settings take effect without restarting the application.

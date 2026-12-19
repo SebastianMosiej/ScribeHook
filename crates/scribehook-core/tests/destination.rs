@@ -225,20 +225,24 @@ fn host_matches_edge_cases() {
 }
 
 #[test]
-fn invalid_destination_id_in_settings_is_recovered() {
+fn an_invalid_destination_id_in_settings_keeps_the_default() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("settings.json");
-    let original = r#"{"active_destination":"Bad:Id"}"#;
+    let original = r#"{"hotkey":"F13","active_destination":"Bad:Id"}"#;
     std::fs::write(&p, original).unwrap();
-    let (s, backup) = scribehook_core::settings::load_or_recover(&p).unwrap();
-    assert_eq!(s, Settings::default());
-    let backup = backup.expect("backup path");
+    let loaded = scribehook_core::settings::load_or_recover(&p).unwrap();
+    assert_eq!(
+        loaded.settings.active_destination,
+        DestinationId::default_id()
+    );
+    assert_eq!(loaded.settings.hotkey, "F13");
+    assert_eq!(loaded.skipped, vec!["active_destination"]);
+    let copy = loaded.copy.expect("a copy");
     assert!(
-        backup
-            .file_name()
+        copy.file_name()
             .unwrap()
             .to_string_lossy()
             .contains(".corrupt-")
     );
-    assert_eq!(std::fs::read_to_string(backup).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), original);
 }

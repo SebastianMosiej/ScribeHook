@@ -236,38 +236,57 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 /// The settings at startup and how far they can be trusted.
 struct ReadSettings {
     settings: Settings,
-    /// False when the file exists but cannot be read: a save must never overwrite it (a
-    /// JSON error is safe: `load_or_recover` moved that file aside).
-    save_allowed: bool,
-    /// False when defaults stand in for settings that could not be read: they must not
+    /// Why a save must not write over the file: it exists but cannot be read, or a
+    /// newer version wrote it. `None` when saving is safe (a JSON error is safe too:
+    /// `load_or_recover` moved that file aside).
+    save_refusal: Option<T>,
+    /// False when defaults stand in for some or all of the settings: they must not
     /// change anything outside the app (the start-with-Windows entry).
     trusted: bool,
-    /// The file was damaged, moved aside, and defaults are used.
-    recovered: bool,
+    /// What to tell the user about the file once notices can be shown.
+    notice: Option<Notice>,
 }
 
 /// Reads the settings at `path`, or defaults when they cannot be read.
 fn read_settings(path: &Path) -> ReadSettings {
     match load_or_recover(path) {
-        Ok((settings, backup)) => {
-            let recovered = backup.is_some();
-            if recovered {
-                tracing::warn!("settings were recovered from a backup");
+        Ok(loaded) => {
+            if loaded.moved_aside.is_some() {
+                tracing::warn!("settings were not readable; moved aside, defaults used");
             }
+            if !loaded.skipped.is_empty() {
+                // Setting names such as `quality`, never their values.
+                tracing::warn!(skipped = ?loaded.skipped, "settings not understood; defaults used for them");
+            }
+            if let Some(version) = loaded.newer {
+                tracing::warn!(
+                    version,
+                    "settings written by a newer version; not saved over"
+                );
+            }
+            let notice = if loaded.newer.is_some() {
+                Some(Notice::SettingsNewer)
+            } else if loaded.moved_aside.is_some() {
+                Some(Notice::SettingsRecovered)
+            } else if !loaded.skipped.is_empty() {
+                Some(Notice::SettingsPartlyRead)
+            } else {
+                None
+            };
             ReadSettings {
-                settings,
-                save_allowed: true,
-                // Defaults stand in for the moved-aside file.
-                trusted: !recovered,
-                recovered,
+                // Defaults stand in for the moved-aside file, or for skipped values.
+                trusted: loaded.moved_aside.is_none() && loaded.skipped.is_empty(),
+                save_refusal: loaded.newer.map(|_| T::SettingsNewer),
+                notice,
+                settings: loaded.settings,
             }
         }
         Err(e) => {
             // Never the file's text: a JSON error can quote it.
-            let save_allowed = match &e {
+            let save_refusal = match &e {
                 SettingsError::Io(e) => {
                     tracing::error!(kind = ?e.kind(), "settings unreadable; using defaults");
-                    false
+                    Some(T::SettingsUnreadable)
                 }
                 SettingsError::Json(e) => {
                     tracing::error!(
@@ -275,14 +294,14 @@ fn read_settings(path: &Path) -> ReadSettings {
                         column = e.column(),
                         "settings are not valid JSON; using defaults"
                     );
-                    true
+                    None
                 }
             };
             ReadSettings {
                 settings: Settings::default(),
-                save_allowed,
+                save_refusal,
                 trusted: false,
-                recovered: false,
+                notice: None,
             }
         }
     }
@@ -313,15 +332,12 @@ pub fn run() -> i32 {
     let path = settings_path();
     let ReadSettings {
         settings,
-        save_allowed,
+        save_refusal,
         trusted: settings_read,
-        recovered,
+        notice,
     } = read_settings(&path);
     // Told once the notifier runs.
-    let mut notices = Vec::new();
-    if recovered {
-        notices.push(Notice::SettingsRecovered);
-    }
+    let mut notices: Vec<Notice> = notice.into_iter().collect();
     let secrets: Arc<dyn SecretStore> = Arc::new(KeyringStore::new());
     let problems = validate(&settings, secrets.as_ref(), &RealFsProbe);
     // One store for the pipeline, one for the controller's new jobs, on the same root.
@@ -385,7 +401,7 @@ pub fn run() -> i32 {
                     problems,
                     secrets,
                     settings_path: path,
-                    save_allowed,
+                    save_refusal,
                     store: store_again,
                     pipeline,
                     control_channel,
@@ -415,8 +431,8 @@ struct Startup {
     secrets: Arc<dyn SecretStore>,
     /// The settings file.
     settings_path: PathBuf,
-    /// The settings file was read (or did not exist): saving over it is safe.
-    save_allowed: bool,
+    /// Why saving over the settings file is not safe; `None` when it is.
+    save_refusal: Option<T>,
     store: JobStore,
     pipeline: PipelineHost,
     control_channel: (Sender<ControlMsg>, Receiver<ControlMsg>),
@@ -475,8 +491,8 @@ struct App {
     main: MainWindow,
     secrets: Arc<dyn SecretStore>,
     settings_path: PathBuf,
-    /// Saving over the settings file is safe (see `Startup::save_allowed`).
-    save_allowed: bool,
+    /// Why saving over the settings file is not safe (see `ReadSettings::save_refusal`).
+    save_refusal: Option<T>,
     /// A save waiting for the queue to move.
     relocation: Option<Relocation>,
     /// The queue moved but the settings were not written: the window keeps the change
@@ -620,7 +636,7 @@ impl App {
             main,
             secrets: s.secrets,
             settings_path: s.settings_path,
-            save_allowed: s.save_allowed,
+            save_refusal: s.save_refusal,
             relocation: None,
             unsaved_move: false,
             missing_mic: None,
@@ -778,8 +794,8 @@ impl App {
     /// completes in [`Self::poll_relocation`]); the network-drive ban and a folder that
     /// cannot be written stop it before anything moves.
     fn save_settings(&mut self, ctx: &egui::Context) {
-        if !self.save_allowed {
-            self.main.save_error = Some(T::SettingsUnreadable);
+        if let Some(refusal) = self.save_refusal {
+            self.main.save_error = Some(refusal);
             return;
         }
         if self.relocation.is_some() {
@@ -1142,7 +1158,7 @@ impl App {
     /// could not be read: then nothing is written and that is no failure). `false` when
     /// the write failed.
     fn persist_saved(&mut self, edit: impl Fn(&mut Settings)) -> bool {
-        if !self.save_allowed {
+        if self.save_refusal.is_some() {
             return true;
         }
         match draft::persist_saved(&mut self.main.draft, &self.settings_path, edit) {
@@ -1690,10 +1706,39 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, "{ not json").unwrap();
         let r = read_settings(&path);
-        assert!(r.recovered, "the file was moved aside");
+        assert_eq!(r.notice, Some(Notice::SettingsRecovered), "moved aside");
         assert!(!r.trusted, "defaults stand in for it");
-        assert!(r.save_allowed, "the damaged file is kept as a backup");
+        assert_eq!(r.save_refusal, None, "the damaged file is kept as a backup");
         assert_eq!(r.settings, Settings::default());
+    }
+
+    #[test]
+    fn settings_with_values_not_understood_are_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"autostart":true,"quality":"khz96"}"#).unwrap();
+        let r = read_settings(&path);
+        assert_eq!(r.notice, Some(Notice::SettingsPartlyRead));
+        assert!(!r.trusted, "a default stands in for a value");
+        assert_eq!(r.save_refusal, None);
+        assert!(r.settings.autostart, "the rest is read");
+    }
+
+    #[test]
+    fn settings_of_a_newer_version_are_never_saved_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let newer = scribehook_core::settings::SCHEMA_VERSION + 1;
+        std::fs::write(
+            &path,
+            format!(r#"{{"schema_version":{newer},"autostart":true}}"#),
+        )
+        .unwrap();
+        let r = read_settings(&path);
+        assert_eq!(r.notice, Some(Notice::SettingsNewer));
+        assert_eq!(r.save_refusal, Some(T::SettingsNewer));
+        assert!(r.trusted, "every value was understood");
+        assert!(r.settings.autostart);
     }
 
     #[test]
@@ -1701,10 +1746,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let missing = read_settings(&path);
-        assert!(missing.trusted && missing.save_allowed && !missing.recovered);
+        assert!(missing.trusted && missing.save_refusal.is_none() && missing.notice.is_none());
         std::fs::write(&path, r#"{"schema_version":1,"autostart":true}"#).unwrap();
         let good = read_settings(&path);
-        assert!(good.trusted && good.save_allowed && !good.recovered);
+        assert!(good.trusted && good.save_refusal.is_none() && good.notice.is_none());
         assert!(good.settings.autostart);
     }
 }

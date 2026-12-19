@@ -48,6 +48,12 @@ pub enum Notice {
     ConfigIncomplete,
     /// The settings file was damaged and a backup was used.
     SettingsRecovered,
+    /// Some settings were not understood: they keep their defaults, and a copy of the
+    /// file was kept.
+    SettingsPartlyRead,
+    /// A newer version wrote the settings: they are used as far as understood and not
+    /// saved over.
+    SettingsNewer,
     /// The working folder could not be used; the default one is used until it is fixed.
     WorkDirFallback,
     /// A thread panicked (the app may stop working); recordings on disk are kept.
@@ -89,6 +95,8 @@ impl Notice {
             Notice::RecordingFailed(_) => "RecordingFailed",
             Notice::ConfigIncomplete => "ConfigIncomplete",
             Notice::SettingsRecovered => "SettingsRecovered",
+            Notice::SettingsPartlyRead => "SettingsPartlyRead",
+            Notice::SettingsNewer => "SettingsNewer",
             Notice::WorkDirFallback => "WorkDirFallback",
             Notice::Panic => "Panic",
             Notice::Started { .. } => "Started",
@@ -243,6 +251,8 @@ mod tests {
             Notice::RecordingFailed(AudioError::DeviceNotFound),
             Notice::ConfigIncomplete,
             Notice::SettingsRecovered,
+            Notice::SettingsPartlyRead,
+            Notice::SettingsNewer,
             Notice::WorkDirFallback,
             Notice::Panic,
             Notice::Started {
@@ -263,6 +273,8 @@ mod tests {
                 | Notice::RecordingFailed(_)
                 | Notice::ConfigIncomplete
                 | Notice::SettingsRecovered
+                | Notice::SettingsPartlyRead
+                | Notice::SettingsNewer
                 | Notice::WorkDirFallback
                 | Notice::Panic
                 | Notice::Started { .. } => {}

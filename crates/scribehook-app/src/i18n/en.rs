@@ -237,6 +237,9 @@ impl Catalog for En {
             T::SettingsUnreadable => {
                 "The settings file could not be read, so it is not overwritten; fix or remove it and restart"
             }
+            T::SettingsNewer => {
+                "A newer version of ScribeHook wrote the settings, so this one does not overwrite them; use the newer version to change them"
+            }
         }
     }
 
@@ -471,6 +474,14 @@ impl Catalog for En {
             Notice::SettingsRecovered => (
                 "Settings restored",
                 "The settings file was damaged; the last backup was used. Check your settings.".into(),
+            ),
+            Notice::SettingsPartlyRead => (
+                "Some settings were not understood",
+                "They keep their defaults, and a copy of the settings file was kept next to it. Check your settings.".into(),
+            ),
+            Notice::SettingsNewer => (
+                "Settings from a newer version",
+                "ScribeHook uses what it understands of them and does not change the file. Use the newer version to change settings.".into(),
             ),
             Notice::WorkDirFallback => (
                 "Working folder unavailable",

@@ -128,9 +128,9 @@ fn load_or_recover_backs_up_corrupt_file_and_returns_defaults() {
     let path = dir.path().join("settings.json");
     let bad = br#"{"schema_version":1,"hotk"#;
     std::fs::write(&path, bad).unwrap();
-    let (s, backup) = load_or_recover(&path).unwrap();
-    assert_eq!(s, Settings::default());
-    let backup = backup.expect("backup path");
+    let loaded = load_or_recover(&path).unwrap();
+    assert_eq!(loaded.settings, Settings::default());
+    let backup = loaded.moved_aside.expect("backup path");
     assert_eq!(backup.parent(), path.parent());
     let name = backup.file_name().unwrap().to_string_lossy().into_owned();
     let suffix = name.strip_prefix("settings.json.corrupt-").expect(&name);
@@ -151,13 +151,83 @@ fn load_or_recover_ok_file_returns_none() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     let missing = load_or_recover(&path).unwrap();
-    assert_eq!(missing, (Settings::default(), None));
+    assert_eq!(missing, Loaded::from(Settings::default()));
     let s = Settings {
         hotkey: "F13".into(),
         ..Settings::default()
     };
     save(&path, &s).unwrap();
-    assert_eq!(load_or_recover(&path).unwrap(), (s, None));
+    assert_eq!(load_or_recover(&path).unwrap(), Loaded::from(s));
+}
+
+/// The defaults as JSON, with `edit` applied, written to `path`.
+fn write_edited(path: &std::path::Path, edit: impl FnOnce(&mut serde_json::Value)) -> String {
+    let mut v = serde_json::to_value(Settings::default()).unwrap();
+    edit(&mut v);
+    let text = serde_json::to_string(&v).unwrap();
+    std::fs::write(path, &text).unwrap();
+    text
+}
+
+#[test]
+fn a_value_this_version_does_not_know_keeps_its_default_and_the_rest_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let text = write_edited(&path, |v| {
+        v["hotkey"] = "Ctrl+Alt+F9".into();
+        v["quality"] = "khz96".into();
+        v["disk"]["warn_bytes"] = 7_000_000_000u64.into();
+        v["disk"]["block"] = serde_json::json!({ "mode": "smart" });
+    });
+    let loaded = load_or_recover(&path).unwrap();
+    assert_eq!(loaded.settings.hotkey, "Ctrl+Alt+F9");
+    assert_eq!(loaded.settings.quality, Quality::default());
+    assert_eq!(loaded.settings.disk.warn_bytes, 7_000_000_000);
+    assert_eq!(loaded.settings.disk.block, Settings::default().disk.block);
+    assert_eq!(loaded.skipped, vec!["disk.block", "quality"]);
+    assert_eq!(loaded.moved_aside, None);
+    assert_eq!(loaded.newer, None);
+    // The file stays; a copy keeps what the next save drops.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    let copy = loaded.copy.expect("a copy");
+    assert!(copy.to_string_lossy().contains("settings.json.corrupt-"));
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), text);
+}
+
+#[test]
+fn a_destination_of_an_unknown_kind_is_left_out_and_the_others_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    write_edited(&path, |v| {
+        let mut other = v["destinations"][0].clone();
+        other["id"] = "chat".into();
+        other["kind"] = "chat_app".into();
+        v["destinations"].as_array_mut().unwrap().push(other);
+    });
+    let loaded = load_or_recover(&path).unwrap();
+    assert_eq!(
+        loaded.settings.destinations,
+        Settings::default().destinations
+    );
+    assert_eq!(loaded.skipped, vec!["destinations[1]"]);
+}
+
+#[test]
+fn settings_of_a_newer_version_are_read_as_far_as_understood_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let text = write_edited(&path, |v| {
+        v["schema_version"] = (SCHEMA_VERSION + 1).into();
+        v["hotkey"] = "Ctrl+Alt+F9".into();
+        v["quality"] = "khz96".into();
+    });
+    let loaded = load_or_recover(&path).unwrap();
+    assert_eq!(loaded.newer, Some(SCHEMA_VERSION + 1));
+    assert_eq!(loaded.settings.hotkey, "Ctrl+Alt+F9");
+    assert_eq!(loaded.skipped, vec!["quality"]);
+    // Not to be saved over, so no copy is needed.
+    assert_eq!(loaded.copy, None);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 }
 
 #[test]
