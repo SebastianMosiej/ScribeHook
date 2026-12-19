@@ -17,18 +17,26 @@ fn duration_ms(samples: u64, rate: u32) -> u64 {
     samples * 1000 / u64::from(rate)
 }
 
+/// Checkpoints between two forced writes of the data to the disk (about 5 s of audio).
+const CHECKPOINTS_PER_SYNC: u32 = 5;
+
 /// Incremental 16-bit mono WAV writer.
 ///
 /// Crash safety: a valid header is on disk from `create`; `write` checkpoints the header
-/// (and flushes buffered data) once at least `sample_rate` samples have accumulated since
-/// the last checkpoint, not on every call, so a crash loses at most about 1 s. Drop
-/// finalizes the file. After a crash, `repair_wav` recovers audio even past the last
-/// checkpoint.
+/// (and flushes buffered data to Windows) once at least `sample_rate` samples have
+/// accumulated since the last checkpoint, not on every call, so an app crash loses at
+/// most about 1 s. Every [`CHECKPOINTS_PER_SYNC`]th checkpoint also forces the data out
+/// of Windows' write cache, so a power loss loses at most about 5 s. Drop finalizes the
+/// file. After a crash, `repair_wav` recovers audio even past the last checkpoint.
 pub struct WavSink {
     writer: hound::WavWriter<io::BufWriter<File>>,
+    /// A second handle to the file, to force its data to the disk.
+    file: File,
     sample_rate: u32,
     samples: u64,
     since_flush: u32,
+    since_sync: u32,
+    syncs: u32,
 }
 
 fn to_io(e: hound::Error) -> io::Error {
@@ -56,13 +64,18 @@ impl WavSink {
             bits_per_sample: BITS,
             sample_format: hound::SampleFormat::Int,
         };
-        let mut writer = hound::WavWriter::create(path, spec).map_err(to_io)?;
+        let file = File::create(path)?;
+        let handle = file.try_clone()?;
+        let mut writer = hound::WavWriter::new(io::BufWriter::new(file), spec).map_err(to_io)?;
         writer.flush().map_err(to_io)?;
         Ok(Self {
             writer,
+            file: handle,
             sample_rate,
             samples: 0,
             since_flush: 0,
+            since_sync: 0,
+            syncs: 0,
         })
     }
 
@@ -76,9 +89,22 @@ impl WavSink {
             self.samples += 1;
             self.since_flush += 1;
             if self.since_flush >= self.sample_rate {
-                self.writer.flush().map_err(to_io)?;
-                self.since_flush = 0;
+                self.checkpoint()?;
             }
+        }
+        Ok(())
+    }
+
+    /// Writes the header and the buffered data to Windows, and every
+    /// [`CHECKPOINTS_PER_SYNC`]th time on to the disk.
+    fn checkpoint(&mut self) -> io::Result<()> {
+        self.writer.flush().map_err(to_io)?;
+        self.since_flush = 0;
+        self.since_sync += 1;
+        if self.since_sync >= CHECKPOINTS_PER_SYNC {
+            self.file.sync_data()?;
+            self.since_sync = 0;
+            self.syncs += 1;
         }
         Ok(())
     }
@@ -226,4 +252,20 @@ pub fn repair_wav(path: &Path) -> io::Result<u64> {
     f.write_all(&data_size.to_le_bytes())?;
     f.sync_all()?;
     Ok(duration_ms(data_len / BYTES_PER_SAMPLE, fmt.sample_rate))
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_recording_is_forced_to_the_disk_every_few_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = WavSink::create(&dir.path().join("a.wav"), 16_000).unwrap();
+        for _ in 0..12 {
+            w.write(&[0.25; 16_000]).unwrap();
+        }
+        assert_eq!(w.syncs, 12 / CHECKPOINTS_PER_SYNC);
+        assert_eq!(w.finish().unwrap(), 12_000);
+    }
 }
