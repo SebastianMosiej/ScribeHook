@@ -201,7 +201,7 @@ Each check gives the expected result after the arrow.
   - with it on, sign out and in → the app is in the tray only;
   - move the exe, start it once → the Run entry points to the new place;
   - with **Start minimized** and a settings problem, the window still opens.
-- **D11** Second start (also while the window is hidden, and while recording) → the
+- **D11** ✅ Second start (also while the window is hidden, and while recording) → the
   first instance's window comes up; no second tray icon, no second log.
 - **D12** Closing and quitting:
   - ✕ hides to the tray; recording and the widget keep working; a tray double-click or a
@@ -264,5 +264,7 @@ Also check:
 | 2026-12-19 | D9 | ✅ pass | After `627cca1` (tab names wrapped after a narrow first layout) and `fe2ebd0` (Polish tab Webhooki). |
 | 2026-12-19 | D8 | ❌ fail | Warning seen (log, amber). A block raised during a recording did not stop it: the recorder kept the block it started with. Fixed in `800955b`; also no settings check mid-typing (`aae423c`) and low space shown among the problems (`530d139`). Notices not shown: Windows notifications are off on this PC. To be rerun. |
 | 2026-12-19 | D8 | ✅ pass | Rerun after the fixes: warning, block and a recording stopped by a raised block. Notices not checked (Windows notifications off). |
-| — | D10–D16 | pending | |
+| 2026-12-19 | D11 | ✅ pass | A second start while recording brought up the first instance's window; the recording went on; one tray icon; the second start logged nothing. |
+| — | D10 | pending | |
+| — | D12–D16 | pending | |
 | — | Also check | pending | |
