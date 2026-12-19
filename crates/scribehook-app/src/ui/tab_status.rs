@@ -455,7 +455,7 @@ fn read_archive(root: PathBuf, delete: Vec<PathBuf>, ctx: &egui::Context) -> Arc
     ArchiveState::Loading(rx)
 }
 
-/// No and Yes for `question` in place of the button that asked; any answer closes
+/// "Delete?", No and Yes for `question` in place of the button that asked; any answer closes
 /// `pending`. True only for Yes.
 fn ask(
     ui: &mut egui::Ui,

@@ -127,6 +127,7 @@ mod tests {
         out.textures_delta.clear();
         (answer, spots.expect("drawn"))
     }
+
     fn click_at(ctx: &egui::Context, pos: egui::Pos2) -> Option<bool> {
         let button = |pressed| egui::Event::PointerButton {
             pos,

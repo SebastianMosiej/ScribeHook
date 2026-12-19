@@ -75,7 +75,8 @@ keys! {
     // Main window tabs
     TabStatus, TabMicrophones, TabTranscription, TabDestinations, TabStorage, TabGeneral,
     // Common buttons
-    Save, Revert, Close, Cancel, Delete, Retry, RetryAll, Test, Add, Yes, No, DeleteQuestion, OpenFolder,
+    Save, Revert, Close, Cancel, Delete, Retry, RetryAll, Test, Add, Yes, No, DeleteQuestion,
+    OpenFolder,
     // Problems banner
     ProblemsHeading, NoProblems, SeverityError, SeverityWarning,
     // Labels
