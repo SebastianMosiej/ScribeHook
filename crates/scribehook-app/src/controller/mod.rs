@@ -63,6 +63,11 @@ pub enum Input {
     /// The test's recording ended; `reprepare`: the microphone must be prepared again
     /// (the recording failed or lost the device).
     TestEnded { reprepare: bool },
+    /// The job queue started moving to a new working folder: the hotkey is refused until
+    /// it ends, as a new job's folder is not known yet.
+    MoveStarted,
+    /// The queue move ended (moved or not).
+    MoveEnded,
     /// Time passed: the runtime sends it when [`Controller::next_deadline`] is reached.
     Tick,
 }
@@ -156,6 +161,8 @@ pub struct Controller {
     device_change_pending: bool,
     /// A transcription test is recording (the recorder is not free).
     testing: bool,
+    /// The job queue is moving to a new working folder.
+    moving: bool,
     /// When a quit waits for the recording's ending, the latest moment to exit anyway.
     quit_deadline: Option<Instant>,
     exited: bool,
@@ -174,6 +181,7 @@ impl Controller {
             missing_mic_open: false,
             device_change_pending: false,
             testing: false,
+            moving: false,
             quit_deadline: None,
             exited: false,
         }
@@ -182,7 +190,7 @@ impl Controller {
     /// Why a transcription test cannot start now, if it cannot.
     pub fn test_refusal(&self) -> Option<TestRefusal> {
         // "Saved" is only the widget's last look: the recorder is free.
-        if !self.phase.is_idle_or_saved() || self.testing {
+        if !self.phase.is_idle_or_saved() || self.testing || self.moving {
             Some(TestRefusal::Busy)
         } else if self.prepared.is_none() || !self.in_flight.is_empty() {
             Some(TestRefusal::NoMicrophone)
@@ -273,6 +281,8 @@ impl Controller {
                     out.push(Effect::ListDevices);
                 }
             }
+            Input::MoveStarted => self.moving = true,
+            Input::MoveEnded => self.moving = false,
             Input::Tick => self.on_tick(now, &mut out),
         }
         out
@@ -282,6 +292,12 @@ impl Controller {
         if self.testing {
             // The recorder is busy with the test; it ends within seconds.
             tracing::info!("hotkey ignored during a transcription test");
+            return;
+        }
+        if self.moving {
+            // Dropped, not kept for later: presses during a long move must not turn into
+            // a recording, or a stop, once it ends. The settings window shows the move.
+            tracing::info!("hotkey ignored while the job queue moves");
             return;
         }
         if !self.phase.is_idle_or_saved() {

@@ -208,6 +208,16 @@ struct ControlLoop {
     /// The recorder thread ended (it panicked): every Prepare or Start is answered with
     /// [`AudioError::RecorderGone`] here, since no answer would ever come.
     recorder_gone: bool,
+    /// A queue move the pipeline is running.
+    moving: Option<Move>,
+}
+
+/// A queue move in progress: the pipeline's answer, the store for the new folder, and
+/// where the result goes.
+struct Move {
+    answer: Receiver<io::Result<()>>,
+    store: JobStore,
+    reply: Sender<io::Result<()>>,
 }
 
 impl ControlLoop {
@@ -233,6 +243,7 @@ impl ControlLoop {
             next_overdue: Instant::now() + OVERDUE_EVERY,
             queue_nonempty: false,
             recorder_gone: false,
+            moving: None,
         }
     }
 
@@ -261,6 +272,8 @@ impl ControlLoop {
             let i_msg = sel.recv(rx);
             let i_rec = rec_open.then(|| sel.recv(&recorder));
             let i_dev = dev_open.then(|| sel.recv(&devices));
+            let move_answer = self.moving.as_ref().map(|m| m.answer.clone());
+            let i_move = move_answer.as_ref().map(|a| sel.recv(a));
             let ready = match deadline {
                 Some(d) => sel.ready_deadline(d).ok(),
                 None => Some(sel.ready()),
@@ -282,9 +295,7 @@ impl ControlLoop {
                         transcription_changed,
                     ),
                     Ok(ControlMsg::Problems(problems)) => self.on_problems(problems),
-                    Ok(ControlMsg::Relocate { to, reply }) => {
-                        let _ = reply.send(self.relocate(&to));
-                    }
+                    Ok(ControlMsg::Relocate { to, reply }) => self.relocate(&to, reply),
                     Ok(ControlMsg::Pipeline(status)) => self.on_pipeline(status),
                     Ok(ControlMsg::TestTranscription(req)) => self.start_test(req),
                     Ok(ControlMsg::CancelTest) => self.cancel_test(),
@@ -306,6 +317,17 @@ impl ControlLoop {
                     Ok(_) => self.debouncer.touch(Instant::now()),
                     Err(e) => dev_open = !e.is_disconnected(),
                 },
+                Some(i) if Some(i) == i_move => {
+                    if let Some(answer) = move_answer.as_ref() {
+                        match answer.try_recv() {
+                            Ok(r) => self.move_ended(r),
+                            Err(e) if e.is_disconnected() => {
+                                self.move_ended(Err(io::Error::other("pipeline gone")));
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
                 _ => {}
             }
             self.retry_removals();
@@ -548,31 +570,57 @@ impl ControlLoop {
         self.handle(Input::Revalidated(problems));
     }
 
-    /// Moves the queue while nothing is being recorded, and points new jobs at the new
-    /// folder before answering. Blocks this thread for the move (the host applies it
-    /// without waiting for an upload in flight).
-    fn relocate(&mut self, to: &Path) -> io::Result<()> {
-        if !self.controller.phase().is_idle_or_saved() || self.job.is_some() {
-            return Err(io::Error::new(
+    /// Starts moving the queue while nothing is being recorded; `reply` gets the result
+    /// once the pipeline has moved it and new jobs point at the new folder. This thread
+    /// keeps running meanwhile (a move to another disk can take minutes): the hotkey is
+    /// refused until it ends, not kept for later.
+    fn relocate(&mut self, to: &Path, reply: Sender<io::Result<()>>) {
+        let busy = !self.controller.phase().is_idle_or_saved()
+            || self.job.is_some()
+            || self.moving.is_some();
+        if busy {
+            let _ = reply.send(Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
-                "a recording is in progress",
-            ));
+                "a recording or a move is in progress",
+            )));
+            return;
         }
-        let store = JobStore::open(to)?;
-        let (reply, answer) = crossbeam_channel::bounded(1);
+        let store = match JobStore::open(to) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = reply.send(Err(e));
+                return;
+            }
+        };
+        let (pipeline_reply, answer) = crossbeam_channel::bounded(1);
         let cmd = PipelineCommand::Relocate {
             to: to.to_path_buf(),
-            reply,
+            reply: pipeline_reply,
         };
         if self.deps.pipeline.send(cmd).is_err() {
-            return Err(io::Error::other("pipeline gone"));
+            let _ = reply.send(Err(io::Error::other("pipeline gone")));
+            return;
         }
-        answer
-            .recv()
-            .unwrap_or_else(|_| Err(io::Error::other("pipeline gone")))?;
-        self.deps.store = store;
-        self.disk_schedule.check_soon();
-        Ok(())
+        self.moving = Some(Move {
+            answer,
+            store,
+            reply,
+        });
+        self.handle(Input::MoveStarted);
+    }
+
+    /// The pipeline answered the move: on success new jobs go to the new folder, then the
+    /// one who asked is told.
+    fn move_ended(&mut self, result: io::Result<()>) {
+        let Some(m) = self.moving.take() else {
+            return;
+        };
+        if result.is_ok() {
+            self.deps.store = m.store;
+            self.disk_schedule.check_soon();
+        }
+        self.handle(Input::MoveEnded);
+        let _ = m.reply.send(result);
     }
 
     fn on_pipeline(&mut self, status: PipelineStatus) {
