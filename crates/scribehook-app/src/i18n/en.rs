@@ -246,6 +246,7 @@ impl Catalog for En {
                 "Windows Credential Manager cannot be read; secrets are unavailable.".into()
             }
             Problem::ApiKeyMissing => "The ElevenLabs API key is not set.".into(),
+            Problem::TranscriptionLanguageInvalid => "The transcription language must be a 2- or 3-letter code such as pl or en, or empty to detect it.".into(),
             Problem::ActiveDestinationMissing => "No active destination is selected.".into(),
             Problem::DuplicateDestinationId => "Two destinations have the same id.".into(),
             Problem::WebhookUrlMissing => "The destination URL is empty.".into(),

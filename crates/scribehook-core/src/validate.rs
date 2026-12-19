@@ -23,6 +23,9 @@ pub enum Problem {
     /// The secret store failed; reported once instead of "missing" secrets.
     SecretStoreUnavailable,
     ApiKeyMissing,
+    /// The transcription language is neither empty (detect it) nor a 2- or 3-letter
+    /// lowercase ISO 639 code: the service would reject every note.
+    TranscriptionLanguageInvalid,
     /// `active_destination` names no entry in `destinations`.
     ActiveDestinationMissing,
     /// Two destinations share an id.
@@ -63,6 +66,7 @@ impl Problem {
             | ArchiveUnbounded => Severity::Warning,
             SecretStoreUnavailable
             | ApiKeyMissing
+            | TranscriptionLanguageInvalid
             | ActiveDestinationMissing
             | DuplicateDestinationId
             | WebhookUrlMissing
@@ -134,6 +138,12 @@ pub fn validate(s: &Settings, secrets: &dyn SecretStore, fs: &dyn FsProbe) -> Ve
     }
     if matches!(api, Secret::Missing) {
         out.push(Problem::ApiKeyMissing);
+    }
+    let language = s.transcription_language.trim();
+    let is_code =
+        (2..=3).contains(&language.len()) && language.bytes().all(|b| b.is_ascii_lowercase());
+    if !language.is_empty() && !is_code {
+        out.push(Problem::TranscriptionLanguageInvalid);
     }
     if active.is_none() {
         out.push(Problem::ActiveDestinationMissing);

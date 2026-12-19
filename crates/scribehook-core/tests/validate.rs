@@ -183,6 +183,25 @@ fn archive_both_limits_zero_warns() {
 }
 
 #[test]
+fn a_transcription_language_that_is_not_a_code_is_an_error() {
+    for bad in ["english", "PL", "p", "pl-PL", "p1"] {
+        let mut s = good_settings();
+        s.transcription_language = bad.into();
+        let p = validate(&s, &store(HTTPS), &FakeFs::default());
+        assert_eq!(p, vec![Problem::TranscriptionLanguageInvalid], "{bad:?}");
+    }
+    // Empty detects the language; spaces around a code are trimmed before sending.
+    for good in ["", "pl", "eng", " en "] {
+        let mut s = good_settings();
+        s.transcription_language = good.into();
+        assert!(
+            validate(&s, &store(HTTPS), &FakeFs::default()).is_empty(),
+            "{good:?}"
+        );
+    }
+}
+
+#[test]
 fn max_recording_zero_is_error() {
     let mut s = good_settings();
     s.max_recording_min = 0;
@@ -244,6 +263,7 @@ fn severity_table_is_pinned() {
     let errors = [
         SecretStoreUnavailable,
         ApiKeyMissing,
+        TranscriptionLanguageInvalid,
         ActiveDestinationMissing,
         DuplicateDestinationId,
         WebhookUrlMissing,

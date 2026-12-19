@@ -71,9 +71,10 @@ pub fn tab_label(lang: Lang, tab: MainTab) -> &'static str {
 pub fn problem_tab(p: &Problem) -> MainTab {
     match p {
         // The store holds the API key first of all; the Transcription tab edits it.
-        Problem::SecretStoreUnavailable | Problem::ApiKeyMissing | Problem::MaxRecordingZero => {
-            MainTab::Transcription
-        }
+        Problem::SecretStoreUnavailable
+        | Problem::ApiKeyMissing
+        | Problem::TranscriptionLanguageInvalid
+        | Problem::MaxRecordingZero => MainTab::Transcription,
         Problem::ActiveDestinationMissing
         | Problem::DuplicateDestinationId
         | Problem::WebhookUrlMissing
@@ -641,6 +642,7 @@ mod tests {
         for (p, tab) in [
             (SecretStoreUnavailable, MainTab::Transcription),
             (ApiKeyMissing, MainTab::Transcription),
+            (TranscriptionLanguageInvalid, MainTab::Transcription),
             (MaxRecordingZero, MainTab::Transcription),
             (ActiveDestinationMissing, MainTab::Destinations),
             (DuplicateDestinationId, MainTab::Destinations),

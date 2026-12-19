@@ -266,6 +266,7 @@ impl Catalog for Pl {
                 "Nie można odczytać Menedżera poświadczeń Windows; sekrety są niedostępne.".into()
             }
             Problem::ApiKeyMissing => "Nie ustawiono klucza API ElevenLabs.".into(),
+            Problem::TranscriptionLanguageInvalid => "Język transkrypcji musi być 2- lub 3-literowym kodem, np. pl lub en, albo pusty, aby go wykrywać.".into(),
             Problem::ActiveDestinationMissing => "Nie wybrano aktywnego miejsca docelowego.".into(),
             Problem::DuplicateDestinationId => {
                 "Dwa miejsca docelowe mają ten sam identyfikator.".into()

@@ -477,6 +477,7 @@ mod tests {
         vec![
             SecretStoreUnavailable,
             ApiKeyMissing,
+            TranscriptionLanguageInvalid,
             ActiveDestinationMissing,
             DuplicateDestinationId,
             WebhookUrlMissing,
@@ -508,6 +509,7 @@ mod tests {
             match p {
                 Problem::SecretStoreUnavailable
                 | Problem::ApiKeyMissing
+                | Problem::TranscriptionLanguageInvalid
                 | Problem::ActiveDestinationMissing
                 | Problem::DuplicateDestinationId
                 | Problem::WebhookUrlMissing
