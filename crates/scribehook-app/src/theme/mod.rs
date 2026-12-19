@@ -89,7 +89,18 @@ impl Theme {
         } else {
             egui::Visuals::light()
         };
-        v.override_text_color = Some(self.text);
+        // Text takes the color of its widget's state, not one override: an override is
+        // baked into every label, so selected items would keep it on the accent instead
+        // of the selection's own text color.
+        for w in [
+            &mut v.widgets.noninteractive,
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.fg_stroke.color = self.text;
+        }
         v.panel_fill = self.background;
         v.window_fill = self.surface;
         v.extreme_bg_color = self.background;
@@ -210,6 +221,51 @@ pub fn oklab_distance(a: Color32, b: Color32) -> f32 {
 mod tests {
     use super::*;
 
+    /// The color egui paints `text` in, drawn as a label that is `selected` or not.
+    fn painted_text_color(t: &Theme, text: &str, selected: bool) -> Color32 {
+        let ctx = egui::Context::default();
+        t.apply(&ctx);
+        let mut found = None;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let _ = ui.selectable_label(selected, text);
+            });
+            out.textures_delta.clear();
+            let mut stack: Vec<egui::Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+            while let Some(shape) = stack.pop() {
+                match shape {
+                    egui::Shape::Vec(inner) => stack.extend(inner),
+                    egui::Shape::Text(s) if s.galley.text() == text => {
+                        let section = s.galley.job.sections.first().map(|x| x.format.color);
+                        found = Some(
+                            s.override_text_color
+                                .or(section.filter(|c| *c != Color32::PLACEHOLDER))
+                                .unwrap_or(s.fallback_color),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        found.expect("the label was painted")
+    }
+
+    #[test]
+    fn selected_and_plain_labels_are_readable_as_painted() {
+        for id in ThemeId::ALL {
+            let t = Theme::of(id);
+            let on = painted_text_color(&t, "Tab", true);
+            let r = contrast_ratio(on, t.accent);
+            assert!(
+                r >= 4.5,
+                "{id:?}: selected text {on:?} on {:?} is {r:.2}",
+                t.accent
+            );
+            let off = painted_text_color(&t, "Tab", false);
+            assert_eq!(off, t.text, "{id:?}: plain text");
+        }
+    }
+
     /// Every failed check of `t`, as text (empty when it passes).
     fn violations(t: &Theme) -> Vec<String> {
         let mut out = Vec::new();
@@ -306,7 +362,8 @@ mod tests {
         assert_eq!(ctx.theme(), egui::Theme::Dark);
         let v = ctx.style_of(egui::Theme::Dark).visuals.clone();
         assert_eq!(v.panel_fill, dark.background);
-        assert_eq!(v.override_text_color, Some(dark.text));
+        assert_eq!(v.override_text_color, None);
+        assert_eq!(v.widgets.noninteractive.fg_stroke.color, dark.text);
     }
 
     #[test]
