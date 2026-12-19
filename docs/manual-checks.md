@@ -168,7 +168,7 @@ Each check gives the expected result after the arrow.
   keeps the focus.
 - **D3** ✅ Drag the widget while typing → it moves; Notepad keeps the focus.
 - **D4** ✅ The widget is not in the taskbar or in Alt+Tab.
-- **D5** Privacy indicator: the microphone icon (including the tray overflow) is lit only
+- **D5** ✅ Privacy indicator: the microphone icon (including the tray overflow) is lit only
   during `● REC` and while the **Microphones** tab is open, off otherwise.
 - **D6** Scaling and monitors:
   - at 125 % and 150 % scaling the widget and windows have sensible sizes;
@@ -258,5 +258,6 @@ Also check:
 | 2026-12-19 | D2 | ✅ pass | Rerun after the fix: both buttons visible; Notepad keeps the focus on **Stop & send** and **Discard**. |
 | 2026-12-19 | D3 | ✅ pass | The widget moves while typing; Notepad keeps the focus. |
 | 2026-12-19 | D4 | ✅ pass | The widget is not in the taskbar or Alt+Tab. |
-| — | D5–D16 | pending | |
+| 2026-12-19 | D5 | ✅ pass | Microphone icon lit during recording and on the Microphones tab, off when idle. |
+| — | D6–D16 | pending | |
 | — | Also check | pending | |
