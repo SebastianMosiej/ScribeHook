@@ -375,11 +375,23 @@ async fn resolver_unknown_destination_is_config() {
 }
 
 #[tokio::test]
-async fn resolver_unreadable_settings_is_config() {
+async fn resolver_settings_that_are_not_json_are_config() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     std::fs::write(&path, "{ not json").unwrap();
     let r = SettingsSinkResolver::new(path, Arc::new(MemoryStore::new()));
     let e = r.sink_for(&id("hook")).await.err().unwrap();
     assert_eq!(e.class, ErrorClass::Config);
+}
+
+#[tokio::test]
+async fn resolver_settings_that_cannot_be_read_right_now_are_retried() {
+    // A folder in place of the file: reading it fails as a scanner's lock would.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::create_dir(&path).unwrap();
+    let r = SettingsSinkResolver::new(path, Arc::new(MemoryStore::new()));
+    let e = r.sink_for(&id("hook")).await.err().unwrap();
+    assert_eq!(e.class, ErrorClass::Retryable);
+    assert_eq!(e.stage, Stage::Delivery);
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::destination::{AuthMode, Destination, DestinationId, DestinationKind};
-use crate::errors::StageError;
+use crate::errors::{ErrorClass, Stage, StageError};
 use chrono::{DateTime, FixedOffset};
 
 use crate::payload::{Payload, test_payload};
@@ -104,8 +104,17 @@ impl SinkResolver for SettingsSinkResolver {
         // Settings are re-read on every call so edits and switches apply to the next
         // delivery. The file and Credential Manager reads are short, so they run directly
         // in this async fn.
-        let s =
-            settings::load(&self.settings_path).map_err(|_| config_err("settings unreadable"))?;
+        // A read that fails (a scanner or backup tool holding the file, a replace in
+        // progress) is retried on the backoff; only a file that is not JSON needs a fix.
+        let s = settings::load(&self.settings_path).map_err(|e| match e {
+            settings::SettingsError::Io(_) => StageError::new(
+                Stage::Delivery,
+                ErrorClass::Retryable,
+                None,
+                "settings unreadable",
+            ),
+            settings::SettingsError::Json(_) => config_err("settings are not valid JSON"),
+        })?;
         let d = s
             .destinations
             .iter()
