@@ -3,6 +3,7 @@
 use crate::destination::{Destination, DestinationId, DestinationKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -322,6 +323,7 @@ fn migrate(value: serde_json::Value) -> serde_json::Value {
 /// What a settings file held, as far as this build understands it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loaded {
+    /// The settings, with defaults for whatever could not be read.
     pub settings: Settings,
     /// Values this build could not read, as paths such as `quality` or
     /// `destinations[1]`: they keep their defaults, a list item is left out.
@@ -439,7 +441,9 @@ fn path_name(steps: &[Step]) -> String {
                 s.push('.');
                 s.push_str(k);
             }
-            Step::Item(i) => s.push_str(&format!("[{i}]")),
+            Step::Item(i) => {
+                let _ = write!(s, "[{i}]");
+            }
         }
     }
     s
@@ -561,6 +565,7 @@ fn lay_over(
         }
     }
 }
+
 /// Current UTC time as `YYYYMMDD-HHMMSS`.
 fn utc_stamp() -> String {
     let secs = std::time::SystemTime::now()

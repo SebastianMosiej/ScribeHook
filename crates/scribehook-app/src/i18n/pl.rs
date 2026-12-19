@@ -513,8 +513,8 @@ impl Catalog for Pl {
                 "Plik ustawień był uszkodzony; użyto ostatniej kopii zapasowej. Sprawdź ustawienia.".into(),
             ),
             Notice::SettingsPartlyRead => (
-                "Części ustawień nie rozpoznano",
-                "Mają wartości domyślne, a obok pliku ustawień zachowano jego kopię. Sprawdź ustawienia.".into(),
+                "Nie rozpoznano części ustawień",
+                "Używane są dla nich wartości domyślne, a obok pliku ustawień zachowano jego kopię. Sprawdź ustawienia.".into(),
             ),
             Notice::SettingsNewer => (
                 "Ustawienia z nowszej wersji",

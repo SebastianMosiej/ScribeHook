@@ -89,6 +89,7 @@ pub struct Attempt {
     work: Work,
 }
 
+/// The network call an [`Attempt`] makes, with what it needs.
 enum Work {
     Transcribe {
         transcriber: Arc<dyn Transcriber>,
@@ -106,6 +107,7 @@ pub struct AttemptOutcome {
     result: Result<StageDone, StageError>,
 }
 
+/// What a stage achieved.
 enum StageDone {
     Transcribed(Transcript),
     Delivered,
