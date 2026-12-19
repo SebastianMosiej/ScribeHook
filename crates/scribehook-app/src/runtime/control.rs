@@ -280,8 +280,12 @@ impl ControlLoop {
         // A disconnected channel is always ready: stop selecting it.
         let (mut rec_open, mut dev_open) = (true, true);
         while !self.exited {
-            let retry = self.to_remove.iter().map(|r| r.next).min();
-            let complete = (!self.to_complete.is_empty()).then_some(self.next_complete);
+            // Both retries write in the queue's folder: they wait while it moves.
+            let paused = self.moving.is_some();
+            let retry = (!paused)
+                .then(|| self.to_remove.iter().map(|r| r.next).min())
+                .flatten();
+            let complete = (!paused && !self.to_complete.is_empty()).then_some(self.next_complete);
             let deadline = [
                 self.controller.next_deadline(),
                 self.debouncer.deadline(),
@@ -356,9 +360,11 @@ impl ControlLoop {
                 }
                 _ => {}
             }
-            self.retry_removals(Instant::now());
+            if self.moving.is_none() {
+                self.retry_removals(Instant::now());
+            }
             let now = Instant::now();
-            if !self.to_complete.is_empty() && now >= self.next_complete {
+            if self.moving.is_none() && !self.to_complete.is_empty() && now >= self.next_complete {
                 self.retry_completions(now);
             }
             if self.debouncer.due(now) {
