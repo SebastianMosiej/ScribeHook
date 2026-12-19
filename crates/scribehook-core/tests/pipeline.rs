@@ -597,6 +597,41 @@ async fn empty_transcription_fails_content_and_keeps_audio() {
 }
 
 #[tokio::test]
+async fn transcription_rejections_requeue_after_a_transcription_settings_change() {
+    let env = Env::new().await;
+    // Rejected by the webhook: not a transcription setting.
+    hook_status(&env, 422).await;
+    let by_hook = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    assert_failed(&env.load(by_hook.id).unwrap(), FailureClass::Content);
+    // Rejected by the transcription service (a wrong language code, for example).
+    env.stt.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(422))
+        .mount(&env.stt)
+        .await;
+    let by_stt = env.recorded(1, "a");
+    w.resume().unwrap();
+    w.run_once().await;
+    assert_failed(&env.load(by_stt.id).unwrap(), FailureClass::Content);
+    // A recording that cannot be read: no setting helps.
+    let store = env.store();
+    let unreadable = store
+        .create(t0(), local(t0()), Quality::Khz16, "Mic", &dest("a"))
+        .unwrap();
+    std::fs::write(store.audio_path(unreadable.id), [b'x'; 64]).unwrap();
+    w.resume().unwrap();
+    assert_failed(&env.load(unreadable.id).unwrap(), FailureClass::Content);
+
+    assert_eq!(w.requeue_rejected_transcriptions().unwrap(), 1);
+    assert_eq!(env.load(by_stt.id).unwrap().state, JobState::Recorded);
+    assert_eq!(env.load(by_hook.id).unwrap().state, JobState::Failed);
+    assert_eq!(env.load(unreadable.id).unwrap().state, JobState::Failed);
+}
+
+#[tokio::test]
 async fn transcription_retryable_error_backs_off() {
     let env = Env::new().await;
     env.stt.reset().await;

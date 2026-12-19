@@ -378,6 +378,19 @@ impl Worker {
         Ok(self.requeue(|j| j.failure == Some(FailureClass::Config)))
     }
 
+    /// Failed jobs the transcription service rejected (an HTTP 4xx answer, such as for a
+    /// wrong language code or model) go back into the queue after the transcription
+    /// settings changed. An unreadable recording and a webhook's rejection stay failed.
+    pub fn requeue_rejected_transcriptions(&mut self) -> io::Result<usize> {
+        Ok(self.requeue(|j| {
+            j.failure == Some(FailureClass::Content)
+                && j.last_error.as_ref().is_some_and(|e| {
+                    e.stage == Stage::Transcription
+                        && e.http_status.is_some_and(|s| (400..500).contains(&s))
+                })
+        }))
+    }
+
     /// Manual retry of one failed job, or of every failed job for `None`. The count
     /// includes jobs whose new state could not be saved yet.
     pub fn retry_failed(&mut self, id: Option<JobId>) -> io::Result<usize> {
