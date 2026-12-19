@@ -29,7 +29,7 @@ pub fn install() {
         let thread = std::thread::current();
         let location = info
             .location()
-            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+            .map(|l| format!("{}:{}:{}", short_file(l.file()), l.line(), l.column()));
         tracing::error!(
             thread = thread.name().unwrap_or("unnamed"),
             location = location.as_deref().unwrap_or("unknown"),
@@ -38,6 +38,22 @@ pub fn install() {
         tell_user();
         default(info);
     }));
+}
+
+/// The source file of a panic without the folders above its crate: a dependency's file is
+/// an absolute path into the build machine's cargo registry, which names that account's
+/// home folder. Relative paths (this workspace, the standard library) are kept.
+fn short_file(file: &str) -> String {
+    let absolute = file.starts_with(['/', '\\']) || file.as_bytes().get(1) == Some(&b':');
+    if !absolute || file.starts_with("/rustc/") {
+        return file.to_string();
+    }
+    let parts: Vec<&str> = file.split(['/', '\\']).collect();
+    // From the crate folder: the one above the last `src`.
+    match parts.iter().rposition(|p| *p == "src") {
+        Some(i) if i > 0 => parts[i - 1..].join("/"),
+        _ => parts.last().copied().unwrap_or_default().to_string(),
+    }
 }
 
 /// Lets the hook show a notice from now on; `balloon` is the fallback for toasts.
@@ -75,4 +91,24 @@ fn tell_user() {
     let (title, body) = notify::render(lang, &Notice::Panic);
     toast::init_winrt();
     let _ = toast::show_notice(&title, &body, None, true, *balloon);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panic_locations_name_no_build_machine_folders() {
+        let registry = r"C:\Users\builder\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\rubato-0.16.2\src\sinc.rs";
+        assert_eq!(short_file(registry), "rubato-0.16.2/src/sinc.rs");
+        let unix = "/home/builder/.cargo/registry/src/index/egui-0.38.1/src/ui.rs";
+        assert_eq!(short_file(unix), "egui-0.38.1/src/ui.rs");
+        // Already relative, or without the builder's folders: kept.
+        let own = r"crates\scribehook-app\src\app.rs";
+        assert_eq!(short_file(own), own);
+        let std = "/rustc/abc123/library/core/src/option.rs";
+        assert_eq!(short_file(std), std);
+        // An absolute path without `src` keeps only its file name.
+        assert_eq!(short_file(r"D:\build\gen\out.rs"), "out.rs");
+    }
 }
