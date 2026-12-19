@@ -96,6 +96,15 @@ fn the_same_folder_spelled_differently_is_the_same() {
 }
 
 #[test]
+fn a_missing_relative_folder_that_can_be_created_is_writable() {
+    // Its nearest existing parent is the current folder, which the tests can write.
+    let p = Path::new("no-such-folder-for-the-probe").join("inside");
+    assert!(!p.exists());
+    assert!(RealFsProbe.is_writable(&p));
+    assert!(!Path::new("no-such-folder-for-the-probe").exists());
+}
+
+#[test]
 fn folders_on_a_share_compare_by_their_spelling() {
     let a = Path::new(r"\\server\share\Notes");
     assert!(same_dir_as_spelled(a, Path::new(r"\\SERVER\share\notes\")));

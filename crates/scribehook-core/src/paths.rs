@@ -108,7 +108,9 @@ impl FsProbe for RealFsProbe {
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let Some(parent) = p.ancestors().skip(1).find(|a| a.exists()) else {
+                // Made absolute, so a relative path finds the current folder as a parent.
+                let full = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+                let Some(parent) = full.ancestors().skip(1).find(|a| a.exists()) else {
                     return false;
                 };
                 let dir = parent.join(name);
