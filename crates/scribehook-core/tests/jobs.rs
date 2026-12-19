@@ -163,6 +163,17 @@ fn relocate_moves_all_jobs_and_switches_root() {
 }
 
 #[test]
+fn relocate_to_the_same_folder_spelled_differently_moves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("jobs");
+    let mut store = JobStore::open(&root).unwrap();
+    let j = make(&store, 0);
+    let upper = std::path::PathBuf::from(root.to_string_lossy().to_uppercase());
+    store.relocate(&upper).unwrap();
+    assert_eq!(store.load_all().unwrap(), vec![j]);
+}
+
+#[test]
 fn relocate_refuses_when_target_has_same_id() {
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();

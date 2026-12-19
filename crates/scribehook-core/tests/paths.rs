@@ -70,6 +70,32 @@ fn probe_is_object_safe_and_sync() {
 }
 
 #[test]
+fn the_same_folder_spelled_differently_is_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("Jobs");
+    std::fs::create_dir(&p).unwrap();
+    let text = p.to_string_lossy().into_owned();
+    assert!(same_dir(&p, Path::new(&text.to_uppercase())), "case");
+    assert!(
+        same_dir(&p, Path::new(&format!("{text}\\"))),
+        "trailing separator"
+    );
+    assert!(
+        same_dir(&p, Path::new(&format!(r"\\?\{text}"))),
+        "verbatim prefix"
+    );
+    assert!(same_dir(&p, &p.join("..").join("Jobs")), "a .. step");
+    assert!(!same_dir(&p, dir.path()), "its parent");
+    // A folder that does not exist yet compares by its spelling.
+    let new = dir.path().join("New");
+    assert!(same_dir(
+        &new,
+        Path::new(&new.to_string_lossy().to_uppercase())
+    ));
+    assert!(!same_dir(&new, &p));
+}
+
+#[test]
 fn real_probe_writable() {
     let p = RealFsProbe;
     let dir = tempfile::tempdir().unwrap();

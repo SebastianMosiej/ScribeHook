@@ -125,6 +125,19 @@ impl FsProbe for RealFsProbe {
     }
 }
 
+/// Whether `a` and `b` name the same folder: resolved when they exist (8.3 names, `..`,
+/// links), then compared case-insensitively without a `\\?\` prefix or a trailing
+/// separator.
+pub fn same_dir(a: &Path, b: &Path) -> bool {
+    let key = |p: &Path| {
+        let resolved = std::fs::canonicalize(p)
+            .or_else(|_| std::path::absolute(p))
+            .unwrap_or_else(|_| p.to_path_buf());
+        lower_components(&resolved)
+    };
+    key(a) == key(b)
+}
+
 /// Lowercased components with verbatim prefixes mapped to their plain form, so
 /// `\\?\C:\x` and `C:\x` (or `\\?\UNC\s\h` and `\\s\h`) compare equal.
 fn lower_components(p: &Path) -> Vec<String> {

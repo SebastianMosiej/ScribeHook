@@ -141,7 +141,7 @@ impl JobStore {
     /// Moves every job directory to `to`; the caller guarantees the store is idle.
     /// The root switches only after all jobs moved; on failure the moved jobs go back.
     pub fn relocate(&mut self, to: &Path) -> io::Result<()> {
-        if to == self.root {
+        if crate::paths::same_dir(to, &self.root) {
             return Ok(());
         }
         std::fs::create_dir_all(to)?;

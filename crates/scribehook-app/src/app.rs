@@ -751,7 +751,7 @@ impl App {
         let to = self.main.draft.settings.effective_work_dir();
         // Against the folder the queue runs from, not the saved one: they differ after a
         // startup fallback or a move whose settings were not written.
-        if to == self.queue_root() {
+        if scribehook_core::paths::same_dir(&to, &self.queue_root()) {
             self.finish_save(ctx);
             return;
         }
