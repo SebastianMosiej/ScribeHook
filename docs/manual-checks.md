@@ -164,7 +164,7 @@ Each check gives the expected result after the arrow.
 
 - **D1** ✅ Press the shortcut while typing in Notepad → the widget appears; no typed key is
   lost and Notepad keeps the focus.
-- **D2** Click **Stop & send**, and in another run **Discard**, while typing → Notepad
+- **D2** ✅ Click **Stop & send**, and in another run **Discard**, while typing → Notepad
   keeps the focus.
 - **D3** Drag the widget while typing → it moves; Notepad keeps the focus.
 - **D4** The widget is not in the taskbar or in Alt+Tab.
@@ -255,5 +255,6 @@ Also check:
 |---|---|---|---|
 | 2026-12-19 | D1 | ✅ pass | Widget appears while typing in Notepad; no lost keys, focus kept. |
 | 2026-12-19 | D2 | ❌ fail | **Stop & send** was off-screen: a long microphone name pushed the buttons past the widget's edge. Fixed in `022e35d`; to be rerun. |
-| — | D2–D16 | pending | |
+| 2026-12-19 | D2 | ✅ pass | Rerun after the fix: both buttons visible; Notepad keeps the focus on **Stop & send** and **Discard**. |
+| — | D3–D16 | pending | |
 | — | Also check | pending | |
