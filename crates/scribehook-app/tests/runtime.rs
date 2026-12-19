@@ -30,34 +30,14 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 const WAIT: Duration = Duration::from_secs(10);
 
-/// A microphone that always has audio: 10 ms of 16 kHz mono per read.
-struct AlwaysOn;
-
-impl CaptureSource for AlwaysOn {
-    fn open(&mut self, _: &str) -> Result<(), AudioError> {
-        Ok(())
-    }
-    fn start(&mut self) -> Result<CaptureFormat, AudioError> {
-        Ok(CaptureFormat {
-            sample_rate: 16_000,
-            channels: 1,
-        })
-    }
-    fn read(&mut self, out: &mut Vec<f32>) -> Result<ReadOutcome, AudioError> {
-        std::thread::sleep(Duration::from_millis(10));
-        out.extend(std::iter::repeat_n(0.25, 160));
-        Ok(ReadOutcome::Data)
-    }
-    fn stop(&mut self) {}
-    fn device_name(&self) -> String {
-        "Fake Mic".into()
-    }
+/// A microphone that always has audio: 10 ms of 16 kHz mono per read. With
+/// `dies_after`, it delivers that many buffers, then makes the recorder thread panic.
+#[derive(Default)]
+struct FakeMic {
+    dies_after: Option<usize>,
 }
 
-/// A microphone that delivers `reads` buffers, then makes the recorder thread panic.
-struct DiesAfter(usize);
-
-impl CaptureSource for DiesAfter {
+impl CaptureSource for FakeMic {
     fn open(&mut self, _: &str) -> Result<(), AudioError> {
         Ok(())
     }
@@ -68,8 +48,10 @@ impl CaptureSource for DiesAfter {
         })
     }
     fn read(&mut self, out: &mut Vec<f32>) -> Result<ReadOutcome, AudioError> {
-        assert!(self.0 > 0, "the recorder thread dies (test)");
-        self.0 -= 1;
+        if let Some(left) = self.dies_after.as_mut() {
+            assert!(*left > 0, "the recorder thread dies (test)");
+            *left -= 1;
+        }
         std::thread::sleep(Duration::from_millis(10));
         out.extend(std::iter::repeat_n(0.25, 160));
         Ok(ReadOutcome::Data)
@@ -121,7 +103,7 @@ impl Rig {
     }
 
     fn with_free_space(free_bytes: fn(&Path) -> io::Result<u64>) -> Self {
-        Self::build(free_bytes, Box::new(AlwaysOn))
+        Self::build(free_bytes, Box::new(FakeMic::default()))
     }
 
     fn with_source(source: Box<dyn CaptureSource>) -> Self {
@@ -419,7 +401,9 @@ fn a_block_raised_while_recording_stops_it() {
 
 #[test]
 fn a_recorder_that_dies_keeps_the_recording_and_refuses_the_next() {
-    let mut rig = Rig::with_source(Box::new(DiesAfter(40)));
+    let mut rig = Rig::with_source(Box::new(FakeMic {
+        dies_after: Some(40),
+    }));
     rig.input(Input::Hotkey);
     rig.wait_snapshot(recording);
     // The recording so far is repaired and queued, and the user is told.
@@ -472,7 +456,9 @@ fn a_recording_whose_completion_fails_is_queued_once_it_works() {
 
 #[test]
 fn a_recorder_that_dies_during_a_test_ends_the_test() {
-    let rig = Rig::with_source(Box::new(DiesAfter(40)));
+    let rig = Rig::with_source(Box::new(FakeMic {
+        dies_after: Some(40),
+    }));
     let t = FakeTranscriber::new(Answer::Text);
     let events = rig.start_test(&t);
     let deadline = Instant::now() + WAIT;
