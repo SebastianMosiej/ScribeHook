@@ -61,6 +61,9 @@ Press **Save**. Settings take effect at once, without a restart; only a change t
   **Record / Stop & send**, the queue with **Retry all** and **Open folder**,
   **Settings…**, **Open log**, **Reset widget position** and **Quit**.
 - The **Status** tab lists waiting and failed notes and why they failed.
+- Behind a proxy, ScribeHook uses the proxy set in Windows (Settings → Network → Proxy,
+  a fixed address; a setup script is not read). The `HTTPS_PROXY` and `NO_PROXY`
+  environment variables override it.
 
 ### Themes
 
