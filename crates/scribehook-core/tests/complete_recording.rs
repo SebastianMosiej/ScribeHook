@@ -169,6 +169,44 @@ fn wav_finish_failure_repairs_the_header_first() {
     assert_eq!(r.duration(), 19_200);
 }
 
+/// A recording whose recorder thread died: the WAV's header was never finished.
+fn gone(duration_ms: u64) -> RecorderEvent {
+    RecorderEvent::Interrupted {
+        duration_ms,
+        error: AudioError::RecorderGone,
+    }
+}
+
+#[test]
+fn a_recording_whose_recorder_died_is_repaired_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = JobStore::open(dir.path()).unwrap();
+    let job = new_job(&store);
+    write_wav(&store, &job);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(store.audio_path(job.id))
+        .unwrap();
+    f.seek(SeekFrom::Start(40)).unwrap();
+    f.write_all(&0u32.to_le_bytes()).unwrap();
+    drop(f);
+    // The duration is not known: the repaired file gives it.
+    let done = complete_recording(&store, job, &gone(1)).unwrap().unwrap();
+    assert_eq!(done.duration_ms, 1200);
+}
+
+#[test]
+fn a_recording_whose_recorder_died_before_any_audio_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = JobStore::open(dir.path()).unwrap();
+    let job = new_job(&store);
+    assert_eq!(
+        complete_recording(&store, job.clone(), &gone(1)).unwrap(),
+        None
+    );
+    assert!(!store.job_dir(job.id).exists());
+}
+
 #[test]
 fn wav_write_failure_is_recognised_by_op() {
     use scribehook_core::audio::AudioError;

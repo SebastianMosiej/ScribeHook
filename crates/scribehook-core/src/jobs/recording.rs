@@ -18,6 +18,7 @@ use std::io;
 
 use super::store::JobStore;
 use super::{Job, JobState};
+use crate::audio::AudioError;
 use crate::audio::recorder::RecorderEvent;
 use crate::audio::wav::repair_wav;
 
@@ -44,8 +45,10 @@ fn outcome(ended: &RecorderEvent) -> Option<Outcome> {
         | RecorderEvent::LimitReached { duration_ms }
         | RecorderEvent::DiskBlocked { duration_ms } => Some(keep(*duration_ms, false)),
         RecorderEvent::Interrupted { duration_ms, error } => {
-            // A failed write or finish can leave the header behind the audio on disk.
-            Some(keep(*duration_ms, error.is_wav_write_failure()))
+            // A failed write or finish, or a recorder that died, can leave the header
+            // behind the audio on disk.
+            let repair = error.is_wav_write_failure() || *error == AudioError::RecorderGone;
+            Some(keep(*duration_ms, repair))
         }
         RecorderEvent::Error(_) => Some(Outcome::Remove),
         RecorderEvent::Prepared { .. } | RecorderEvent::Live { .. } => None,
@@ -56,7 +59,8 @@ fn outcome(ended: &RecorderEvent) -> Option<Outcome> {
 ///
 /// - An ending with `duration_ms > 0` sets `Recorded` and the duration and saves the job:
 ///   `Ok(Some(job))`, for the caller to enqueue. After a WAV write or finish failure the
-///   file is repaired first, and the repaired duration wins.
+///   file is repaired first, and the repaired duration wins (also after the recorder
+///   thread died, [`AudioError::RecorderGone`]); a recording without its WAV is removed.
 /// - `duration_ms == 0`, or a plain `Error`: the recording kept nothing, so the job
 ///   directory is removed: `Ok(None)`.
 ///
@@ -84,12 +88,18 @@ pub fn complete_recording(
             duration_ms,
             repair: false,
         } => duration_ms,
-        Outcome::Keep { repair: true, .. } => match repair_wav(&store.audio_path(job.id))? {
-            0 => {
+        Outcome::Keep { repair: true, .. } => match repair_wav(&store.audio_path(job.id)) {
+            // No audio file: the recording ended before it was created.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 store.remove(job.id)?;
                 return Ok(None);
             }
-            ms => ms,
+            Err(e) => return Err(e),
+            Ok(0) => {
+                store.remove(job.id)?;
+                return Ok(None);
+            }
+            Ok(ms) => ms,
         },
     };
     job.state = JobState::Recorded;

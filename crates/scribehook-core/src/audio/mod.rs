@@ -36,6 +36,10 @@ pub enum AudioError {
         op: &'static str,
         kind: std::io::ErrorKind,
     },
+    /// The recorder thread ended (it panicked): nothing can be recorded until a restart.
+    /// A recording it was making has an unfinished WAV header and an unknown length.
+    #[error("recorder_gone")]
+    RecorderGone,
 }
 
 impl AudioError {
