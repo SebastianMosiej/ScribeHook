@@ -234,9 +234,10 @@ Also check:
 - **Notifications:** a toast for a delivery (with **Notify when a note is delivered** on)
   and for a failure, in the UI language.
 - **Deleting on the Status tab:** click Delete next to a failed recording → the button turns
-  into No and Yes, and pointing at them shows the question; Escape, a click elsewhere, or
-  another tab turns it back into Delete; a double-click on Delete leaves it open; Yes
-  deletes the recording. The same for an archived note, Clear archive and Delete all failed.
+  into `Delete? No Yes`, and pointing at them shows the full question; Escape, a click
+  elsewhere, or another tab turns it back into Delete; a double-click on Delete leaves it
+  open; Yes deletes the recording. The same for an archived note, Clear archive, Delete all
+  failed, and Delete on the Webhooks tab (its question says how many queued recordings move).
 - **Moving the queue:** change the working folder to another disk with a few notes
   queued; while it moves, press the shortcut a few times → nothing starts, then or after
   the move; the next press after the move records normally.

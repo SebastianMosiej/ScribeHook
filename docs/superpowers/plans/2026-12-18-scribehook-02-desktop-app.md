@@ -464,7 +464,7 @@ pub fn confirm_text(lang: Lang, action: ConfirmAction) -> String   // ConfirmAct
 
 **From Task 14:** the hotkey (and tray Record, which is disabled) stays silently ignored while a transcription test records: the tab shows the test's progress, so no `Notice` is added for it.
 
-**From Task 15:** the disk-blocked window's "Open working folder" can reuse `App::on_tray_action(MenuId::OpenQueueFolder)`; `ui::widgets::confirm` is the Yes/No used in tabs (the Status tab later moved to `confirm_in_place`: No and Yes in place of its Delete buttons). `notify_on_success` comes from `main.draft.base()` on the UI thread.
+**From Task 15:** the disk-blocked window's "Open working folder" can reuse `App::on_tray_action(MenuId::OpenQueueFolder)`; `ui::widgets::confirm` is the Yes/No used in tabs (the Status and Webhooks tabs later moved to `confirm_in_place`: "Delete?", No and Yes in place of their Delete buttons, the full question on hover). `notify_on_success` comes from `main.draft.base()` on the UI thread.
 
 - **Missing microphone** (§6.1): its own deferred viewport, shown with `show_no_activate` when opened by the hotkey (the user is typing elsewhere). Text, connected devices with their group, buttons **"Microphone settings"** (`OpenSettings{Microphones}` + bring the main window to the front) and **"Close"**. One instance; the hotkey focuses it (Task 7). The position is remembered (`WIN_MISSING_MIC`) from Task 18.
 - **Disk blocked** (§6.8a): the same pattern; text with the free space and the block value, **"Open working folder"**, **"Close"**.
