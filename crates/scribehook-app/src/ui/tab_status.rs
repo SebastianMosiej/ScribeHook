@@ -82,7 +82,7 @@ enum ArchiveState {
     Ready(ArchiveOutcome),
 }
 
-/// A confirmation on screen: Yes and No in place of the Delete button that asked. It
+/// A confirmation on screen: "Delete?", No and Yes in place of the Delete button that asked. It
 /// closes on an answer, Escape, a click elsewhere, leaving the tab, hiding the window, or
 /// when what it asked about is no longer shown.
 #[derive(PartialEq)]

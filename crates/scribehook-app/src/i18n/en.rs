@@ -43,6 +43,7 @@ impl Catalog for En {
             T::Add => "Add",
             T::Yes => "Yes",
             T::No => "No",
+            T::DeleteQuestion => "Delete?",
             T::OpenFolder => "Open folder",
             T::ProblemsHeading => "Problems",
             T::NoProblems => "none",

@@ -61,6 +61,7 @@ impl Catalog for Pl {
             T::Add => "Dodaj",
             T::Yes => "Tak",
             T::No => "Nie",
+            T::DeleteQuestion => "Usunąć?",
             T::OpenFolder => "Otwórz folder",
             T::ProblemsHeading => "Problemy",
             T::NoProblems => "brak",

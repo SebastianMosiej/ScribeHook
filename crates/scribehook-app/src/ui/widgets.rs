@@ -42,21 +42,47 @@ pub fn confirm(ui: &mut egui::Ui, question: &str, lang: Lang) -> Option<bool> {
     .inner
 }
 
-/// No and Yes drawn in place of the button that asked, with `question` as the hover text
-/// of both: `Some(true)` for Yes, `Some(false)` for No, Escape or a click anywhere else,
-/// `None` while open. The caller draws them where that button was, so the row keeps its
-/// place. No comes first: it takes the spot of the button that asked, so a double-click
-/// on that button lands on No, never on Yes.
+/// "Delete?", No and Yes drawn in place of the Delete button that asked, with the full
+/// `question` as the hover text of all three: `Some(true)` for Yes, `Some(false)` for No,
+/// Escape or a click anywhere else, `None` while open. The caller draws them where that
+/// button was, so the row keeps its place. "Delete?" comes first and takes that button's
+/// spot, so the second click of a double-click lands on it and leaves the question open;
+/// it never lands on Yes.
 pub fn confirm_in_place(ui: &mut egui::Ui, question: &str, lang: Lang) -> Option<bool> {
-    let no = ui.button(i18n::t(lang, T::No)).on_hover_text(question);
-    let yes = ui.button(i18n::t(lang, T::Yes)).on_hover_text(question);
-    if yes.clicked() {
-        return Some(true);
+    ConfirmRow::draw(ui, question, lang).answer(ui)
+}
+
+/// The widgets of an in-place confirmation.
+struct ConfirmRow {
+    /// "Delete?".
+    label: egui::Response,
+    no: egui::Response,
+    yes: egui::Response,
+}
+
+impl ConfirmRow {
+    fn draw(ui: &mut egui::Ui, question: &str, lang: Lang) -> Self {
+        Self {
+            label: ui
+                .label(i18n::t(lang, T::DeleteQuestion))
+                .on_hover_text(question),
+            no: ui.button(i18n::t(lang, T::No)).on_hover_text(question),
+            yes: ui.button(i18n::t(lang, T::Yes)).on_hover_text(question),
+        }
     }
-    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    let elsewhere =
-        ui.input(|i| i.pointer.any_click()) && !yes.contains_pointer() && !no.contains_pointer();
-    (no.clicked() || escape || elsewhere).then_some(false)
+
+    /// The answer given in this pass, if any.
+    fn answer(&self, ui: &egui::Ui) -> Option<bool> {
+        if self.yes.clicked() {
+            return Some(true);
+        }
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let on_row = [&self.label, &self.no, &self.yes]
+            .iter()
+            .any(|r| r.contains_pointer());
+        let elsewhere = ui.input(|i| i.pointer.any_click()) && !on_row;
+        (self.no.clicked() || escape || elsewhere).then_some(false)
+    }
 }
 
 #[cfg(test)]
@@ -73,36 +99,34 @@ mod tests {
         }
     }
 
-    /// Points inside the two buttons.
+    /// Where the parts of the question are.
     struct Spots {
-        /// The first button (No), where the button that asked was.
-        first: egui::Pos2,
-        /// Yes, the second.
+        /// "Delete?", in the spot of the button that asked.
+        label: egui::Pos2,
+        no: egui::Pos2,
         yes: egui::Pos2,
     }
 
-    /// One pass with `events`: the answer, and where the buttons are.
+    /// One pass with `events`: the answer, and where the parts are.
     fn pass(ctx: &egui::Context, events: Vec<egui::Event>) -> (Option<bool>, Spots) {
         let mut answer = None;
-        let mut spots = Spots {
-            first: egui::Pos2::ZERO,
-            yes: egui::Pos2::ZERO,
-        };
+        let mut spots = None;
         let input = egui::RawInput { events, ..screen() };
         let mut out = ctx.run_ui(input, |ui| {
             ui.horizontal(|ui| {
-                let half = egui::vec2(0.0, ui.spacing().interact_size.y / 2.0);
-                spots.first = ui.next_widget_position() + half + egui::vec2(6.0, 0.0);
-                answer = confirm_in_place(ui, "Delete it?", Lang::En);
-                // Just left of the gap after Yes.
-                let gap = ui.spacing().item_spacing.x;
-                spots.yes = ui.next_widget_position() + half - egui::vec2(gap + 6.0, 0.0);
+                let row = ConfirmRow::draw(ui, "Delete it?", Lang::En);
+                answer = row.answer(ui);
+                spots = Some(Spots {
+                    // Its left end: where a Delete button that asked was clicked.
+                    label: row.label.rect.left_center() + egui::vec2(4.0, 0.0),
+                    no: row.no.rect.center(),
+                    yes: row.yes.rect.center(),
+                });
             });
         });
         out.textures_delta.clear();
-        (answer, spots)
+        (answer, spots.expect("drawn"))
     }
-
     fn click_at(ctx: &egui::Context, pos: egui::Pos2) -> Option<bool> {
         let button = |pressed| egui::Event::PointerButton {
             pos,
@@ -150,9 +174,23 @@ mod tests {
     }
 
     #[test]
-    fn a_second_click_where_the_asking_button_was_answers_no() {
+    fn a_click_on_no_answers_no() {
         let ctx = egui::Context::default();
         let (_, spots) = pass(&ctx, Vec::new());
-        assert_eq!(click_at(&ctx, spots.first), Some(false));
+        assert_eq!(click_at(&ctx, spots.no), Some(false));
+    }
+
+    #[test]
+    fn a_second_click_where_the_asking_button_was_keeps_the_question_open() {
+        let ctx = egui::Context::default();
+        let (_, spots) = pass(&ctx, Vec::new());
+        assert_eq!(click_at(&ctx, spots.label), None);
+    }
+
+    #[test]
+    fn the_question_is_shown_left_of_no_and_yes() {
+        let ctx = egui::Context::default();
+        let (_, spots) = pass(&ctx, Vec::new());
+        assert!(spots.label.x < spots.no.x && spots.no.x < spots.yes.x);
     }
 }
