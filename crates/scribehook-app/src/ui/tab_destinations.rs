@@ -106,6 +106,11 @@ impl Default for DestinationsTab {
 }
 
 impl DestinationsTab {
+    /// The tab was left (or the window hidden): an open confirmation is dropped.
+    pub fn leave(&mut self) {
+        self.confirm_delete = None;
+    }
+
     /// Draws the tab; edits go to `draft`; `stored` says which secrets are saved.
     pub fn draw(
         &mut self,
@@ -250,6 +255,21 @@ impl DestinationsTab {
             {
                 draft.settings.active_destination = id.clone();
             }
+            if self.confirm_delete.as_ref() == Some(id) {
+                let waiting = view.waiting.get(id).copied().unwrap_or(0);
+                let question = i18n::confirm_delete_destination(lang, waiting);
+                match widgets::confirm_in_place(ui, &question, lang) {
+                    Some(true) => {
+                        if destination_list::delete(draft, id).is_ok() {
+                            self.selected = None;
+                        }
+                        self.confirm_delete = None;
+                    }
+                    Some(false) => self.confirm_delete = None,
+                    None => {}
+                }
+                return;
+            }
             // Deleting the active destination is refused; the button says why.
             let delete = ui
                 .add_enabled(!active, egui::Button::new(i18n::t(lang, T::Delete)))
@@ -258,20 +278,6 @@ impl DestinationsTab {
                 self.confirm_delete = Some(id.clone());
             }
         });
-        if self.confirm_delete.as_ref() == Some(id) {
-            let waiting = view.waiting.get(id).copied().unwrap_or(0);
-            let question = i18n::confirm_delete_destination(lang, waiting);
-            match widgets::confirm(ui, &question, lang) {
-                Some(true) => {
-                    if destination_list::delete(draft, id).is_ok() {
-                        self.selected = None;
-                    }
-                    self.confirm_delete = None;
-                }
-                Some(false) => self.confirm_delete = None,
-                None => {}
-            }
-        }
 
         ui.add_space(SECTION_GAP);
         self.draw_test(ui, draft, id, stored.store(), view);

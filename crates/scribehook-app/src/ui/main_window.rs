@@ -321,6 +321,7 @@ impl MainWindow {
     pub fn on_hide(&mut self) {
         self.mics.stop();
         self.status.leave();
+        self.dests.leave();
         self.general.leave();
     }
 
@@ -459,6 +460,9 @@ impl MainWindow {
             // The archive is read again when the tab is opened again.
             if self.tab != MainTab::Status {
                 self.status.leave();
+            }
+            if self.tab != MainTab::Destinations {
+                self.dests.leave();
             }
             if self.tab != MainTab::General {
                 self.general.leave();
