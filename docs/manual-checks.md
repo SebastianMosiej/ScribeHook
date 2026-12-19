@@ -233,6 +233,9 @@ Also check:
 
 - **Notifications:** a toast for a delivery (with **Notify when a note is delivered** on)
   and for a failure, in the UI language.
+- **Start in the tray:** with **Start minimized** on, a start shows no flash of the
+  settings window and a toast that ScribeHook is running, naming the shortcut; with
+  **Notify when started in the tray** off, no toast.
 - **Failed reminder:** make a note fail (wrong API key) → the icon turns red. Set the
   reminder to 1 day and wait a day, or edit `first_failure_at` in its `job.json` while
   the app is closed → after a start: one reminder notice (the icon stays red).
