@@ -254,5 +254,6 @@ Also check:
 | Date | Checks | Result | Notes |
 |---|---|---|---|
 | 2026-12-19 | D1 | ✅ pass | Widget appears while typing in Notepad; no lost keys, focus kept. |
+| 2026-12-19 | D2 | ❌ fail | **Stop & send** was off-screen: a long microphone name pushed the buttons past the widget's edge. Fixed in `022e35d`; to be rerun. |
 | — | D2–D16 | pending | |
 | — | Also check | pending | |
