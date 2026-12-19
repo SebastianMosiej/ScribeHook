@@ -6,7 +6,7 @@ fn defaults_match_spec() {
     let s = Settings::default();
     assert_eq!(s.schema_version, 1);
     assert_eq!(s.hotkey, "Ctrl+Alt+R");
-    assert_eq!(s.transcription_language, "pl");
+    assert_eq!(s.transcription_language, "", "detected per note");
     assert_eq!(s.model_id, "scribe_v1");
     assert_eq!(s.source, "windows-scribehook");
     assert!(!s.tag_audio_events);

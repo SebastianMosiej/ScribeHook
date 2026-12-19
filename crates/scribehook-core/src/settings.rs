@@ -275,7 +275,8 @@ impl Default for Settings {
             schema_version: SCHEMA_VERSION,
             hotkey: "Ctrl+Alt+R".into(),
             microphones: Vec::new(),
-            transcription_language: "pl".into(),
+            // Empty: ElevenLabs detects the language of each note.
+            transcription_language: String::new(),
             model_id: "scribe_v1".into(),
             source: "windows-scribehook".into(),
             tag_audio_events: false,
