@@ -210,7 +210,7 @@ Each check gives the expected result after the arrow.
   - the quit question appears with a recording, with waiting recordings and with unsaved
     changes, and not otherwise;
   - quit during a recording → after a restart the note is delivered.
-- **D13** **Test ElevenLabs** → the text is shown; no job, no archive entry, no webhook
+- **D13** ✅ **Test ElevenLabs** → the text is shown; no job, no archive entry, no webhook
   call. Before a start, create an empty folder `scribehook-test-check` in `%TEMP%` → it is
   gone after the start, and the log says "leftover test recordings deleted".
 - **D14** **Test** for each destination kind; switch the active destination with a note in
@@ -267,5 +267,6 @@ Also check:
 | 2026-12-19 | D11 | ✅ pass | A second start while recording brought up the first instance's window; the recording went on; one tray icon; the second start logged nothing. |
 | — | D10 | pending | |
 | 2026-12-19 | D12 | ✅ pass | ✕ hides or quits per the option; the quit question only with work left; a note recorded at quit is delivered after the restart. |
-| — | D13–D16 | pending | |
+| 2026-12-19 | D13 | ✅ pass | Test transcription shown with no job, archive entry or webhook call; the leftover test folder was removed at start. |
+| — | D14–D16 | pending | |
 | — | Also check | pending | |
