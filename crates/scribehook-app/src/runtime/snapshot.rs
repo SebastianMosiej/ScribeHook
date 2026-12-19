@@ -121,6 +121,8 @@ pub struct UiSnapshot {
     pub testing: bool,
     /// Free space on the volumes of the queue and the archive, as last checked.
     pub disk: DiskStatus,
+    /// The least free space behind `disk`, in bytes (`None`: not read yet or unreadable).
+    pub disk_free: Option<u64>,
     /// Failed jobs waiting longer than the reminder days.
     pub overdue_failed: usize,
 }

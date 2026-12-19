@@ -73,25 +73,28 @@ impl OncePerDay {
     }
 }
 
-/// The worst free-space status over the volumes holding `paths`. A volume whose free
-/// space cannot be read counts as fine (logged): the recorder still guards the disk.
+/// The worst free-space status over the volumes holding `paths`, and the least free space
+/// read (the one the status comes from: the thresholds are the same for every volume).
+/// A volume whose free space cannot be read counts as fine (logged): the recorder still
+/// guards the disk.
 pub fn worst_status(
     paths: &[&Path],
     free_bytes: fn(&Path) -> io::Result<u64>,
     warn: u64,
     block: u64,
-) -> DiskStatus {
-    paths
+) -> (DiskStatus, Option<u64>) {
+    let least = paths
         .iter()
-        .map(|p| match free_bytes(p) {
-            Ok(free) => evaluate(free, warn, block),
+        .filter_map(|p| match free_bytes(p) {
+            Ok(free) => Some(free),
             Err(e) => {
                 tracing::warn!(kind = ?e.kind(), "free space unknown");
-                DiskStatus::Ok
+                None
             }
         })
-        .max()
-        .unwrap_or(DiskStatus::Ok)
+        .min();
+    let status = least.map_or(DiskStatus::Ok, |free| evaluate(free, warn, block));
+    (status, least)
 }
 
 /// How many failed jobs have waited more than `days` since they first failed. Below one
@@ -193,23 +196,32 @@ mod tests {
     fn the_worst_volume_decides() {
         let p = [Path::new("a"), Path::new("b")];
         assert_eq!(
-            worst_status(&p, free_1gb, 2_000_000_000, 500_000_000),
+            worst_status(&p, free_1gb, 2_000_000_000, 500_000_000).1,
+            Some(1_000_000_000),
+            "the free space the status comes from"
+        );
+        assert_eq!(
+            worst_status(&p, free_unknown, 2_000_000_000, 500_000_000).1,
+            None
+        );
+        assert_eq!(
+            worst_status(&p, free_1gb, 2_000_000_000, 500_000_000).0,
             DiskStatus::Warn
         );
         assert_eq!(
-            worst_status(&p, free_1gb, 900_000_000, 500_000_000),
+            worst_status(&p, free_1gb, 900_000_000, 500_000_000).0,
             DiskStatus::Ok
         );
         assert_eq!(
-            worst_status(&p, free_1gb, 3_000_000_000, 2_000_000_000),
+            worst_status(&p, free_1gb, 3_000_000_000, 2_000_000_000).0,
             DiskStatus::Block
         );
         assert_eq!(
-            worst_status(&p, free_unknown, 2_000_000_000, 500_000_000),
+            worst_status(&p, free_unknown, 2_000_000_000, 500_000_000).0,
             DiskStatus::Ok
         );
         assert_eq!(
-            worst_status(&[], free_1gb, 2_000_000_000, 500_000_000),
+            worst_status(&[], free_1gb, 2_000_000_000, 500_000_000).0,
             DiskStatus::Ok
         );
     }

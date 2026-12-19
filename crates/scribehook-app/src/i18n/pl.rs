@@ -522,6 +522,16 @@ impl Catalog for Pl {
         )
     }
 
+    fn low_space(&self, free: &str, limit: &str, blocked: bool) -> String {
+        if blocked {
+            format!(
+                "Za mało miejsca na dysku, by nagrywać: wolne {free}, nagrywanie jest blokowane poniżej {limit}."
+            )
+        } else {
+            format!("Mało miejsca na dysku: wolne {free}, ostrzeżenie zaczyna się poniżej {limit}.")
+        }
+    }
+
     fn decimal_separator(&self) -> char {
         ','
     }

@@ -33,6 +33,7 @@ use std::collections::BTreeMap;
 
 use scribehook_core::audio::DeviceInfo;
 use scribehook_core::destination::DestinationId;
+use scribehook_core::disk::DiskStatus;
 use scribehook_core::pipeline::QueueSummary;
 
 /// Name of the live-validation thread.
@@ -103,9 +104,35 @@ pub struct BannerItem {
     pub tab: MainTab,
 }
 
+/// The free-space line: an error below the recording block, a warning below the warning
+/// threshold, nothing otherwise (or before the space is known). Fixed on the Storage tab.
+pub fn disk_item(
+    lang: Lang,
+    status: DiskStatus,
+    free: Option<u64>,
+    warn: u64,
+    block: u64,
+) -> Option<BannerItem> {
+    let (limit, error) = match status {
+        DiskStatus::Ok => return None,
+        DiskStatus::Warn => (warn, false),
+        DiskStatus::Block => (block, true),
+    };
+    Some(BannerItem {
+        error,
+        text: i18n::low_space(lang, free?, limit, error),
+        tab: MainTab::Storage,
+    })
+}
+
 /// Every problem at once, errors first (each group in its original order); a shortcut
-/// that cannot be used is an error of the General tab.
-pub fn banner(lang: Lang, problems: &[Problem], hotkey: Option<HotkeyIssue>) -> Vec<BannerItem> {
+/// that cannot be used is an error of the General tab, low free space one of Storage.
+pub fn banner(
+    lang: Lang,
+    problems: &[Problem],
+    hotkey: Option<HotkeyIssue>,
+    disk: Option<BannerItem>,
+) -> Vec<BannerItem> {
     let hotkey = hotkey.map(|i| BannerItem {
         error: true,
         text: i18n::hotkey_issue(lang, i).to_string(),
@@ -116,7 +143,7 @@ pub fn banner(lang: Lang, problems: &[Problem], hotkey: Option<HotkeyIssue>) -> 
         text: i18n::problem(lang, p),
         tab: problem_tab(p),
     });
-    let mut items: Vec<BannerItem> = hotkey.into_iter().chain(problems).collect();
+    let mut items: Vec<BannerItem> = hotkey.into_iter().chain(disk).chain(problems).collect();
     // Stable: each group keeps its order.
     items.sort_by_key(|i| !i.error);
     items
@@ -150,6 +177,10 @@ pub struct WindowView<'a> {
     pub jobs: &'a [JobRow],
     /// The queue moved but the settings were not written: Save stays available.
     pub unsaved_move: bool,
+    /// Free space on the queue's and the archive's volumes, as last checked.
+    pub disk: DiskStatus,
+    /// The least free space behind `disk`, in bytes.
+    pub disk_free: Option<u64>,
 }
 
 /// Where a queue move started by a save stands (§6.8a).
@@ -340,12 +371,21 @@ impl MainWindow {
             moving,
             jobs,
             unsaved_move,
+            disk,
+            disk_free,
         } = view;
         let mut action = None;
         tab_panel(ui, &mut self.tab, lang);
         egui::Panel::top("main_problems").show(ui, |ui| {
             ui.strong(i18n::t(lang, T::ProblemsHeading));
-            let items = banner(lang, &self.problems, hotkey_issue);
+            let base = self.draft.base();
+            let block = scribehook_core::disk::block_threshold(
+                &base.disk.block,
+                base.quality,
+                base.max_recording_min,
+            );
+            let disk_line = disk_item(lang, disk, disk_free, base.disk.warn_bytes, block);
+            let items = banner(lang, &self.problems, hotkey_issue, disk_line);
             if items.is_empty() {
                 ui.colored_label(theme.success, i18n::t(lang, T::NoProblems));
             }
@@ -532,6 +572,37 @@ mod tests {
     }
 
     #[test]
+    fn low_space_shows_in_the_banner() {
+        const GB: u64 = 1_000_000_000;
+        let (warn, block) = (360 * GB, 300 * GB);
+        for lang in [Lang::En, Lang::Pl] {
+            let w = disk_item(lang, DiskStatus::Warn, Some(356 * GB), warn, block).expect("warn");
+            assert!(!w.error);
+            assert_eq!(w.tab, MainTab::Storage);
+            assert!(
+                w.text.contains("356") && w.text.contains("360"),
+                "{}",
+                w.text
+            );
+            let b = disk_item(lang, DiskStatus::Block, Some(200 * GB), warn, block).expect("block");
+            assert!(b.error);
+            assert!(
+                b.text.contains("200") && b.text.contains("300"),
+                "{}",
+                b.text
+            );
+            assert_eq!(
+                disk_item(lang, DiskStatus::Ok, Some(500 * GB), warn, block),
+                None
+            );
+            assert_eq!(disk_item(lang, DiskStatus::Warn, None, warn, block), None);
+            // An error goes first, a warning after the errors.
+            let items = banner(lang, &[Problem::ArchiveUnbounded], None, Some(b.clone()));
+            assert_eq!(items[0], b);
+        }
+    }
+
+    #[test]
     fn problems_point_to_the_tab_that_fixes_them() {
         use Problem::*;
         for (p, tab) in [
@@ -569,6 +640,7 @@ mod tests {
             Lang::En,
             &[warning.clone(), error.clone()],
             Some(HotkeyIssue::InUse),
+            None,
         );
         let summary: Vec<(bool, MainTab)> = items.iter().map(|i| (i.error, i.tab)).collect();
         assert_eq!(
@@ -584,7 +656,7 @@ mod tests {
             items[0].text,
             i18n::hotkey_issue(Lang::En, HotkeyIssue::InUse)
         );
-        assert!(banner(Lang::Pl, &[], None).is_empty());
+        assert!(banner(Lang::Pl, &[], None, None).is_empty());
     }
 
     #[test]

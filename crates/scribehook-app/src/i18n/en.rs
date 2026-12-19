@@ -485,6 +485,16 @@ impl Catalog for En {
         )
     }
 
+    fn low_space(&self, free: &str, limit: &str, blocked: bool) -> String {
+        if blocked {
+            format!(
+                "Not enough disk space to record: {free} free, recording is blocked below {limit}."
+            )
+        } else {
+            format!("Low disk space: {free} free, the warning starts below {limit}.")
+        }
+    }
+
     fn decimal_separator(&self) -> char {
         '.'
     }

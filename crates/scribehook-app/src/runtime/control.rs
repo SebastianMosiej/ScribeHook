@@ -318,14 +318,26 @@ impl ControlLoop {
         let archive = s.archive.enabled.then(|| s.archive.effective_dir());
         let mut paths = vec![self.deps.store.root()];
         paths.extend(archive.as_deref());
-        let status = checks::worst_status(&paths, self.deps.free_bytes, s.disk.warn_bytes, block);
-        let changed = self.deps.snapshot.write().is_ok_and(|mut snap| {
-            let changed = snap.disk != status;
-            snap.disk = status;
-            changed
-        });
-        if changed {
+        let (status, free) =
+            checks::worst_status(&paths, self.deps.free_bytes, s.disk.warn_bytes, block);
+        // The amount is shown in the window: a new one repaints it; only a new status
+        // is logged.
+        let (status_changed, changed) = self
+            .deps
+            .snapshot
+            .write()
+            .map(|mut snap| {
+                let status_changed = snap.disk != status;
+                let changed = status_changed || snap.disk_free != free;
+                snap.disk = status;
+                snap.disk_free = free;
+                (status_changed, changed)
+            })
+            .unwrap_or_default();
+        if status_changed {
             tracing::info!(?status, "free space");
+        }
+        if changed {
             (self.deps.repaint)();
         }
         let shown_by_recorder = self.recording() && status == DiskStatus::Block;

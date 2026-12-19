@@ -1432,7 +1432,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Copies of only what the window draws, taken under a short read lock.
-        let (queue, devices, recording, waiting, jobs) = self
+        let (queue, devices, recording, waiting, jobs, disk, disk_free) = self
             .snapshot
             .read()
             .map(|s| {
@@ -1447,6 +1447,8 @@ impl eframe::App for App {
                     recording,
                     waiting,
                     s.jobs.clone(),
+                    s.disk,
+                    s.disk_free,
                 )
             })
             .unwrap_or_default();
@@ -1466,6 +1468,8 @@ impl eframe::App for App {
                 moving: self.relocation.as_ref().map(Relocation::state),
                 jobs: &jobs,
                 unsaved_move: self.unsaved_move,
+                disk,
+                disk_free,
             },
         );
         match action {

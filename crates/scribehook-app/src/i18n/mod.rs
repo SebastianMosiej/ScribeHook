@@ -152,6 +152,9 @@ pub trait Catalog {
     fn archive_summary(&self, n: usize, size: &str) -> String;
     /// Recording did not start: only `free` is left, it needs `block`.
     fn disk_blocked(&self, free: &str, block: &str) -> String;
+    /// Free space is low: `free` is left, below `limit` (the warning, or the recording
+    /// block when `blocked`).
+    fn low_space(&self, free: &str, limit: &str, blocked: bool) -> String;
     /// The title and body of a notification.
     fn notice(&self, n: &Notice) -> (String, String);
 }
@@ -337,6 +340,16 @@ pub fn queue_summary(lang: Lang, pending: usize, failed: usize) -> String {
 /// A size in decimal units (1 GB = 10^9 bytes, as in the spec): one decimal for GB, whole
 /// numbers below; "1.9 GB" in English, "1,9 GB" in Polish; a trailing ".0" is dropped. The
 /// unit is picked after rounding, so a value never shows as "1000 MB".
+/// The problem line for low free space (see [`Catalog::low_space`]).
+pub fn low_space(lang: Lang, free: u64, limit: u64, blocked: bool) -> String {
+    catalog(lang).low_space(
+        &format_bytes(lang, free),
+        &format_bytes(lang, limit),
+        blocked,
+    )
+}
+
+/// `bytes` for people.
 pub fn format_bytes(lang: Lang, bytes: u64) -> String {
     const K: u128 = 1_000;
     const M: u128 = 1_000_000;
