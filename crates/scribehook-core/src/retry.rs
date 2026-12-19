@@ -13,6 +13,10 @@ pub const BACKOFF: [Duration; 5] = [
 /// Delay for every attempt beyond `BACKOFF`.
 pub const TAIL: Duration = Duration::from_secs(3600);
 pub const GIVE_UP_AFTER: Duration = Duration::from_secs(24 * 3600);
+/// Failures past `GIVE_UP_AFTER` before a stage gives up. The window is wall-clock time,
+/// which runs on while the PC sleeps, so the first attempts after a wake-up, often
+/// before the network is back, must not end the job at once.
+pub const GIVE_UP_LATE_FAILURES: u32 = 3;
 
 /// Delay before retry number `attempt` (1-based; 0 behaves like 1).
 pub fn next_delay(attempt: u32) -> Duration {
@@ -20,7 +24,7 @@ pub fn next_delay(attempt: u32) -> Duration {
     BACKOFF.get(idx).copied().unwrap_or(TAIL)
 }
 
-/// True once `GIVE_UP_AFTER` of wall-clock time has passed since the first
+/// True once `GIVE_UP_AFTER` of wall-clock time has passed since the stage's first
 /// failure. A clock that went backwards is never exhausted.
 pub fn is_exhausted(first_failure_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     match (now - first_failure_at).to_std() {

@@ -89,8 +89,15 @@ pub struct Job {
     pub upload_mode: UploadMode,
     pub device_name: String,
     pub attempts: u32,
+    /// The job's first failure in any stage; drives the Failed reminder.
     #[serde(default)]
     pub first_failure_at: Option<DateTime<Utc>>,
+    /// The first failure of the current stage; drives the 24 h give-up.
+    #[serde(default)]
+    pub stage_failed_at: Option<DateTime<Utc>>,
+    /// Failures of the current stage after its give-up window ran out.
+    #[serde(default)]
+    pub late_failures: u32,
     #[serde(default)]
     pub next_attempt_at: Option<DateTime<Utc>>,
     #[serde(default)]

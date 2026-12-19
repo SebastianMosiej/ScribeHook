@@ -13,6 +13,7 @@ use scribehook_core::errors::{ErrorClass, Stage, StageError};
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::jobs::{AUDIO_FILE, FailureClass, Job, JobId, JobState, Transcript};
 use scribehook_core::pipeline::{Worker, WorkerDeps, WorkerEvent};
+use scribehook_core::retry::GIVE_UP_LATE_FAILURES;
 use scribehook_core::settings::Quality;
 use scribehook_core::sink::{HttpSink, Sink, SinkResolver};
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
@@ -340,6 +341,12 @@ async fn exhausted_moves_to_failed() {
     w.resume().unwrap();
     w.run_once().await;
     env.clock.advance(Duration::hours(25));
+    // Past the window, a job still gets its last few attempts.
+    for _ in 1..GIVE_UP_LATE_FAILURES {
+        assert_eq!(w.run_once().await, Some(job.id));
+        assert_eq!(env.load(job.id).unwrap().state, JobState::Transcribed);
+        env.clock.advance(Duration::hours(1));
+    }
     assert_eq!(w.run_once().await, Some(job.id));
     let j = env.load(job.id).unwrap();
     assert_eq!(j.state, JobState::Failed);
@@ -815,7 +822,26 @@ async fn reconfigure_uses_new_transcriber_on_requeue() {
 }
 
 #[tokio::test]
-async fn give_up_window_spans_stages() {
+async fn a_failure_right_after_a_long_sleep_is_retried() {
+    let env = Env::new().await;
+    hook_status(&env, 503).await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await; // fails on Friday evening
+    env.clock.advance(Duration::hours(62)); // the laptop slept until Monday
+    w.run_once().await; // the network is not up yet
+    let j = env.load(job.id).unwrap();
+    assert_eq!(j.state, JobState::Transcribed);
+    assert!(j.next_attempt_at.is_some());
+    hook_status(&env, 200).await;
+    env.clock.advance(Duration::hours(1));
+    w.run_once().await;
+    assert!(env.load(job.id).is_none(), "delivered");
+}
+
+#[tokio::test]
+async fn give_up_window_restarts_with_each_stage() {
     let env = Env::new().await;
     hook_status(&env, 503).await;
     env.stt.reset().await;
@@ -836,10 +862,13 @@ async fn give_up_window_spans_stages() {
     w.run_once().await; // transcription ok, delivery fails
     let j = env.load(job.id).unwrap();
     assert_eq!((j.state, j.attempts), (JobState::Transcribed, 1));
+    // The reminder still counts from the job's first failure; the give-up from the
+    // delivery's.
     assert_eq!(j.first_failure_at, Some(t0()));
-    env.clock.advance(Duration::hours(25));
+    assert_eq!(j.stage_failed_at, Some(t0() + Duration::seconds(10)));
+    env.clock.advance(Duration::hours(23));
     w.run_once().await;
-    assert_failed(&env.load(job.id).unwrap(), FailureClass::Exhausted);
+    assert_eq!(env.load(job.id).unwrap().state, JobState::Transcribed);
 }
 
 #[tokio::test]

@@ -114,7 +114,7 @@ The `Transcriber` and `Sink` traits are extension points for future features (lo
 - `id` = UUID v7 (time-sortable).
 - States: `Recording → Recorded → Transcribed → Delivered` (+ `Failed` after retries are exhausted, + `Discarded`). `job.json` is written atomically (write to a temporary file + rename).
 - **The transcription is stored in the job** – retrying the webhook does not call ElevenLabs again (cost).
-- Retried: network errors, timeouts, HTTP 408/429/5xx. Backoff: 10 s, 30 s, 2 min, 10 min, 30 min, then every 1 h; max 24 h, then `Failed`. 4xx (other than 408/429) → `Failed` immediately (bad key/URL – retrying will not help).
+- Retried: network errors, timeouts, HTTP 408/429/5xx. Backoff: 10 s, 30 s, 2 min, 10 min, 30 min, then every 1 h; max 24 h per stage (transcription, delivery) counted from that stage's first failure, then `Failed` after 3 more failed attempts (a PC that slept through the 24 h gets its retries when it wakes). 4xx (other than 408/429) → `Failed` immediately (bad key/URL – retrying will not help).
 - After application start: resume all unfinished jobs; `Recording` with no recording in progress → `Recorded` (whatever was saved).
 - Jobs are processed in order (FIFO), one at a time.
 - Success → move to the archive (if enabled, §6.8a) or delete the job directory. `Discarded` → deleted immediately. Full deletion rules: §6.2a.

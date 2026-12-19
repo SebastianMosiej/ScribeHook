@@ -20,7 +20,7 @@ use crate::fs_move::sweep_leftovers;
 use crate::jobs::store::JobStore;
 use crate::jobs::{FailureClass, Job, JobId, JobState};
 use crate::payload::build_payload;
-use crate::retry::{TAIL, is_exhausted, next_delay};
+use crate::retry::{GIVE_UP_LATE_FAILURES, TAIL, is_exhausted, next_delay};
 use crate::sink::SinkResolver;
 use crate::transcribe::{AudioUpload, Transcriber};
 use chrono::{DateTime, Utc};
@@ -133,10 +133,12 @@ fn due_at(j: &Job, now: DateTime<Utc>) -> DateTime<Utc> {
     }
 }
 
-/// A stage succeeded: the attempt counters restart. `first_failure_at` is kept so the
-/// 24 h give-up spans the whole job.
+/// A stage succeeded: the attempt counters and the give-up window restart; the next
+/// stage gets its own 24 h. `first_failure_at` is kept for the Failed reminder.
 fn finish_stage(j: &mut Job) {
     j.attempts = 0;
+    j.stage_failed_at = None;
+    j.late_failures = 0;
     j.next_attempt_at = None;
     j.failure = None;
     j.last_error = None;
@@ -146,10 +148,13 @@ fn finish_stage(j: &mut Job) {
 /// terminal `Failed/<class>`. Returns the event to announce.
 ///
 /// Every failure stamps `first_failure_at` if it is unset, terminal ones included: the
-/// stamp drives both the 24 h give-up and the Failed reminder (`retention::overdue_failed`).
+/// stamp drives the Failed reminder (`retention::overdue_failed`). The give-up counts
+/// from the stage's own first failure (`stage_failed_at`) and needs
+/// `GIVE_UP_LATE_FAILURES` failures past its window.
 fn apply_failure(job: &mut Job, err: StageError, now: DateTime<Utc>) -> WorkerEvent {
     let id = job.id;
-    let first = *job.first_failure_at.get_or_insert(now);
+    job.first_failure_at.get_or_insert(now);
+    let stage_first = *job.stage_failed_at.get_or_insert(now);
     let event = match FailureClass::from_terminal(err.class) {
         Some(class) => {
             job.state = JobState::Failed;
@@ -159,7 +164,10 @@ fn apply_failure(job: &mut Job, err: StageError, now: DateTime<Utc>) -> WorkerEv
         }
         None => {
             job.attempts += 1;
-            if is_exhausted(first, now) {
+            if is_exhausted(stage_first, now) {
+                job.late_failures += 1;
+            }
+            if job.late_failures >= GIVE_UP_LATE_FAILURES {
                 job.state = JobState::Failed;
                 job.failure = Some(FailureClass::Exhausted);
                 job.next_attempt_at = None;

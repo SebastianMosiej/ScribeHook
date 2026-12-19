@@ -19,6 +19,8 @@ fn job(text: &str, duration_ms: u64, transcript: bool) -> Job {
         device_name: "mic".into(),
         attempts: 0,
         first_failure_at: None,
+        stage_failed_at: None,
+        late_failures: 0,
         next_attempt_at: None,
         failure: None,
         last_error: None,
