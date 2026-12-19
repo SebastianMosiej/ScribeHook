@@ -220,7 +220,7 @@ Each check gives the expected result after the arrow.
     it is delivered without a restart;
   - restart the computer with a note in the queue and no network → it is delivered after
     the start, once the network is back.
-- **D16** Themes:
+- **D16** ✅ Themes:
   - switch Windows between light and dark mode while the app runs, also with the main
     window hidden → the windows, widget and tray follow within about a second;
     **Always use one theme** ignores the switch; the choice survives a restart;
@@ -268,5 +268,6 @@ Also check:
 | — | D10 | pending | |
 | 2026-12-19 | D12 | ✅ pass | ✕ hides or quits per the option; the quit question only with work left; a note recorded at quit is delivered after the restart. |
 | 2026-12-19 | D13 | ✅ pass | Test transcription shown with no job, archive entry or webhook call; the leftover test folder was removed at start. |
-| — | D14–D16 | pending | |
+| 2026-12-19 | D16 | ✅ pass | After `05e4659`: selected tabs and destinations kept the normal text color on the highlight in every theme. |
+| — | D14–D15 | pending | |
 | — | Also check | pending | |
