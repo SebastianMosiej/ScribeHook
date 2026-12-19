@@ -75,8 +75,24 @@ fn real_probe_writable() {
     let dir = tempfile::tempdir().unwrap();
     assert!(p.is_writable(dir.path()));
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-    assert!(!p.is_writable(&dir.path().join("missing")));
-    assert!(!dir.path().join("missing").exists());
+}
+
+#[test]
+fn a_missing_folder_that_can_be_created_is_writable() {
+    let p = RealFsProbe;
+    let dir = tempfile::tempdir().unwrap();
+    // A fresh install: the folder and its parent do not exist yet.
+    assert!(p.is_writable(&dir.path().join("missing").join("archive")));
+    assert!(
+        !dir.path().join("missing").exists(),
+        "the probe creates nothing"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    // A file where a folder should be cannot become one.
+    let file = dir.path().join("file");
+    std::fs::write(&file, b"x").unwrap();
+    assert!(!p.is_writable(&file));
+    assert!(!p.is_writable(&file.join("archive")));
 }
 
 #[test]

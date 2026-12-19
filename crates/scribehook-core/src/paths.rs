@@ -75,7 +75,11 @@ impl FsProbe for RealFsProbe {
         is_cloud_path(p, &|k| std::env::var(k).ok())
     }
 
-    /// A crash between create and delete may leave a `.scribehook-probe-*` file.
+    /// An existing folder is writable when a file can be created in it. A missing one is
+    /// writable when it can be created: a folder can be created in its nearest existing
+    /// parent (a folder, not a file: a drive root such as `C:\` allows only folders).
+    /// Nothing is left behind, but a crash between create and delete may leave a
+    /// `.scribehook-probe-*` file or folder.
     fn is_writable(&self, p: &Path) -> bool {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
@@ -87,18 +91,36 @@ impl FsProbe for RealFsProbe {
             COUNTER.fetch_add(1, Ordering::Relaxed),
             nanos
         );
-        let file = p.join(name);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&file)
-        {
-            Ok(f) => {
-                drop(f);
-                let _ = std::fs::remove_file(&file);
-                true
+        match std::fs::metadata(p) {
+            Ok(m) if m.is_dir() => {
+                let file = p.join(name);
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&file)
+                {
+                    Ok(f) => {
+                        drop(f);
+                        let _ = std::fs::remove_file(&file);
+                        true
+                    }
+                    Err(_) => false,
+                }
             }
-            Err(_) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(parent) = p.ancestors().skip(1).find(|a| a.exists()) else {
+                    return false;
+                };
+                let dir = parent.join(name);
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_dir(&dir);
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
+            _ => false,
         }
     }
 }

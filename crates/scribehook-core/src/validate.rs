@@ -115,8 +115,8 @@ fn check_dir(fs: &dyn FsProbe, dir: &Path, codes: [Problem; 3], out: &mut Vec<Pr
 /// URL and secret checks apply only to the active destination. An `Hmac` secret
 /// is optional and therefore not validated.
 ///
-/// The caller must create the work and archive directories (`create_dir_all`)
-/// before validating: a missing directory reads as not writable.
+/// A missing work or archive directory is fine when it can be created (a fresh
+/// install has neither until the first recording and the first archived note).
 pub fn validate(s: &Settings, secrets: &dyn SecretStore, fs: &dyn FsProbe) -> Vec<Problem> {
     let mut out = Vec::new();
     let api = read_secret(secrets, &SecretKey::ElevenLabsApiKey);
