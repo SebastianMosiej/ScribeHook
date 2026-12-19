@@ -54,6 +54,11 @@ impl StageError {
         Self::new(stage, ErrorClass::Config, None, detail)
     }
 
+    /// A transient failure with no HTTP status (`detail` is fixed text).
+    pub fn retryable(stage: Stage, detail: impl Into<String>) -> Self {
+        Self::new(stage, ErrorClass::Retryable, None, detail)
+    }
+
     /// Non-success HTTP status of `service`, classified by [`classify_http`]. The detail
     /// is fixed text; the response body is never included.
     pub fn http(stage: Stage, status: u16, service: &str) -> Self {
