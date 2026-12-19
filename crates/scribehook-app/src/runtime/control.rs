@@ -344,7 +344,8 @@ impl ControlLoop {
         } else {
             RecorderEvent::Error(AudioError::RecorderGone)
         };
-        self.handle(Input::Recorder(ev));
+        // As every recorder event: a running transcription test takes it first.
+        self.on_recorder(ev);
     }
 
     /// Sends `c` to the recorder, or answers it when the recorder is gone.
@@ -452,6 +453,11 @@ impl ControlLoop {
 
     /// Starts a transcription test when the recorder is free; answers at once otherwise.
     fn start_test(&mut self, req: TestRequest) {
+        if self.recorder_gone {
+            let e = TestError::Audio(AudioError::RecorderGone);
+            let _ = req.reply.send(TestEvent::Done(Err(e)));
+            return;
+        }
         if let Some(refusal) = self.controller.test_refusal() {
             let e = match refusal {
                 TestRefusal::Busy => TestError::Busy,

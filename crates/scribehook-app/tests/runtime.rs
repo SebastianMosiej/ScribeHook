@@ -471,6 +471,38 @@ fn a_recording_whose_completion_fails_is_queued_once_it_works() {
 }
 
 #[test]
+fn a_recorder_that_dies_during_a_test_ends_the_test() {
+    let rig = Rig::with_source(Box::new(DiesAfter(40)));
+    let t = FakeTranscriber::new(Answer::Text);
+    let events = rig.start_test(&t);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if let TestEvent::Done(r) = events.recv_timeout(left).expect("the test ends") {
+            assert_eq!(r.err(), Some(TestError::Audio(AudioError::RecorderGone)));
+            break;
+        }
+    }
+    // A new test is refused at once rather than sent to the dead recorder.
+    let (reply, again) = crossbeam_channel::unbounded();
+    rig.control.send(ControlMsg::TestTranscription(TestRequest {
+        transcriber: t.clone(),
+        quality: Quality::Khz16,
+        secs: 1,
+        reply,
+    }));
+    assert!(matches!(
+        again.recv_timeout(WAIT).unwrap(),
+        TestEvent::Done(Err(TestError::Audio(AudioError::RecorderGone)))
+    ));
+    // Not stuck in the test: the next press is answered.
+    rig.input(Input::Hotkey);
+    rig.wait_ui(&Effect::Notify(Notice::RecordingFailed(
+        AudioError::RecorderGone,
+    )));
+}
+
+#[test]
 fn relocate_is_refused_while_recording() {
     let mut rig = Rig::new();
     rig.input(Input::Hotkey);
