@@ -190,10 +190,12 @@ fn dir_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Canonically named (hyphenated uuid) directories directly under `root`;
-/// anything else is warned about and skipped.
+/// Canonically named (hyphenated uuid) directories directly under `root`; anything else
+/// is skipped. Entries that are not ours are only counted: the work folder may be one of
+/// the user's own folders, and their file names must not reach the log.
 fn job_dirs(root: &Path) -> io::Result<Vec<(JobId, PathBuf)>> {
     let mut out = Vec::new();
+    let mut skipped = 0usize;
     for entry in std::fs::read_dir(root)? {
         let entry = match entry {
             Ok(e) => e,
@@ -205,7 +207,7 @@ fn job_dirs(root: &Path) -> io::Result<Vec<(JobId, PathBuf)>> {
         let path = entry.path();
         let name = dir_name(&path);
         let Ok(id) = name.parse::<JobId>() else {
-            tracing::warn!(entry = %name, "ignoring non-job entry in jobs dir");
+            skipped += 1;
             continue;
         };
         if !id.to_string().eq_ignore_ascii_case(&name) {
@@ -219,6 +221,12 @@ fn job_dirs(root: &Path) -> io::Result<Vec<(JobId, PathBuf)>> {
                 tracing::warn!(entry = %name, kind = ?e.kind(), "skipping unreadable job entry")
             }
         }
+    }
+    if skipped > 0 {
+        tracing::info!(
+            skipped,
+            "ignoring entries in the work folder that are not jobs"
+        );
     }
     Ok(out)
 }
