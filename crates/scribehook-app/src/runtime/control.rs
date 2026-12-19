@@ -438,6 +438,15 @@ impl ControlLoop {
             s.problems = problems.clone();
         }
         self.handle(Input::SettingsApplied(settings, problems));
+        // A recording in progress keeps going under the new block (settings take effect at
+        // once, §6.6); the recorder checks it straight away.
+        if self.recording() {
+            let s = self.controller.settings();
+            let block_bytes = block_threshold(&s.disk.block, s.quality, s.max_recording_min);
+            self.deps
+                .recorder
+                .send(RecorderCommand::SetBlock { block_bytes });
+        }
         // New thresholds, folders or reminder days: the tray must not wait for the next
         // recording or queued job to show them.
         self.disk_schedule.check_soon();

@@ -23,7 +23,7 @@ use scribehook_core::jobs::Transcript;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::jobs::{JobId, JobState};
 use scribehook_core::pipeline::{QueueSummary, WorkerEvent};
-use scribehook_core::settings::{MicEntry, MicGroup, Quality, Settings};
+use scribehook_core::settings::{BlockMode, MicEntry, MicGroup, Quality, Settings};
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use scribehook_core::transcribe::{AudioUpload, Transcriber};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -355,6 +355,34 @@ fn relocate_moves_new_jobs_to_the_new_folder_before_answering() {
 }
 
 #[test]
+fn a_block_raised_while_recording_stops_it() {
+    let mut rig = Rig::new();
+    rig.input(Input::Hotkey);
+    rig.wait_snapshot(recording);
+    std::thread::sleep(Duration::from_millis(200));
+    // Saved settings with a block no disk can meet.
+    let mut s = settings();
+    s.disk.block = BlockMode::Fixed { bytes: u64::MAX };
+    let archive = s.archive.clone();
+    rig.control.send(ControlMsg::Settings {
+        settings: Box::new(s),
+        problems: Vec::new(),
+        transcriber: FakeTranscriber::new(Answer::Text),
+        archive,
+    });
+    // The new settings reach the queue first, then the stopped recording.
+    let job = loop {
+        match rig.next_command() {
+            PipelineCommand::Enqueue(job) => break job,
+            PipelineCommand::Reconfigure { .. } => {}
+            _ => panic!("unexpected pipeline command"),
+        }
+    };
+    assert!(job.duration_ms > 0, "the recording so far is kept");
+    rig.wait_ui(&Effect::Notify(Notice::DiskFull));
+}
+
+#[test]
 fn relocate_is_refused_while_recording() {
     let mut rig = Rig::new();
     rig.input(Input::Hotkey);
@@ -456,7 +484,7 @@ impl Rig {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 TestEvent::Recording => return events,
-                other => panic!("unexpected {other:?}"),
+                _ => panic!("unexpected pipeline command"),
             }
         }
     }
