@@ -162,7 +162,7 @@ move writes it), so do not assume it is absent.
 
 Each check gives the expected result after the arrow.
 
-- **D1** Press the shortcut while typing in Notepad → the widget appears; no typed key is
+- **D1** ✅ Press the shortcut while typing in Notepad → the widget appears; no typed key is
   lost and Notepad keeps the focus.
 - **D2** Click **Stop & send**, and in another run **Discard**, while typing → Notepad
   keeps the focus.
@@ -253,5 +253,6 @@ Also check:
 
 | Date | Checks | Result | Notes |
 |---|---|---|---|
-| — | D1–D16 | pending | |
+| 2026-12-19 | D1 | ✅ pass | Widget appears while typing in Notepad; no lost keys, focus kept. |
+| — | D2–D16 | pending | |
 | — | Also check | pending | |
