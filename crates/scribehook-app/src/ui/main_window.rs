@@ -104,6 +104,14 @@ pub struct BannerItem {
     pub tab: MainTab,
 }
 
+/// Whether the draft is validated now: its edits have settled and no text field is being
+/// typed in. While one is, the check waits (still pending) until typing ends: a problem
+/// line appearing above the field would move it and take its focus, and a half-typed
+/// number is not worth judging.
+fn validation_due(debounce: &mut Debouncer, now: Instant, typing: bool) -> bool {
+    !typing && debounce.due(now)
+}
+
 /// The free-space line: an error below the recording block, a warning below the warning
 /// threshold, nothing otherwise (or before the space is known). Fixed on the Storage tab.
 pub fn disk_item(
@@ -335,7 +343,8 @@ impl MainWindow {
             self.save_error = None;
             self.debounce.touch(now);
         }
-        if self.debounce.due(now) {
+        let typing = ctx.egui_wants_keyboard_input();
+        if validation_due(&mut self.debounce, now, typing) {
             self.last_request += 1;
             // Fails only if the thread did not start; the banner then keeps its list.
             let _ = self.requests.send(Request {
@@ -344,7 +353,11 @@ impl MainWindow {
                 secrets: self.draft.secrets.clone(),
             });
         }
-        if let Some(at) = self.debounce.deadline() {
+        // While typing, the field losing focus brings the next pass; a wake-up at a
+        // deadline already past would only spin.
+        if let Some(at) = self.debounce.deadline()
+            && !typing
+        {
             ctx.request_repaint_after(at.saturating_duration_since(now));
         }
         while let Ok((id, problems)) = self.results.try_recv() {
@@ -572,6 +585,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn validation_waits_while_typing() {
+        let t0 = Instant::now();
+        let mut d = Debouncer::new(VALIDATE_DELAY);
+        d.touch(t0);
+        let later = t0 + VALIDATE_DELAY * 2;
+        assert!(!validation_due(&mut d, later, true), "not while typing");
+        assert!(d.deadline().is_some(), "still pending");
+        assert!(validation_due(&mut d, later, false), "once typing ends");
+        assert!(!validation_due(&mut d, later, false), "once");
     }
 
     #[test]
