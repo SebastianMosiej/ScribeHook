@@ -175,7 +175,7 @@ Each check gives the expected result after the arrow.
   - a window dragged between monitors at 100 % and 150 % keeps a sensible size;
   - a window left on a second monitor that is then unplugged comes back on the primary
     monitor.
-- **D7** Microphones:
+- **D7** ✅ Microphones:
   - a preferred microphone is set but none is connected; with the main window hidden,
     press the shortcut → a window lists the devices, without taking the focus, in the UI
     language; the shortcut again brings the same window to the front; **Microphone
@@ -260,5 +260,6 @@ Also check:
 | 2026-12-19 | D4 | ✅ pass | The widget is not in the taskbar or Alt+Tab. |
 | 2026-12-19 | D5 | ✅ pass | Microphone icon lit during recording and on the Microphones tab, off when idle. |
 | 2026-12-19 | D6 | ✅ pass | Sizes at 125 % and 150 %, moving between monitors, and the return to the primary monitor after unplugging. |
-| — | D7–D16 | pending | |
+| 2026-12-19 | D7 | ✅ pass | Missing-microphone window, no preferred microphone (Status tab), and unplugging during a recording. |
+| — | D8–D16 | pending | |
 | — | Also check | pending | |
