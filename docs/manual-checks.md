@@ -203,7 +203,7 @@ Each check gives the expected result after the arrow.
   - with **Start minimized** and a settings problem, the window still opens.
 - **D11** ✅ Second start (also while the window is hidden, and while recording) → the
   first instance's window comes up; no second tray icon, no second log.
-- **D12** Closing and quitting:
+- **D12** ✅ Closing and quitting:
   - ✕ hides to the tray; recording and the widget keep working; a tray double-click or a
     second start brings the window back;
   - with **Closing the window keeps the app running in the tray** off, ✕ quits;
@@ -266,5 +266,6 @@ Also check:
 | 2026-12-19 | D8 | ✅ pass | Rerun after the fixes: warning, block and a recording stopped by a raised block. Notices not checked (Windows notifications off). |
 | 2026-12-19 | D11 | ✅ pass | A second start while recording brought up the first instance's window; the recording went on; one tray icon; the second start logged nothing. |
 | — | D10 | pending | |
-| — | D12–D16 | pending | |
+| 2026-12-19 | D12 | ✅ pass | ✕ hides or quits per the option; the quit question only with work left; a note recorded at quit is delivered after the restart. |
+| — | D13–D16 | pending | |
 | — | Also check | pending | |
