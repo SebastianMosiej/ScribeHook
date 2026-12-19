@@ -31,10 +31,21 @@ const DOT_RADIUS: f32 = DOT_CELL / 2.0 - 1.0;
 
 /// Draws the widget for `phase`; returns the input a button asks for.
 pub fn draw(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Theme) -> Option<Input> {
+    layout(ui, phase, lang, theme).0
+}
+
+/// [`draw`], also giving where the two buttons went (Stop & send, Discard) when shown.
+fn layout(
+    ui: &mut egui::Ui,
+    phase: &RecPhaseView,
+    lang: Lang,
+    theme: &Theme,
+) -> (Option<Input>, Option<[egui::Rect; 2]>) {
     let rect = ui.max_rect();
     ui.painter().rect_filled(rect, RADIUS, theme.surface);
     let mut action = None;
     let mut over_button = false;
+    let mut buttons = None;
     ui.add_space(PAD_TOP);
     ui.horizontal(|ui| {
         ui.add_space(PAD_X);
@@ -47,6 +58,7 @@ pub fn draw(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Theme) 
             let stop = ui.button(i18n::t(lang, T::WidgetStopSend));
             let discard = ui.button(i18n::t(lang, T::WidgetDiscard));
             over_button = stop.hovered() || discard.hovered();
+            buttons = Some([stop.rect, discard.rect]);
             if stop.clicked() {
                 action = Some(Input::WidgetStop);
             } else if discard.clicked() {
@@ -63,7 +75,7 @@ pub fn draw(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Theme) 
     if phase.is_live() {
         ui.ctx().request_repaint_after(TICK);
     }
-    action
+    (action, buttons)
 }
 
 /// What the phase looks like: busy "Starting…", the red dot with the time and the
@@ -82,7 +94,9 @@ fn status_line(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Them
                     .color(theme.recording)
                     .strong(),
             );
-            ui.label(RichText::new(device_name).color(theme.muted_text));
+            // One line, cut with an ellipsis: a long name must not push the buttons out.
+            ui.add(egui::Label::new(RichText::new(device_name).color(theme.muted_text)).truncate())
+                .on_hover_text(device_name);
         }
         RecPhaseView::Finishing => {
             dot(ui, theme.busy);
@@ -98,4 +112,50 @@ fn status_line(ui: &mut egui::Ui, phase: &RecPhaseView, lang: Lang, theme: &Them
 fn dot(ui: &mut egui::Ui, color: egui::Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(DOT_CELL), Sense::hover());
     ui.painter().circle_filled(rect.center(), DOT_RADIUS, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scribehook_core::settings::ThemeId;
+    use std::time::Instant;
+
+    /// Lays `phase` out in a widget-sized window; the rects of the two buttons.
+    fn button_rects(phase: &RecPhaseView, lang: Lang) -> [egui::Rect; 2] {
+        let ctx = egui::Context::default();
+        let theme = Theme::of(ThemeId::DefaultDark);
+        theme.apply(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE.into())),
+            ..Default::default()
+        };
+        let mut rects = None;
+        // Two passes: egui settles sizes on the second.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                rects = layout(ui, phase, lang, &theme).1;
+            });
+            out.textures_delta.clear();
+        }
+        rects.expect("an active phase shows the buttons")
+    }
+
+    #[test]
+    fn buttons_fit_with_a_long_microphone_name() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE.into());
+        for name in [
+            "USB mic",
+            "Microphone Array (2- USB Audio Device with a very long name)",
+        ] {
+            let phase = RecPhaseView::Recording {
+                since: Instant::now(),
+                device_name: name.into(),
+            };
+            for lang in [Lang::En, Lang::Pl] {
+                for r in button_rects(&phase, lang) {
+                    assert!(window.contains_rect(r), "{lang:?} {name}: button at {r:?}");
+                }
+            }
+        }
+    }
 }
