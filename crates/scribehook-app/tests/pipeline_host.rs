@@ -140,6 +140,7 @@ impl Env {
                 events: events_rx,
                 archive: self.archive(),
                 max_wait: StdDuration::from_millis(20),
+                destinations: vec![dest()],
             },
             move |s| {
                 let _ = tx.send(s);
@@ -222,6 +223,7 @@ async fn host_reconfigure_requeues_config_failures() {
         transcriber: env.stt_with_key("good"),
         archive: env.archive(),
         transcription_changed: false,
+        destinations: vec![dest()],
     });
     wait_for(&rx, |s| {
         has_event(s, |e| *e == WorkerEvent::Delivered { id })
@@ -242,6 +244,7 @@ async fn host_reconfigure_requeues_rejected_transcriptions_after_a_transcription
         transcriber: env.stt_with_key("good"),
         archive: env.archive(),
         transcription_changed: true,
+        destinations: vec![dest()],
     });
     wait_for(&rx, |s| {
         has_event(s, |e| *e == WorkerEvent::Delivered { id })

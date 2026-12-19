@@ -349,6 +349,7 @@ pub fn run() -> i32 {
             events: events_rx,
             archive: settings.archive.clone(),
             max_wait: MAX_WAIT,
+            destinations: settings.destinations.iter().map(|d| d.id.clone()).collect(),
         },
         move |status| {
             let _ = to_control.send(ControlMsg::Pipeline(status));

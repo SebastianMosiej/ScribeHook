@@ -370,7 +370,7 @@ async fn config_error_then_requeue_after_settings_fix() {
     assert_eq!(w.run_once().await, None);
 
     hook_status(&env, 200).await;
-    assert_eq!(w.requeue_config_failures().unwrap(), 1);
+    assert_eq!(w.requeue_config_failures(&[dest("a")]).unwrap(), 1);
     let j = env.load(job.id).unwrap();
     assert_eq!(j.state, JobState::Transcribed);
     assert_eq!(
@@ -392,7 +392,7 @@ async fn content_error_is_terminal_until_manual_retry() {
     let j = env.load(job.id).unwrap();
     assert_eq!(j.failure, Some(FailureClass::Content));
     assert_eq!(
-        w.requeue_config_failures().unwrap(),
+        w.requeue_config_failures(&[dest("a")]).unwrap(),
         0,
         "content is manual only"
     );
@@ -548,9 +548,27 @@ async fn deleted_destination_fails_config_then_requeues() {
     assert!(j.transcript.is_some());
 
     env.table.set(&dest("a"), &env.hook.uri());
-    assert_eq!(w.requeue_config_failures().unwrap(), 1);
+    assert_eq!(w.requeue_config_failures(&[dest("a")]).unwrap(), 1);
     assert_eq!(w.run_once().await, Some(job.id));
     assert!(env.load(job.id).is_none());
+}
+
+#[tokio::test]
+async fn config_failures_of_a_deleted_destination_are_not_requeued() {
+    let env = Env::new().await;
+    hook_status(&env, 200).await;
+    let job = env.recorded(0, "a");
+    env.table.unset(&dest("a"));
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
+    // Saves while "a" is gone leave it failed: no retry, no new failure notice.
+    assert_eq!(w.requeue_config_failures(&[dest("b")]).unwrap(), 0);
+    assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
+    // Once "a" exists again (a restored settings file), it is retried.
+    env.table.set(&dest("a"), &env.hook.uri());
+    assert_eq!(w.requeue_config_failures(&[dest("a")]).unwrap(), 1);
 }
 
 #[tokio::test]
@@ -785,7 +803,7 @@ async fn reconfigure_uses_new_transcriber_on_requeue() {
     assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
     let calls = Arc::new(AtomicUsize::new(0));
     w.reconfigure(Counting::new(&calls), Some(env.archive.clone()));
-    assert_eq!(w.requeue_config_failures().unwrap(), 1);
+    assert_eq!(w.requeue_config_failures(&[dest("a")]).unwrap(), 1);
     assert_eq!(w.run_once().await, Some(job.id));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(env.load(job.id).is_none());

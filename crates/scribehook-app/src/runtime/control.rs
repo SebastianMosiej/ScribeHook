@@ -517,10 +517,18 @@ impl ControlLoop {
         // recording or queued job to show them.
         self.disk_schedule.check_soon();
         self.check_overdue(Instant::now());
+        let destinations = self
+            .controller
+            .settings()
+            .destinations
+            .iter()
+            .map(|d| d.id.clone())
+            .collect();
         let reconfigure = PipelineCommand::Reconfigure {
             transcriber,
             archive,
             transcription_changed,
+            destinations,
         };
         if self.deps.pipeline.send(reconfigure).is_err() {
             tracing::warn!("pipeline gone; new settings not applied to the queue");

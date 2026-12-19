@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use scribehook_core::archive;
 use scribehook_core::clock::Clock;
+use scribehook_core::destination::DestinationId;
 use scribehook_core::jobs::{Job, JobId};
 use scribehook_core::pipeline::{QueueSummary, Worker, WorkerDeps, WorkerEvent};
 use scribehook_core::settings::ArchiveSettings;
@@ -50,6 +51,8 @@ pub enum PipelineCommand {
         transcriber: Arc<dyn Transcriber>,
         archive: ArchiveSettings,
         transcription_changed: bool,
+        /// The destinations the new settings hold.
+        destinations: Vec<DestinationId>,
     },
     /// Move the queue to a new working folder; the caller guarantees no recording is in
     /// progress (the controller thread sends it). The status with the new `store_root` is
@@ -88,6 +91,9 @@ pub struct HostDeps {
     pub archive: ArchiveSettings,
     /// The longest single wait ([`MAX_WAIT`] in the app).
     pub max_wait: Duration,
+    /// The destinations the settings hold: configuration failures of others (deleted)
+    /// are not requeued at startup.
+    pub destinations: Vec<DestinationId>,
 }
 
 /// Owner of the host thread. Dropping it shuts the host down and waits for it.
@@ -177,6 +183,7 @@ async fn run(
         events,
         archive,
         max_wait,
+        destinations,
     } = deps;
     worker.archive_root = archive.root();
     let clock = worker.clock.clone();
@@ -192,7 +199,7 @@ async fn run(
     if let Err(e) = host.worker.resume() {
         tracing::error!(kind = ?e.kind(), "could not load the job queue");
     }
-    if let Err(e) = host.worker.requeue_config_failures() {
+    if let Err(e) = host.worker.requeue_config_failures(&destinations) {
         tracing::warn!(kind = ?e.kind(), "could not requeue configuration failures");
     }
     host.cleanup_archive();
@@ -284,10 +291,11 @@ impl<F: Fn(PipelineStatus)> Host<F> {
                 transcriber,
                 archive,
                 transcription_changed,
+                destinations,
             } => {
                 self.worker.reconfigure(transcriber, archive.root());
                 self.archive = archive;
-                if let Err(e) = self.worker.requeue_config_failures() {
+                if let Err(e) = self.worker.requeue_config_failures(&destinations) {
                     tracing::warn!(kind = ?e.kind(), "could not requeue configuration failures");
                 }
                 if transcription_changed

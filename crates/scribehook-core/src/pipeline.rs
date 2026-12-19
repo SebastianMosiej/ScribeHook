@@ -14,6 +14,7 @@
 use crate::archive::archive_job;
 use crate::audio::wav::{WAV_HEADER_LEN, repair_wav};
 use crate::clock::Clock;
+use crate::destination::DestinationId;
 use crate::errors::{Stage, StageError, UNREPAIRABLE_RECORDING};
 use crate::fs_move::sweep_leftovers;
 use crate::jobs::store::JobStore;
@@ -372,10 +373,14 @@ impl Worker {
         Some(id)
     }
 
-    /// Failed/Config jobs go back into the queue (after a settings fix). The count
-    /// includes jobs whose new state could not be saved yet.
-    pub fn requeue_config_failures(&mut self) -> io::Result<usize> {
-        Ok(self.requeue(|j| j.failure == Some(FailureClass::Config)))
+    /// Failed/Config jobs whose destination is among `destinations` (the ones the settings
+    /// hold) go back into the queue, after a settings fix. Those of a deleted destination
+    /// stay failed: retrying them could only fail again. The count includes jobs whose new
+    /// state could not be saved yet.
+    pub fn requeue_config_failures(&mut self, destinations: &[DestinationId]) -> io::Result<usize> {
+        Ok(self.requeue(|j| {
+            j.failure == Some(FailureClass::Config) && destinations.contains(&j.destination_id)
+        }))
     }
 
     /// Failed jobs the transcription service rejected (an HTTP 4xx answer, such as for a
