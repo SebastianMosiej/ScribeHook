@@ -194,7 +194,7 @@ Each check gives the expected result after the arrow.
     itself and is queued, with a notice.
 - **D9** ✅ Switch the language PL ↔ EN ↔ System without a restart → the tray menu, widget,
   windows (including the missing-microphone and refusal windows) and notifications change.
-- **D10** Start with Windows:
+- **D10** ✅ Start with Windows:
   - turn it on → the `ScribeHook` value under
     `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` holds the quoted exe path (check
     with `reg query`); turn it off → the value is gone;
@@ -265,7 +265,7 @@ Also check:
 | 2026-12-19 | D8 | ❌ fail | Warning seen (log, amber). A block raised during a recording did not stop it: the recorder kept the block it started with. Fixed in `800955b`; also no settings check mid-typing (`aae423c`) and low space shown among the problems (`530d139`). Notices not shown: Windows notifications are off on this PC. To be rerun. |
 | 2026-12-19 | D8 | ✅ pass | Rerun after the fixes: warning, block and a recording stopped by a raised block. Notices not checked (Windows notifications off). |
 | 2026-12-19 | D11 | ✅ pass | A second start while recording brought up the first instance's window; the recording went on; one tray icon; the second start logged nothing. |
-| — | D10 | pending | |
+| 2026-12-19 | D10 | ✅ pass | Run entry with the quoted path on and gone off; tray only after sign-in; entry follows a moved exe; the window opens with a settings problem. |
 | 2026-12-19 | D12 | ✅ pass | ✕ hides or quits per the option; the quit question only with work left; a note recorded at quit is delivered after the restart. |
 | 2026-12-19 | D13 | ✅ pass | Test transcription shown with no job, archive entry or webhook call; the leftover test folder was removed at start. |
 | 2026-12-19 | D16 | ✅ pass | After `05e4659`: selected tabs and destinations kept the normal text color on the highlight in every theme. |
