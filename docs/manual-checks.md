@@ -170,7 +170,7 @@ Each check gives the expected result after the arrow.
 - **D4** ✅ The widget is not in the taskbar or in Alt+Tab.
 - **D5** ✅ Privacy indicator: the microphone icon (including the tray overflow) is lit only
   during `● REC` and while the **Microphones** tab is open, off otherwise.
-- **D6** Scaling and monitors:
+- **D6** ✅ Scaling and monitors:
   - at 125 % and 150 % scaling the widget and windows have sensible sizes;
   - a window dragged between monitors at 100 % and 150 % keeps a sensible size;
   - a window left on a second monitor that is then unplugged comes back on the primary
@@ -259,5 +259,6 @@ Also check:
 | 2026-12-19 | D3 | ✅ pass | The widget moves while typing; Notepad keeps the focus. |
 | 2026-12-19 | D4 | ✅ pass | The widget is not in the taskbar or Alt+Tab. |
 | 2026-12-19 | D5 | ✅ pass | Microphone icon lit during recording and on the Microphones tab, off when idle. |
-| — | D6–D16 | pending | |
+| 2026-12-19 | D6 | ✅ pass | Sizes at 125 % and 150 %, moving between monitors, and the return to the primary monitor after unplugging. |
+| — | D7–D16 | pending | |
 | — | Also check | pending | |
