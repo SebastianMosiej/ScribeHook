@@ -342,18 +342,7 @@ impl MainWindow {
             unsaved_move,
         } = view;
         let mut action = None;
-        egui::Panel::left("main_tabs")
-            .resizable(false)
-            .show(ui, |ui| {
-                for tab in TABS {
-                    if ui
-                        .selectable_label(self.tab == tab, tab_label(lang, tab))
-                        .clicked()
-                    {
-                        self.tab = tab;
-                    }
-                }
-            });
+        tab_panel(ui, &mut self.tab, lang);
         egui::Panel::top("main_problems").show(ui, |ui| {
             ui.strong(i18n::t(lang, T::ProblemsHeading));
             let items = banner(lang, &self.problems, hotkey_issue);
@@ -472,9 +461,75 @@ impl MainWindow {
     }
 }
 
+/// The tab list on the left; a click selects a tab. Returns where each tab's label went.
+fn tab_panel(ui: &mut egui::Ui, current: &mut MainTab, lang: Lang) -> Vec<egui::Rect> {
+    let mut rects = Vec::new();
+    egui::Panel::left("main_tabs")
+        .resizable(false)
+        .show(ui, |ui| {
+            // Never wrap a name: the panel then widens to the longest one. (A wrapped name fits
+            // the width it got once, e.g. while the window was still tiny, so it would stay narrow.)
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for tab in TABS {
+                let response = ui.selectable_label(*current == tab, tab_label(lang, tab));
+                if response.clicked() {
+                    *current = tab;
+                }
+                rects.push(response.rect);
+            }
+        });
+    rects
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_names_stay_on_one_line_after_a_narrow_start_and_a_language_switch() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 640.0),
+            )),
+            ..Default::default()
+        };
+        // The window is first laid out tiny (still hidden or opening), then at its size.
+        let narrow = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(40.0, 640.0),
+            )),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let mut tab = MainTab::Status;
+            let mut out = ctx.run_ui(narrow.clone(), |ui| {
+                tab_panel(ui, &mut tab, Lang::Pl);
+            });
+            out.textures_delta.clear();
+        }
+        let mut tab = MainTab::Status;
+        let mut pass = |lang| {
+            let mut rects = Vec::new();
+            let mut out = ctx.run_ui(input.clone(), |ui| rects = tab_panel(ui, &mut tab, lang));
+            out.textures_delta.clear();
+            rects
+        };
+        // The panel settles over a few passes; then switch the language.
+        for lang in [Lang::Pl, Lang::Pl, Lang::Pl, Lang::En, Lang::En, Lang::En] {
+            let rects = pass(lang);
+            let line = ctx.global_style().spacing.interact_size.y;
+            for (tab, r) in TABS.iter().zip(&rects) {
+                assert!(
+                    r.height() < line * 1.5,
+                    "{lang:?} {tab:?}: {} px tall, one line is {line} px",
+                    r.height()
+                );
+            }
+        }
+    }
 
     #[test]
     fn problems_point_to_the_tab_that_fixes_them() {
