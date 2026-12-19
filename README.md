@@ -40,8 +40,9 @@ order:
    request after **Listen for test event**; notes need the Production URL (`/webhook/`)
    with the workflow active.
 4. **General:** the shortcut (default **Ctrl+Alt+R**), the UI language (English, Polski or
-   System), the theme, and whether the app starts with Windows, starts in the tray and
-   stays in the tray when you close the window.
+   System), the theme, and whether the app starts with Windows, starts in the tray (with a
+   notice that it is running, which can be turned off) and stays in the tray when you close
+   the window.
 
 Press **Save**. Settings take effect at once, without a restart; only a change to
 **Source** (the `source` field sent with every note) waits for the next start.
