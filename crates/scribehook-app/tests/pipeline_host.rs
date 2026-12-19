@@ -210,6 +210,38 @@ async fn host_delivers_enqueued_job_and_reports_summary() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commands_are_applied_while_a_delivery_hangs() {
+    let env = Env::new(200).await;
+    env.hook.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_delay(StdDuration::from_secs(15)))
+        .mount(&env.hook)
+        .await;
+    let (host, rx) = env.host("good");
+    host.send(PipelineCommand::Enqueue(env.recorded()));
+    let deadline = std::time::Instant::now() + WAIT;
+    while env
+        .hook
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .is_empty()
+    {
+        assert!(std::time::Instant::now() < deadline, "no delivery started");
+        tokio::time::sleep(StdDuration::from_millis(20)).await;
+    }
+    // A new note is admitted at once, not after the slow delivery.
+    let started = std::time::Instant::now();
+    host.send(PipelineCommand::Enqueue(env.recorded()));
+    wait_for(&rx, |s| s.summary.pending == 2);
+    assert!(
+        started.elapsed() < StdDuration::from_secs(5),
+        "admitted after {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_reconfigure_requeues_config_failures() {
     let env = Env::new(200).await;
     let (host, rx) = env.host("bad");

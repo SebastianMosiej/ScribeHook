@@ -214,33 +214,44 @@ async fn run(
                 return;
             }
         }
-        // One due job; commands that arrive meanwhile wait, except Shutdown and Relocate,
-        // which abort it (the job stays queued as last saved).
-        let step = {
-            let step = host.worker.run_once();
-            tokio::pin!(step);
-            loop {
-                tokio::select! {
-                    biased;
-                    r = &mut step => break Step::Ran(r.is_some()),
-                    c = commands.recv() => match c {
-                        None | Some(PipelineCommand::Shutdown) => return,
-                        Some(c @ PipelineCommand::Relocate { .. }) => {
-                            backlog.push_front(c);
-                            break Step::Aborted;
-                        }
-                        Some(c) => backlog.push_back(c),
-                    },
+        // One due job, a stage at a time. Commands are applied while a stage's network
+        // call runs (a long upload must not hold back new notes or a settings fix): they
+        // touch only Failed jobs and new ones. Shutdown and Relocate abort it; the job
+        // stays queued as last saved.
+        if let Some(mut attempt) = host.worker.next_attempt() {
+            let aborted = loop {
+                let run = attempt.run();
+                tokio::pin!(run);
+                let outcome = loop {
+                    tokio::select! {
+                        biased;
+                        o = &mut run => break Some(o),
+                        c = commands.recv() => match c {
+                            None | Some(PipelineCommand::Shutdown) => return,
+                            Some(c @ PipelineCommand::Relocate { .. }) => {
+                                backlog.push_front(c);
+                                break None;
+                            }
+                            Some(c) => {
+                                if !host.apply(c) {
+                                    return;
+                                }
+                            }
+                        },
+                    }
+                };
+                let Some(outcome) = outcome else {
+                    break true;
+                };
+                match host.worker.finish_attempt(outcome) {
+                    Some(next) => attempt = next,
+                    None => break false,
                 }
-            }
-        };
-        match step {
-            Step::Ran(true) => {
+            };
+            if !aborted {
                 host.after_step();
-                continue;
             }
-            Step::Aborted => continue,
-            Step::Ran(false) => {}
+            continue;
         }
         if !backlog.is_empty() {
             continue;
@@ -258,13 +269,6 @@ async fn run(
             host.report();
         }
     }
-}
-
-enum Step {
-    /// `run_once` finished; `true` if a job was attempted.
-    Ran(bool),
-    /// A command preempted it.
-    Aborted,
 }
 
 impl<F: Fn(PipelineStatus)> Host<F> {

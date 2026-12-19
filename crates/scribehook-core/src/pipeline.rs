@@ -18,8 +18,8 @@ use crate::destination::DestinationId;
 use crate::errors::{Stage, StageError, UNREPAIRABLE_RECORDING};
 use crate::fs_move::sweep_leftovers;
 use crate::jobs::store::JobStore;
-use crate::jobs::{FailureClass, Job, JobId, JobState};
-use crate::payload::build_payload;
+use crate::jobs::{FailureClass, Job, JobId, JobState, Transcript};
+use crate::payload::{Payload, build_payload};
 use crate::retry::{GIVE_UP_LATE_FAILURES, TAIL, is_exhausted, next_delay};
 use crate::sink::SinkResolver;
 use crate::transcribe::{AudioUpload, Transcriber};
@@ -78,6 +78,67 @@ pub struct WorkerDeps {
     pub clock: Arc<dyn Clock>,
     /// Receiver of [`WorkerEvent`]s; a closed receiver is ignored.
     pub events: UnboundedSender<WorkerEvent>,
+}
+
+/// One stage of one job, detached from the worker so that its owner can apply commands
+/// while the network call runs. Take it from [`Worker::next_attempt`], [`run`](Self::run)
+/// it and hand the outcome to [`Worker::finish_attempt`]. Dropping it leaves the job
+/// queued as last saved.
+pub struct Attempt {
+    job: Job,
+    work: Work,
+}
+
+enum Work {
+    Transcribe {
+        transcriber: Arc<dyn Transcriber>,
+        upload: AudioUpload,
+    },
+    Deliver {
+        sinks: Arc<dyn SinkResolver>,
+        payload: Payload,
+    },
+}
+
+/// What an [`Attempt`] came back with.
+pub struct AttemptOutcome {
+    job: Job,
+    result: Result<StageDone, StageError>,
+}
+
+enum StageDone {
+    Transcribed(Transcript),
+    Delivered,
+}
+
+impl Attempt {
+    /// The job this attempt works on.
+    pub fn job_id(&self) -> JobId {
+        self.job.id
+    }
+
+    /// Runs the stage's network call; touches no job state.
+    pub async fn run(self) -> AttemptOutcome {
+        let result = match self.work {
+            Work::Transcribe {
+                transcriber,
+                upload,
+            } => transcriber
+                .transcribe(&upload)
+                .await
+                .map(StageDone::Transcribed),
+            Work::Deliver { sinks, payload } => {
+                match sinks.sink_for(&self.job.destination_id).await {
+                    Ok(sink) => sink.deliver(&payload).await.map(|()| StageDone::Delivered),
+                    Err(e) => Err(e),
+                }
+            }
+        };
+        AttemptOutcome {
+            job: self.job,
+            result,
+        }
+    }
 }
 
 /// The durable queue processor: one job at a time, oldest first.
@@ -359,6 +420,21 @@ impl Worker {
     /// retry scheduled, or `Failed`), and `None` when nothing is due. The same job is never
     /// returned again immediately, because every failure schedules or terminates it.
     pub async fn run_once(&mut self) -> Option<JobId> {
+        let mut attempt = self.next_attempt()?;
+        let id = attempt.job_id();
+        loop {
+            let outcome = attempt.run().await;
+            match self.finish_attempt(outcome) {
+                Some(next) => attempt = next,
+                None => return Some(id),
+            }
+        }
+    }
+
+    /// The first stage of the oldest due job, or `None` when nothing is due. The worker
+    /// may take commands while it runs: they touch only Failed jobs and new ones, never
+    /// a queued job.
+    pub fn next_attempt(&mut self) -> Option<Attempt> {
         self.flush_dirty();
         let now = self.deps.clock.now();
         let job = self
@@ -367,18 +443,60 @@ impl Worker {
             .filter(|j| is_queued(j) && due_at(j, now) <= now)
             .min_by_key(|j| j.id)
             .cloned()?;
-        let id = job.id;
+        Some(self.attempt(job))
+    }
 
-        // A Transcribed job without a transcript cannot be delivered; redo the first stage.
-        let job = if job.state == JobState::Recorded || job.transcript.is_none() {
-            self.transcribe_stage(job).await
-        } else {
-            Some(job)
+    /// The stage `job` is at. A Transcribed job without a transcript cannot be delivered,
+    /// so it redoes the first stage.
+    fn attempt(&self, job: Job) -> Attempt {
+        let work = match &job.transcript {
+            Some(_) if job.state == JobState::Transcribed => Work::Deliver {
+                sinks: self.deps.sinks.clone(),
+                payload: build_payload(&job, &self.deps.source),
+            },
+            _ => Work::Transcribe {
+                transcriber: self.deps.transcriber.clone(),
+                upload: upload_for(&self.deps.store, &job),
+            },
         };
-        if let Some(job) = job {
-            self.deliver_stage(job).await;
+        Attempt { job, work }
+    }
+
+    /// Saves what an attempt achieved. A transcription that succeeded returns the job's
+    /// delivery, to run next.
+    pub fn finish_attempt(&mut self, outcome: AttemptOutcome) -> Option<Attempt> {
+        let AttemptOutcome { mut job, result } = outcome;
+        if !self.jobs.iter().any(|j| j.id == job.id && is_queued(j)) {
+            // Gone or no longer queued meanwhile (nothing does that today): the
+            // worker's own state wins.
+            tracing::debug!(job = %job.id, "attempt outcome for a job no longer queued");
+            return None;
         }
-        Some(id)
+        match result {
+            Err(e) => {
+                self.fail(job, e);
+                None
+            }
+            Ok(StageDone::Transcribed(t)) => {
+                job.transcript = Some(t);
+                job.state = JobState::Transcribed;
+                finish_stage(&mut job);
+                self.commit(job.clone());
+                tracing::info!(job = %job.id, "transcribed");
+                Some(self.attempt(job))
+            }
+            Ok(StageDone::Delivered) => {
+                job.state = JobState::Delivered;
+                job.delivered_at = Some(self.deps.clock.now());
+                finish_stage(&mut job);
+                self.commit(job.clone());
+                tracing::info!(job = %job.id, "delivered");
+                self.emit(WorkerEvent::Delivered { id: job.id });
+                self.finish_delivered(&job);
+                self.emit_queue_changed();
+                None
+            }
+        }
     }
 
     /// Failed/Config jobs whose destination is among `destinations` (the ones the settings
@@ -419,47 +537,6 @@ impl Worker {
             .filter(|j| is_queued(j))
             .map(|j| due_at(j, now))
             .min()
-    }
-
-    /// Transcribes a Recorded job and saves it as Transcribed. `None` after a failure
-    /// (already recorded by [`fail`](Self::fail)).
-    async fn transcribe_stage(&mut self, mut job: Job) -> Option<Job> {
-        let upload = upload_for(&self.deps.store, &job);
-        match self.deps.transcriber.transcribe(&upload).await {
-            Ok(t) => {
-                job.transcript = Some(t);
-                job.state = JobState::Transcribed;
-                finish_stage(&mut job);
-                self.commit(job.clone());
-                tracing::info!(job = %job.id, "transcribed");
-                Some(job)
-            }
-            Err(e) => {
-                self.fail(job, e);
-                None
-            }
-        }
-    }
-
-    /// Delivers a Transcribed job to its own destination, then archives or removes it.
-    async fn deliver_stage(&mut self, mut job: Job) {
-        let sink = match self.deps.sinks.sink_for(&job.destination_id).await {
-            Ok(s) => s,
-            Err(e) => return self.fail(job, e),
-        };
-        // Only Transcribed jobs reach this point.
-        let payload = build_payload(&job, &self.deps.source);
-        if let Err(e) = sink.deliver(&payload).await {
-            return self.fail(job, e);
-        }
-        job.state = JobState::Delivered;
-        job.delivered_at = Some(self.deps.clock.now());
-        finish_stage(&mut job);
-        self.commit(job.clone());
-        tracing::info!(job = %job.id, "delivered");
-        self.emit(WorkerEvent::Delivered { id: job.id });
-        self.finish_delivered(&job);
-        self.emit_queue_changed();
     }
 
     /// Every `Failed` job matching `pred` goes back to the first stage that still has
