@@ -508,6 +508,10 @@ impl Catalog for Pl {
                 "Folder roboczy niedostępny",
                 "Wybranego folderu roboczego nie można użyć, więc na razie używany jest domyślny. Szczegóły w zakładce Pliki.".into(),
             ),
+            Notice::Started { hotkey } => (
+                "ScribeHook działa",
+                format!("Naciśnij {hotkey}, aby nagrać notatkę. ScribeHook czeka w zasobniku."),
+            ),
             Notice::Panic => (
                 "Błąd ScribeHook",
                 "Błąd wewnętrzny zapisano w logu. Nagrania są bezpieczne; jeśli ScribeHook przestanie działać, uruchom go ponownie.".into(),

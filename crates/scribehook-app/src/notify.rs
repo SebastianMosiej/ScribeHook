@@ -51,6 +51,8 @@ pub enum Notice {
     WorkDirFallback,
     /// A thread panicked (the app may stop working); recordings on disk are kept.
     Panic,
+    /// The app started in the tray (no window) and `hotkey` records.
+    Started { hotkey: String },
 }
 
 impl From<controller::Notice> for Notice {
@@ -88,6 +90,7 @@ impl Notice {
             Notice::SettingsRecovered => "SettingsRecovered",
             Notice::WorkDirFallback => "WorkDirFallback",
             Notice::Panic => "Panic",
+            Notice::Started { .. } => "Started",
         }
     }
 
@@ -233,6 +236,9 @@ mod tests {
             Notice::SettingsRecovered,
             Notice::WorkDirFallback,
             Notice::Panic,
+            Notice::Started {
+                hotkey: "Ctrl+Alt+R".into(),
+            },
         ];
         for n in &all {
             match n {
@@ -249,7 +255,8 @@ mod tests {
                 | Notice::ConfigIncomplete
                 | Notice::SettingsRecovered
                 | Notice::WorkDirFallback
-                | Notice::Panic => {}
+                | Notice::Panic
+                | Notice::Started { .. } => {}
             }
         }
         all
@@ -315,5 +322,15 @@ mod tests {
         assert!(body.contains("3.4 GB"), "{body}");
         let (_, body) = render(Lang::Pl, &Notice::FailedOverdue { n: 5 });
         assert!(body.contains('5'), "{body}");
+        // The start notice names the shortcut to press.
+        for lang in [Lang::En, Lang::Pl] {
+            let (_, body) = render(
+                lang,
+                &Notice::Started {
+                    hotkey: "Ctrl+Alt+R".into(),
+                },
+            );
+            assert!(body.contains("Ctrl+Alt+R"), "{body}");
+        }
     }
 }

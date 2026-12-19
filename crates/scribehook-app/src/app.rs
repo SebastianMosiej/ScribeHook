@@ -496,6 +496,13 @@ impl App {
         // would have no way to learn why nothing happens.
         let show_root =
             has_errors(&s.problems) || hotkey_error.is_some() || !s.settings.start_minimized;
+        // Without a window, a notice tells the user the app runs and how to record.
+        let mut notices = s.notices;
+        if !show_root {
+            notices.push(Notice::Started {
+                hotkey: s.settings.hotkey.clone(),
+            });
+        }
         let (ui_ctx, repaint_ctx) = (ctx.clone(), ctx.clone());
         let pipeline_tx = s.pipeline.sender();
         let control = ControlThread::spawn(
@@ -562,7 +569,7 @@ impl App {
             theme_id,
             next_theme_poll: Instant::now() + THEME_POLL,
         };
-        for n in s.notices {
+        for n in notices {
             app.notify(n);
         }
         app

@@ -471,6 +471,10 @@ impl Catalog for En {
                 "Working folder unavailable",
                 "The chosen working folder cannot be used, so the default one is used for now. See the Storage tab.".into(),
             ),
+            Notice::Started { hotkey } => (
+                "ScribeHook is running",
+                format!("Press {hotkey} to record a note. ScribeHook waits in the tray."),
+            ),
             Notice::Panic => (
                 "ScribeHook error",
                 "An internal error was written to the log. Recordings are kept; if ScribeHook stops working, start it again.".into(),
