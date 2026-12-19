@@ -166,7 +166,7 @@ Each check gives the expected result after the arrow.
   lost and Notepad keeps the focus.
 - **D2** ✅ Click **Stop & send**, and in another run **Discard**, while typing → Notepad
   keeps the focus.
-- **D3** Drag the widget while typing → it moves; Notepad keeps the focus.
+- **D3** ✅ Drag the widget while typing → it moves; Notepad keeps the focus.
 - **D4** The widget is not in the taskbar or in Alt+Tab.
 - **D5** Privacy indicator: the microphone icon (including the tray overflow) is lit only
   during `● REC` and while the **Microphones** tab is open, off otherwise.
@@ -256,5 +256,6 @@ Also check:
 | 2026-12-19 | D1 | ✅ pass | Widget appears while typing in Notepad; no lost keys, focus kept. |
 | 2026-12-19 | D2 | ❌ fail | **Stop & send** was off-screen: a long microphone name pushed the buttons past the widget's edge. Fixed in `022e35d`; to be rerun. |
 | 2026-12-19 | D2 | ✅ pass | Rerun after the fix: both buttons visible; Notepad keeps the focus on **Stop & send** and **Discard**. |
-| — | D3–D16 | pending | |
+| 2026-12-19 | D3 | ✅ pass | The widget moves while typing; Notepad keeps the focus. |
+| — | D4–D16 | pending | |
 | — | Also check | pending | |
