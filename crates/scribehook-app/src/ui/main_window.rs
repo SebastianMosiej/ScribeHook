@@ -329,6 +329,11 @@ impl MainWindow {
         self.stored.forget();
     }
 
+    /// The problems shown.
+    pub fn problems(&self) -> &[Problem] {
+        &self.problems
+    }
+
     /// Shows `problems` (of the settings just saved).
     pub fn set_problems(&mut self, problems: Vec<Problem>) {
         self.problems = problems;

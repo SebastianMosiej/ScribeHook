@@ -86,6 +86,9 @@ const MOVE_POLL: Duration = Duration::from_millis(100);
 /// A save that moves the queue to a new working folder first (§6.8a): the settings are
 /// written only after the move succeeded.
 enum Relocation {
+    /// The new folder is being checked (a network drive is refused at once; whether it
+    /// is writable is probed off the UI thread).
+    Checking { to: PathBuf, usable: Receiver<bool> },
     /// The controller thread is moving the queue.
     Moving {
         to: PathBuf,
@@ -99,7 +102,7 @@ impl Relocation {
     /// What the window shows.
     fn state(&self) -> MoveState {
         match self {
-            Relocation::Moving { .. } => MoveState::Moving,
+            Relocation::Checking { .. } | Relocation::Moving { .. } => MoveState::Moving,
             Relocation::AfterRecording { .. } => MoveState::AfterRecording,
         }
     }
@@ -195,6 +198,28 @@ pub fn stored_api_key(secrets: &dyn SecretStore) -> Option<String> {
         .ok()
         .flatten()
         .filter(|k| !k.is_empty())
+}
+
+/// Whether the queue may move to `to`: not a network drive, and writable. The network
+/// check runs here (no file access); the writability probe, which can block for a
+/// network timeout, on a thread of its own. The answer comes on the returned channel.
+fn check_queue_folder(to: PathBuf, fs: Arc<dyn FsProbe + Send + Sync>) -> Receiver<bool> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    if fs.is_network(&to) {
+        let _ = tx.send(false);
+        return rx;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("folder-check".into())
+        .spawn(move || {
+            let _ = tx.send(fs.is_writable(&to));
+        });
+    if let Err(e) = spawned {
+        // The sender went with the closure: the channel reads as disconnected, which
+        // refuses the folder.
+        tracing::warn!(kind = ?e.kind(), "folder check not started");
+    }
+    rx
 }
 
 /// The settings at startup and how far they can be trusted.
@@ -695,7 +720,7 @@ impl App {
     /// would be interrupted, otherwise after a question in the main window. A running
     /// transcription test is not work: quitting discards it.
     fn request_quit(&mut self) {
-        if matches!(self.relocation, Some(Relocation::Moving { .. })) {
+        if self.move_running() {
             // The window shows the move running; the quit follows its answer.
             self.quit_after_move = true;
             self.open_main_window(None);
@@ -756,18 +781,30 @@ impl App {
             return;
         }
         // Checked here as well as by the live validation, whose result may lag the last
-        // edit: a queue must never move to a network drive or an unwritable folder.
-        if !RealFsProbe.is_writable(&to) || RealFsProbe.is_network(&to) {
-            if to == self.main.draft.base().effective_work_dir() {
-                // The saved folder is unusable and unchanged: save the rest, the queue
-                // stays where it runs (the problem list says why).
-                self.finish_save(ctx);
-            } else {
-                self.main.save_error = Some(T::WorkDirRejected);
-            }
-            return;
+        // edit: a queue must never move to a network drive or an unwritable folder. The
+        // answer is taken in `poll_relocation`.
+        let usable = check_queue_folder(to.clone(), Arc::new(RealFsProbe));
+        self.relocation = Some(Relocation::Checking { to, usable });
+        ctx.request_repaint();
+    }
+
+    /// The new folder `to` was refused: the save stops, unless it is the saved folder.
+    fn folder_refused(&mut self, ctx: &egui::Context, to: &Path) {
+        if scribehook_core::paths::same_dir(to, &self.main.draft.base().effective_work_dir()) {
+            // The saved folder is unusable and unchanged: save the rest, the queue stays
+            // where it runs (the problem list says why).
+            self.finish_save(ctx);
+        } else {
+            self.main.save_error = Some(T::WorkDirRejected);
         }
-        self.start_move(to);
+    }
+
+    /// A move is being checked or run: a quit waits for its answer.
+    fn move_running(&self) -> bool {
+        matches!(
+            self.relocation,
+            Some(Relocation::Checking { .. } | Relocation::Moving { .. })
+        )
     }
 
     /// The folder the queue runs from (the saved one until the pipeline first reports).
@@ -797,6 +834,14 @@ impl App {
     fn poll_relocation(&mut self, ctx: &egui::Context) {
         match self.relocation.take() {
             None => {}
+            Some(Relocation::Checking { to, usable }) => match usable.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(MOVE_POLL);
+                    self.relocation = Some(Relocation::Checking { to, usable });
+                }
+                Ok(true) => self.start_move(to),
+                Ok(false) | Err(TryRecvError::Disconnected) => self.folder_refused(ctx, &to),
+            },
             Some(Relocation::Moving { to, reply }) => match reply.try_recv() {
                 Err(TryRecvError::Empty) => {
                     ctx.request_repaint_after(MOVE_POLL);
@@ -863,15 +908,12 @@ impl App {
                 return;
             }
         }
-        // Reuse the live result when it is current: validating reads Credential Manager
-        // and probes folders, which may stall the UI thread.
-        let problems = match self.main.fresh_problems() {
-            Some(p) => p.to_vec(),
-            None => validate(
-                &self.main.draft.settings,
-                self.secrets.as_ref(),
-                &RealFsProbe,
-            ),
+        // Reuse the live result when it is current. Otherwise the problems shown stand
+        // in until a check on its own thread answers (below): validating reads Credential
+        // Manager and probes folders, which may stall the UI thread.
+        let (problems, recheck) = match self.main.fresh_problems() {
+            Some(p) => (p.to_vec(), false),
+            None => (self.main.problems().to_vec(), true),
         };
         self.main.draft.mark_saved();
         self.unsaved_move = false;
@@ -879,6 +921,9 @@ impl App {
         // A check started before the save would bring back the old settings' result.
         self.validation = None;
         self.next_validation = Instant::now() + VALIDATE_EVERY;
+        if recheck {
+            self.start_validation();
+        }
         let saved = self.main.draft.settings.clone();
         if applied.hotkey
             && let Some(h) = self.hotkey.as_mut()
@@ -1466,7 +1511,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.on_close();
         }
-        if self.quit_after_move && !matches!(self.relocation, Some(Relocation::Moving { .. })) {
+        if self.quit_after_move && !self.move_running() {
             self.quit_after_move = false;
             self.request_quit();
         }
@@ -1539,7 +1584,7 @@ impl eframe::App for App {
                 Some(true) => {
                     self.quit_ask = None;
                     // A save started a queue move meanwhile: quit once it has answered.
-                    if matches!(self.relocation, Some(Relocation::Moving { .. })) {
+                    if self.move_running() {
                         self.quit_after_move = true;
                     } else {
                         self.quit_now();
@@ -1557,6 +1602,74 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder probe that records where its writability check ran.
+    struct Probe {
+        network: bool,
+        writable: bool,
+        probed_on: std::sync::Mutex<Option<std::thread::ThreadId>>,
+    }
+
+    impl Probe {
+        fn new(network: bool, writable: bool) -> Arc<Self> {
+            Arc::new(Self {
+                network,
+                writable,
+                probed_on: std::sync::Mutex::new(None),
+            })
+        }
+    }
+
+    impl FsProbe for Probe {
+        fn is_network(&self, _: &Path) -> bool {
+            self.network
+        }
+        fn is_cloud_synced(&self, _: &Path) -> bool {
+            false
+        }
+        fn is_writable(&self, _: &Path) -> bool {
+            *self.probed_on.lock().unwrap() = Some(std::thread::current().id());
+            self.writable
+        }
+    }
+
+    fn answer(rx: &Receiver<bool>) -> bool {
+        rx.recv_timeout(Duration::from_secs(5)).expect("an answer")
+    }
+
+    #[test]
+    fn a_network_folder_is_refused_without_probing_it() {
+        let p = Probe::new(true, true);
+        assert!(!answer(&check_queue_folder(
+            PathBuf::from(r"\\server\share"),
+            p.clone()
+        )));
+        assert_eq!(
+            *p.probed_on.lock().unwrap(),
+            None,
+            "no file access on a network path"
+        );
+    }
+
+    #[test]
+    fn the_writability_probe_runs_off_the_calling_thread() {
+        let p = Probe::new(false, true);
+        assert!(answer(&check_queue_folder(
+            PathBuf::from(r"D:\notes"),
+            p.clone()
+        )));
+        let on = p.probed_on.lock().unwrap().expect("probed");
+        assert_ne!(
+            on,
+            std::thread::current().id(),
+            "the UI thread never waits on it"
+        );
+        let unwritable = Probe::new(false, false);
+        assert!(!answer(&check_queue_folder(
+            PathBuf::from(r"D:\notes"),
+            unwritable
+        )));
+    }
 
     #[test]
     fn a_damaged_settings_file_is_not_trusted() {
