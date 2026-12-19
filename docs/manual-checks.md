@@ -262,6 +262,7 @@ Also check:
 | 2026-12-19 | D6 | ✅ pass | Sizes at 125 % and 150 %, moving between monitors, and the return to the primary monitor after unplugging. |
 | 2026-12-19 | D7 | ✅ pass | Missing-microphone window, no preferred microphone (Status tab), and unplugging during a recording. |
 | 2026-12-19 | D9 | ✅ pass | After `627cca1` (tab names wrapped after a narrow first layout) and `fe2ebd0` (Polish tab Webhooki). |
+| 2026-12-19 | D8 | ❌ fail | Warning seen (log, amber). A block raised during a recording did not stop it: the recorder kept the block it started with. Fixed in `800955b`; also no settings check mid-typing (`aae423c`) and low space shown among the problems (`530d139`). Notices not shown: Windows notifications are off on this PC. To be rerun. |
 | — | D8 | pending | |
 | — | D10–D16 | pending | |
 | — | Also check | pending | |
