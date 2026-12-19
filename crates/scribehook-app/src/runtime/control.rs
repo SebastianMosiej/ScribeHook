@@ -33,6 +33,9 @@ use crate::debounce::{Debouncer, SAVE_DELAY};
 
 /// How often the removal of a discarded job is retried.
 const REMOVE_RETRY: Duration = Duration::from_millis(100);
+/// How often a recording whose completion failed (a save or repair error, such as a
+/// scanner holding `job.json`) is completed again.
+const COMPLETE_RETRY: Duration = Duration::from_secs(2);
 /// How often overdue failed jobs are counted again (they become overdue as time passes,
 /// with no queue change).
 const OVERDUE_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -178,6 +181,12 @@ struct ControlLoop {
     /// Discarded jobs whose directory could not be removed yet (the recorder may still
     /// hold the WAV open); retried every [`REMOVE_RETRY`].
     to_remove: Vec<JobId>,
+    /// Recordings whose completion failed, with their ending: retried every
+    /// [`COMPLETE_RETRY`] until they are queued (or, if the app ends first, recovered by
+    /// the next start).
+    to_complete: Vec<(Job, RecorderEvent)>,
+    /// When `to_complete` is tried next.
+    next_complete: Instant,
     /// The transcription test whose recording runs.
     test: Option<TestRecording>,
     /// Cancels the transcription test's upload, once its recording has ended.
@@ -210,6 +219,8 @@ impl ControlLoop {
             debouncer: Debouncer::new(SAVE_DELAY),
             job: None,
             to_remove: Vec::new(),
+            to_complete: Vec::new(),
+            next_complete: Instant::now(),
             test: None,
             test_cancel: None,
             exited: false,
@@ -230,10 +241,12 @@ impl ControlLoop {
         let (mut rec_open, mut dev_open) = (true, true);
         while !self.exited {
             let retry = (!self.to_remove.is_empty()).then(|| Instant::now() + REMOVE_RETRY);
+            let complete = (!self.to_complete.is_empty()).then_some(self.next_complete);
             let deadline = [
                 self.controller.next_deadline(),
                 self.debouncer.deadline(),
                 retry,
+                complete,
                 self.next_disk_check(Instant::now()),
                 Some(self.next_overdue),
             ]
@@ -287,6 +300,9 @@ impl ControlLoop {
             }
             self.retry_removals();
             let now = Instant::now();
+            if !self.to_complete.is_empty() && now >= self.next_complete {
+                self.retry_completions(now);
+            }
             if self.debouncer.due(now) {
                 self.handle(Input::DeviceChanged);
             }
@@ -672,21 +688,39 @@ impl ControlLoop {
         let Some(job) = self.job.take() else {
             return;
         };
-        let id = job.id;
-        match complete_recording(&self.deps.store, job, ended) {
-            Ok(Some(job)) => {
-                if self
-                    .deps
-                    .pipeline
-                    .send(PipelineCommand::Enqueue(job))
-                    .is_err()
-                {
-                    // Still Recorded on disk: the next start's resume picks it up.
-                    tracing::warn!(job = %id, "pipeline gone; job stays queued on disk");
-                }
-            }
-            Ok(None) => {}
-            Err(e) => tracing::warn!(job = %id, kind = ?e.kind(), "recording not completed"),
+        if let Err(e) = self.try_complete(job.clone(), ended) {
+            tracing::warn!(job = %job.id, kind = ?e.kind(), "recording not completed; retrying");
+            self.to_complete.push((job, ended.clone()));
+            self.next_complete = Instant::now() + COMPLETE_RETRY;
         }
+    }
+
+    /// Completes `job` and queues it when it kept audio. An error leaves it `Recording`
+    /// on disk, unchanged.
+    fn try_complete(&self, job: Job, ended: &RecorderEvent) -> io::Result<()> {
+        let id = job.id;
+        if let Some(job) = complete_recording(&self.deps.store, job, ended)?
+            && self
+                .deps
+                .pipeline
+                .send(PipelineCommand::Enqueue(job))
+                .is_err()
+        {
+            // Still Recorded on disk: the next start's resume picks it up.
+            tracing::warn!(job = %id, "pipeline gone; job stays queued on disk");
+        }
+        Ok(())
+    }
+
+    /// Completes again the recordings whose completion failed; only failures stay.
+    fn retry_completions(&mut self, now: Instant) {
+        let pending = std::mem::take(&mut self.to_complete);
+        for (job, ended) in pending {
+            match self.try_complete(job.clone(), &ended) {
+                Ok(()) => tracing::info!(job = %job.id, "recording completed on a retry"),
+                Err(_) => self.to_complete.push((job, ended)),
+            }
+        }
+        self.next_complete = now + COMPLETE_RETRY;
     }
 }

@@ -439,6 +439,37 @@ fn a_recorder_that_dies_keeps_the_recording_and_refuses_the_next() {
 }
 
 #[test]
+fn a_recording_whose_completion_fails_is_queued_once_it_works() {
+    let mut rig = Rig::new();
+    rig.input(Input::Hotkey);
+    rig.wait_snapshot(recording);
+    std::thread::sleep(Duration::from_millis(200));
+    // A folder where the atomic save writes its temp file makes every save fail, as a
+    // scanner holding job.json would.
+    let jobs = rig.dir.path().join("jobs");
+    let job_dir = std::fs::read_dir(&jobs)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let blocker = job_dir.join("job.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    rig.input(Input::Hotkey);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        rig.pipeline.try_recv().is_err(),
+        "not queued while the save fails"
+    );
+    std::fs::remove_dir(&blocker).unwrap();
+    let PipelineCommand::Enqueue(job) = rig.next_command() else {
+        panic!("expected Enqueue");
+    };
+    assert_eq!(job.state, JobState::Recorded);
+    assert!(job.duration_ms > 0);
+}
+
+#[test]
 fn relocate_is_refused_while_recording() {
     let mut rig = Rig::new();
     rig.input(Input::Hotkey);
