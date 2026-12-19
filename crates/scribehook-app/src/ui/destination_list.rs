@@ -14,18 +14,20 @@ pub enum DeleteRefused {
     Unknown,
 }
 
-/// The first `<kind>-<n>` id (n = 1, 2, …) that no destination in `existing` uses and
-/// `reserved` does not claim.
-pub fn next_free_id(
+/// A new `<kind>-<8 random hex digits>` id that no destination in `existing` uses and
+/// `reserved` does not claim. Random, not the first free number: queued and failed jobs
+/// keep their destination's id after it is deleted, and a new destination under that id
+/// would receive them.
+pub fn new_id(
     kind: DestinationKind,
     existing: &[Destination],
-    reserved: impl Fn(&DestinationId) -> bool,
+    mut reserved: impl FnMut(&DestinationId) -> bool,
 ) -> DestinationId {
-    (1u32..)
-        .filter_map(|n| DestinationId::new(&format!("{}-{n}", kind.as_str())))
+    std::iter::repeat_with(|| DestinationId::with_random_suffix(kind.as_str()))
+        // Every kind's name is a valid id prefix.
+        .map(|id| id.expect("a kind makes a valid id"))
         .find(|id| !existing.iter().any(|d| d.id == *id) && !reserved(id))
-        // Only reached if every u32 suffix were taken.
-        .expect("a free id exists")
+        .expect("an endless supply of ids")
 }
 
 /// `id` still has secrets: stored ones, or edits pending in the draft (a deletion that
@@ -48,7 +50,7 @@ pub fn add(
     name: &str,
     store: &dyn SecretStore,
 ) -> DestinationId {
-    let id = next_free_id(kind, &draft.settings.destinations, |id| {
+    let id = new_id(kind, &draft.settings.destinations, |id| {
         has_secrets(draft, store, id)
     });
     let d = Destination::from_preset(id.clone(), kind, name.trim());
@@ -100,22 +102,44 @@ mod tests {
         Draft::new(s)
     }
 
+    /// `<kind>-` and 8 lowercase hex digits.
+    fn is_new_form(kind: &str, i: &DestinationId) -> bool {
+        i.as_str()
+            .strip_prefix(kind)
+            .and_then(|r| r.strip_prefix('-'))
+            .is_some_and(|s| {
+                s.len() == 8
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+    }
+
     #[test]
-    fn next_free_id_skips_taken_and_reserved_ids() {
+    fn new_ids_are_random_so_a_deleted_id_never_comes_back() {
+        // Jobs keep their destination's id after it is deleted: a new destination under
+        // that id would receive them.
         let existing = [dest("make-1", DestinationKind::Make)];
-        assert_eq!(
-            next_free_id(DestinationKind::Make, &existing, |_| false),
-            id("make-2")
-        );
-        assert_eq!(
-            next_free_id(DestinationKind::Make, &existing, |i| *i == id("make-2")),
-            id("make-3"),
-            "a reserved id is skipped too"
-        );
-        assert_eq!(
-            next_free_id(DestinationKind::N8n, &existing, |_| false),
-            id("n8n-1")
-        );
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..1000 {
+            let i = new_id(DestinationKind::Make, &existing, |_| false);
+            assert!(is_new_form("make", &i), "{i:?}");
+            assert!(seen.insert(i), "never the same id twice");
+        }
+        assert!(is_new_form(
+            "n8n",
+            &new_id(DestinationKind::N8n, &existing, |_| false)
+        ));
+    }
+
+    #[test]
+    fn new_id_skips_reserved_ids() {
+        let mut asked = 0;
+        let i = new_id(DestinationKind::Make, &[], |_| {
+            asked += 1;
+            asked <= 3
+        });
+        assert_eq!(asked, 4, "three reserved ids were skipped");
+        assert!(is_new_form("make", &i));
     }
 
     #[test]
@@ -125,7 +149,7 @@ mod tests {
         let make = add(&mut d, DestinationKind::Make, "  Team board  ", &store);
         let generic = add(&mut d, DestinationKind::Generic, "Mine", &store);
         let get = |i: &DestinationId| d.settings.destinations.iter().find(|x| x.id == *i).unwrap();
-        assert_eq!(make, id("make-1"));
+        assert!(is_new_form("make", &make), "{make:?}");
         assert_eq!(get(&make).auth, AuthMode::None);
         assert_eq!(get(&make).name, "Team board");
         assert_eq!(get(&generic).auth, AuthMode::Hmac);
@@ -137,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn add_skips_ids_with_stored_or_pending_secrets() {
+    fn ids_with_stored_or_pending_secrets_are_reserved() {
         let store = MemoryStore::new();
         store
             .put(
@@ -147,10 +171,9 @@ mod tests {
             .unwrap();
         let mut d = draft_with(&[]);
         d.secrets.auth.insert(id("make-2"), SecretField::Clear);
-        assert_eq!(
-            add(&mut d, DestinationKind::Make, "A", &store),
-            id("make-3")
-        );
+        assert!(has_secrets(&d, &store, &id("make-1")), "stored");
+        assert!(has_secrets(&d, &store, &id("make-2")), "pending");
+        assert!(!has_secrets(&d, &store, &id("make-3")));
     }
 
     #[test]

@@ -36,6 +36,14 @@ impl DestinationId {
     pub fn default_id() -> Self {
         Self("default".to_owned())
     }
+
+    /// `<prefix>-` and 8 random hex digits, or `None` when `prefix` makes no valid id.
+    /// A random suffix never brings back a deleted destination's id, which its jobs keep.
+    pub fn with_random_suffix(prefix: &str) -> Option<Self> {
+        // The last 12 hex digits of a v7 UUID are random.
+        let random = uuid::Uuid::now_v7().simple().to_string();
+        Self::new(&format!("{prefix}-{}", &random[24..]))
+    }
 }
 
 impl std::str::FromStr for DestinationId {
