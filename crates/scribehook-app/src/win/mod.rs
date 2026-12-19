@@ -11,6 +11,9 @@ pub mod toast;
 pub mod widget;
 
 use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAK, DWMWA_CLOAKED, DwmGetWindowAttribute, DwmSetWindowAttribute,
+};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
 };
@@ -139,6 +142,42 @@ pub fn hide(h: Hwnd) {
     }
 }
 
+/// Cloaks the window (`on`) or uncloaks it. A cloaked window keeps its state, `WS_VISIBLE`
+/// included, but is never drawn: the root is cloaked while eframe shows it after its first
+/// frame, so a start in the tray shows nothing.
+pub fn cloak(h: Hwnd, on: bool) {
+    let value = windows::core::BOOL::from(on);
+    // SAFETY: the attribute is a BOOL read from a local of that size; a stale handle makes
+    // the call fail harmlessly.
+    let set = unsafe {
+        DwmSetWindowAttribute(
+            h.raw(),
+            DWMWA_CLOAK,
+            (&raw const value).cast(),
+            size_of::<windows::core::BOOL>() as u32,
+        )
+    };
+    if let Err(e) = set {
+        tracing::warn!(code = e.code().0, "window cloak not changed");
+    }
+}
+
+/// Whether the window is cloaked (by this app or by Windows).
+pub fn is_cloaked(h: Hwnd) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: the attribute is a u32 written into a local of that size; a stale handle
+    // makes the call fail, read as not cloaked.
+    let read = unsafe {
+        DwmGetWindowAttribute(
+            h.raw(),
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    read.is_ok() && cloaked != 0
+}
+
 /// Whether the window has `WS_VISIBLE` (not whether it is on screen).
 pub fn is_visible(h: Hwnd) -> bool {
     // SAFETY: as in `show_no_activate`.
@@ -218,4 +257,45 @@ pub fn find_own_window(title: &str) -> Option<Hwnd> {
         let _ = EnumWindows(Some(cb), LPARAM(&mut f as *mut Find as isize));
     }
     f.found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+    };
+    use windows::core::w;
+
+    #[test]
+    fn a_cloaked_window_stays_cloaked_until_uncloaked() {
+        // SAFETY: a hidden top-level window of a system class, destroyed below.
+        let raw = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("cloak test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                100,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("window created");
+        let h = Hwnd::from_raw(raw);
+        assert!(!is_cloaked(h));
+        cloak(h, true);
+        assert!(is_cloaked(h), "cloaked");
+        show_no_activate(h);
+        assert!(is_visible(h) && is_cloaked(h), "shown, still cloaked");
+        cloak(h, false);
+        assert!(!is_cloaked(h), "uncloaked");
+        // SAFETY: the window was created above on this thread.
+        let _ = unsafe { DestroyWindow(raw) };
+    }
 }
