@@ -377,7 +377,6 @@ impl MainWindow {
         let mut action = None;
         tab_panel(ui, &mut self.tab, lang);
         egui::Panel::top("main_problems").show(ui, |ui| {
-            ui.strong(i18n::t(lang, T::ProblemsHeading));
             let base = self.draft.base();
             let block = scribehook_core::disk::block_threshold(
                 &base.disk.block,
@@ -386,9 +385,13 @@ impl MainWindow {
             );
             let disk_line = disk_item(lang, disk, disk_free, base.disk.warn_bytes, block);
             let items = banner(lang, &self.problems, hotkey_issue, disk_line);
-            if items.is_empty() {
-                ui.colored_label(theme.success, i18n::t(lang, T::NoProblems));
-            }
+            // Nothing wrong: one line, the heading and a green "none".
+            ui.horizontal(|ui| {
+                ui.strong(i18n::t(lang, T::ProblemsHeading));
+                if items.is_empty() {
+                    ui.colored_label(theme.success, i18n::t(lang, T::NoProblems));
+                }
+            });
             for item in items {
                 ui.horizontal(|ui| {
                     let color = theme.problem_color(item.error);

@@ -45,7 +45,7 @@ impl Catalog for En {
             T::No => "No",
             T::OpenFolder => "Open folder",
             T::ProblemsHeading => "Problems",
-            T::NoProblems => "Everything is set up.",
+            T::NoProblems => "none",
             T::SeverityError => "Error",
             T::SeverityWarning => "Warning",
             T::UnnamedDevice => "Unnamed device",

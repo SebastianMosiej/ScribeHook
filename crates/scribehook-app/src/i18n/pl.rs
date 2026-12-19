@@ -63,7 +63,7 @@ impl Catalog for Pl {
             T::No => "Nie",
             T::OpenFolder => "Otwórz folder",
             T::ProblemsHeading => "Problemy",
-            T::NoProblems => "Wszystko jest skonfigurowane.",
+            T::NoProblems => "brak",
             T::SeverityError => "Błąd",
             T::SeverityWarning => "Ostrzeżenie",
             T::UnnamedDevice => "Urządzenie bez nazwy",
