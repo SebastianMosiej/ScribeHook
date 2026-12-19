@@ -1206,26 +1206,39 @@ impl App {
 
     /// Startup: once eframe has shown the root (after its first painted frame), keep it
     /// or hide it. Decided by the window's state, not by counting passes, because eframe
-    /// may run passes before it paints.
+    /// may run passes before it paints. Until then the root is cloaked, so eframe's show
+    /// draws nothing: a start in the tray never flashes the window.
     fn settle_root(&mut self, ctx: &egui::Context) {
         let Some(until) = self.root_settle_until else {
             return;
         };
-        match self.root() {
+        let root = self.root();
+        match root {
             Some(h) if win::is_visible(h) => {
                 self.place_root(h);
                 if self.show_root {
+                    win::cloak(h, false);
                     win::bring_to_front(h);
                 } else {
                     win::hide(h);
+                    win::cloak(h, false);
                 }
                 self.root_settle_until = None;
             }
             _ if Instant::now() >= until => {
                 tracing::warn!("main window was never shown at startup");
+                if let Some(h) = root {
+                    win::cloak(h, false);
+                }
                 self.root_settle_until = None;
             }
-            _ => ctx.request_repaint(),
+            Some(h) => {
+                if !win::is_cloaked(h) {
+                    win::cloak(h, true);
+                }
+                ctx.request_repaint();
+            }
+            None => ctx.request_repaint(),
         }
     }
 
