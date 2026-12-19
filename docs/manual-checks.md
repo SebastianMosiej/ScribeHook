@@ -184,7 +184,7 @@ Each check gives the expected result after the arrow.
     problem list instead;
   - unplug the microphone during `● REC` → the partial note is kept and queued, and
     delivered later.
-- **D8** Low disk space:
+- **D8** ✅ Low disk space:
   - set the warning threshold above the current free space and Save → within seconds
     the icon turns amber and one notice with **Open archive** appears; a second notice
     comes only after a day or a restart;
@@ -263,6 +263,6 @@ Also check:
 | 2026-12-19 | D7 | ✅ pass | Missing-microphone window, no preferred microphone (Status tab), and unplugging during a recording. |
 | 2026-12-19 | D9 | ✅ pass | After `627cca1` (tab names wrapped after a narrow first layout) and `fe2ebd0` (Polish tab Webhooki). |
 | 2026-12-19 | D8 | ❌ fail | Warning seen (log, amber). A block raised during a recording did not stop it: the recorder kept the block it started with. Fixed in `800955b`; also no settings check mid-typing (`aae423c`) and low space shown among the problems (`530d139`). Notices not shown: Windows notifications are off on this PC. To be rerun. |
-| — | D8 | pending | |
+| 2026-12-19 | D8 | ✅ pass | Rerun after the fixes: warning, block and a recording stopped by a raised block. Notices not checked (Windows notifications off). |
 | — | D10–D16 | pending | |
 | — | Also check | pending | |
