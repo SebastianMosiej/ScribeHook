@@ -47,7 +47,7 @@ impl Catalog for Pl {
             T::TabStatus => "Stan",
             T::TabMicrophones => "Mikrofony",
             T::TabTranscription => "Transkrypcja",
-            T::TabDestinations => "Miejsca docelowe",
+            T::TabDestinations => "Webhooki",
             T::TabStorage => "Pliki",
             T::TabGeneral => "Ogólne",
             T::Save => "Zapisz",
