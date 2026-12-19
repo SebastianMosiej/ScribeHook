@@ -129,13 +129,23 @@ impl FsProbe for RealFsProbe {
 /// links), then compared case-insensitively without a `\\?\` prefix or a trailing
 /// separator.
 pub fn same_dir(a: &Path, b: &Path) -> bool {
-    let key = |p: &Path| {
-        let resolved = std::fs::canonicalize(p)
-            .or_else(|_| std::path::absolute(p))
-            .unwrap_or_else(|_| p.to_path_buf());
-        lower_components(&resolved)
+    let key = |p: &Path| match std::fs::canonicalize(p) {
+        Ok(resolved) => lower_components(&resolved),
+        Err(_) => spelled_key(p),
     };
     key(a) == key(b)
+}
+
+/// [`same_dir`] without touching the disk: `..` steps, case, a `\\?\` prefix and a
+/// trailing separator are evened out, links and 8.3 names are not. For a folder on a
+/// network drive, where resolving the path can block for a network timeout.
+pub fn same_dir_as_spelled(a: &Path, b: &Path) -> bool {
+    spelled_key(a) == spelled_key(b)
+}
+
+/// The comparison key of `p` as written, made absolute.
+fn spelled_key(p: &Path) -> Vec<String> {
+    lower_components(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()))
 }
 
 /// Lowercased components with verbatim prefixes mapped to their plain form, so

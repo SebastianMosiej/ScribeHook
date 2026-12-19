@@ -222,6 +222,17 @@ fn check_queue_folder(to: PathBuf, fs: Arc<dyn FsProbe + Send + Sync>) -> Receiv
     rx
 }
 
+/// Whether `a` and `b` are the same folder. Runs on the UI thread, so a folder on a
+/// network drive is compared as spelled: resolving it can block for a network timeout.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    use scribehook_core::paths;
+    if RealFsProbe.is_network(a) || RealFsProbe.is_network(b) {
+        paths::same_dir_as_spelled(a, b)
+    } else {
+        paths::same_dir(a, b)
+    }
+}
+
 /// The settings at startup and how far they can be trusted.
 struct ReadSettings {
     settings: Settings,
@@ -777,7 +788,7 @@ impl App {
         let to = self.main.draft.settings.effective_work_dir();
         // Against the folder the queue runs from, not the saved one: they differ after a
         // startup fallback or a move whose settings were not written.
-        if scribehook_core::paths::same_dir(&to, &self.queue_root()) {
+        if same_folder(&to, &self.queue_root()) {
             self.finish_save(ctx);
             return;
         }
@@ -791,7 +802,7 @@ impl App {
 
     /// The new folder `to` was refused: the save stops, unless it is the saved folder.
     fn folder_refused(&mut self, ctx: &egui::Context, to: &Path) {
-        if scribehook_core::paths::same_dir(to, &self.main.draft.base().effective_work_dir()) {
+        if same_folder(to, &self.main.draft.base().effective_work_dir()) {
             // The saved folder is unusable and unchanged: save the rest, the queue stays
             // where it runs (the problem list says why).
             self.finish_save(ctx);

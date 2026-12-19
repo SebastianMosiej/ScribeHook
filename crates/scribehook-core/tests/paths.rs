@@ -96,6 +96,22 @@ fn the_same_folder_spelled_differently_is_the_same() {
 }
 
 #[test]
+fn folders_on_a_share_compare_by_their_spelling() {
+    let a = Path::new(r"\\server\share\Notes");
+    assert!(same_dir_as_spelled(a, Path::new(r"\\SERVER\share\notes\")));
+    assert!(same_dir_as_spelled(
+        a,
+        Path::new(r"\\?\UNC\server\share\Notes")
+    ));
+    assert!(same_dir_as_spelled(
+        a,
+        Path::new(r"\\server\share\Other\..\Notes")
+    ));
+    assert!(!same_dir_as_spelled(a, Path::new(r"\\server\share")));
+    assert!(!same_dir_as_spelled(a, Path::new(r"\\other\share\Notes")));
+}
+
+#[test]
 fn real_probe_writable() {
     let p = RealFsProbe;
     let dir = tempfile::tempdir().unwrap();
