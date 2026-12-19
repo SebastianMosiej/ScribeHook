@@ -203,15 +203,9 @@ impl StatusTab {
                 action = Some(StatusAction::Retry(None));
             }
             if matches!(self.pending, Some(Pending::DeleteFailed(_))) {
-                let all = Pending::DeleteFailed(failed);
-                let question = i18n::confirm_text(lang, all.action());
-                match widgets::confirm_in_place(ui, &question, lang) {
-                    Some(true) => {
-                        action = Some(StatusAction::DeleteFailed(None));
-                        self.pending = None;
-                    }
-                    Some(false) => self.pending = None,
-                    None => {}
+                let question = ConfirmAction::DeleteFailed { n: failed };
+                if ask(ui, &mut self.pending, question, lang) {
+                    action = Some(StatusAction::DeleteFailed(None));
                 }
             } else {
                 let delete =
@@ -254,22 +248,16 @@ impl StatusTab {
                     let next = job.next_attempt_at.filter(|_| !failed).map(local_time);
                     ui.label(next.unwrap_or_default());
                     ui.horizontal(|ui| {
-                        if failed && ui.button(i18n::t(lang, T::Retry)).clicked() {
-                            action = Some(StatusAction::Retry(Some(job.id)));
-                        }
                         if !failed {
                             return;
                         }
+                        if ui.button(i18n::t(lang, T::Retry)).clicked() {
+                            action = Some(StatusAction::Retry(Some(job.id)));
+                        }
                         let this = Pending::DeleteOne(job.id);
                         if self.pending.as_ref() == Some(&this) {
-                            let question = i18n::confirm_text(lang, this.action());
-                            match widgets::confirm_in_place(ui, &question, lang) {
-                                Some(true) => {
-                                    action = Some(StatusAction::DeleteFailed(Some(job.id)));
-                                    self.pending = None;
-                                }
-                                Some(false) => self.pending = None,
-                                None => {}
+                            if ask(ui, &mut self.pending, this.action(), lang) {
+                                action = Some(StatusAction::DeleteFailed(Some(job.id)));
                             }
                         } else if ui.button(i18n::t(lang, T::Delete)).clicked() {
                             self.pending = Some(this);
@@ -322,15 +310,10 @@ impl StatusTab {
             ui.label(i18n::archive_summary(lang, entries.len(), listing.bytes));
             reload = ui.button(i18n::t(lang, T::Refresh)).clicked();
             if let Some(Pending::ClearArchive(dirs)) = pending.as_ref() {
-                let question =
-                    i18n::confirm_text(lang, ConfirmAction::ClearArchive { n: dirs.len() });
-                match widgets::confirm_in_place(ui, &question, lang) {
-                    Some(true) => {
-                        confirmed = Some(dirs.clone());
-                        *pending = None;
-                    }
-                    Some(false) => *pending = None,
-                    None => {}
+                let dirs = dirs.clone();
+                let question = ConfirmAction::ClearArchive { n: dirs.len() };
+                if ask(ui, pending, question, lang) {
+                    confirmed = Some(dirs);
                 }
             } else {
                 let clear = egui::Button::new(format!(
@@ -377,14 +360,8 @@ impl StatusTab {
                             }
                             let this = Pending::DeleteArchived(e.dir.clone());
                             if pending.as_ref() == Some(&this) {
-                                let question = i18n::confirm_text(lang, this.action());
-                                match widgets::confirm_in_place(ui, &question, lang) {
-                                    Some(true) => {
-                                        confirmed = Some(vec![e.dir.clone()]);
-                                        *pending = None;
-                                    }
-                                    Some(false) => *pending = None,
-                                    None => {}
+                                if ask(ui, pending, this.action(), lang) {
+                                    confirmed = Some(vec![e.dir.clone()]);
                                 }
                             } else if ui.button(i18n::t(lang, T::Delete)).clicked() {
                                 *pending = Some(this);
@@ -417,8 +394,10 @@ impl StatusTab {
         }
     }
 
-    /// Reads the archive again, deleting `delete` first.
+    /// Reads the archive again, deleting `delete` first. An open question about the
+    /// archive closes: it was asked about the list as it was.
     fn reload(&mut self, root: PathBuf, delete: Vec<PathBuf>, ctx: &egui::Context) {
+        self.pending = self.pending.take().filter(|p| !p.is_archive());
         let state = read_archive(root.clone(), delete, ctx);
         self.archive = Some((root, state));
     }
@@ -476,6 +455,24 @@ fn read_archive(root: PathBuf, delete: Vec<PathBuf>, ctx: &egui::Context) -> Arc
     ArchiveState::Loading(rx)
 }
 
+/// No and Yes for `question` in place of the button that asked; any answer closes
+/// `pending`. True only for Yes.
+fn ask(
+    ui: &mut egui::Ui,
+    pending: &mut Option<Pending>,
+    question: ConfirmAction,
+    lang: Lang,
+) -> bool {
+    let text = i18n::confirm_text(lang, question);
+    match widgets::confirm_in_place(ui, &text, lang) {
+        Some(yes) => {
+            *pending = None;
+            yes
+        }
+        None => false,
+    }
+}
+
 /// `t` in local time.
 fn local_time(t: DateTime<Utc>) -> String {
     t.with_timezone(&Local).format(TIME_FORMAT).to_string()
@@ -502,6 +499,64 @@ mod tests {
     use scribehook_core::destination::DestinationId;
     use scribehook_core::errors::{Stage, StageError};
     use scribehook_core::jobs::FailureClass;
+    use scribehook_core::settings::ThemeId;
+
+    /// Draws the tab once over `jobs`, with the archive off.
+    fn draw(tab: &mut StatusTab, ctx: &egui::Context, jobs: &[JobRow]) {
+        let theme = Theme::of(ThemeId::DefaultLight);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let view = StatusView {
+                jobs,
+                queue: QueueSummary::default(),
+                archive_root: None,
+                lang: Lang::En,
+                theme: &theme,
+            };
+            tab.draw(ui, view);
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_question_about_a_recording_that_is_no_longer_failed_closes() {
+        let ctx = egui::Context::default();
+        let failed = row(JobState::Failed, Some(FailureClass::Exhausted), None);
+        let mut tab = StatusTab {
+            pending: Some(Pending::DeleteOne(failed.id)),
+            ..Default::default()
+        };
+        draw(&mut tab, &ctx, std::slice::from_ref(&failed));
+        assert!(tab.pending.is_some(), "still failed: the question stays");
+        let retried = row(JobState::Recorded, None, None);
+        draw(&mut tab, &ctx, &[retried]);
+        assert!(tab.pending.is_none());
+    }
+
+    #[test]
+    fn a_question_about_all_failed_recordings_closes_when_none_is_left() {
+        let ctx = egui::Context::default();
+        let mut tab = StatusTab {
+            pending: Some(Pending::DeleteFailed(1)),
+            ..Default::default()
+        };
+        draw(&mut tab, &ctx, &[]);
+        assert!(tab.pending.is_none());
+    }
+
+    #[test]
+    fn reading_the_archive_again_closes_only_a_question_about_the_archive() {
+        let ctx = egui::Context::default();
+        let root = std::env::temp_dir().join("scribehook-test-no-archive");
+        let mut tab = StatusTab {
+            pending: Some(Pending::ClearArchive(vec![root.join("a")])),
+            ..Default::default()
+        };
+        tab.reload(root.clone(), Vec::new(), &ctx);
+        assert!(tab.pending.is_none());
+        tab.pending = Some(Pending::DeleteOne(JobId::nil()));
+        tab.reload(root, Vec::new(), &ctx);
+        assert!(tab.pending.is_some());
+    }
 
     fn row(state: JobState, failure: Option<FailureClass>, error: Option<StageError>) -> JobRow {
         JobRow {

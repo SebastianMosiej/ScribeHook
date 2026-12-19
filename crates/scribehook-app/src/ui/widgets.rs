@@ -42,13 +42,14 @@ pub fn confirm(ui: &mut egui::Ui, question: &str, lang: Lang) -> Option<bool> {
     .inner
 }
 
-/// Yes and No drawn in place of the button that asked, with `question` as the hover text
+/// No and Yes drawn in place of the button that asked, with `question` as the hover text
 /// of both: `Some(true)` for Yes, `Some(false)` for No, Escape or a click anywhere else,
 /// `None` while open. The caller draws them where that button was, so the row keeps its
-/// place.
+/// place. No comes first: it takes the spot of the button that asked, so a double-click
+/// on that button lands on No, never on Yes.
 pub fn confirm_in_place(ui: &mut egui::Ui, question: &str, lang: Lang) -> Option<bool> {
-    let yes = ui.button(i18n::t(lang, T::Yes)).on_hover_text(question);
     let no = ui.button(i18n::t(lang, T::No)).on_hover_text(question);
+    let yes = ui.button(i18n::t(lang, T::Yes)).on_hover_text(question);
     if yes.clicked() {
         return Some(true);
     }
@@ -72,21 +73,34 @@ mod tests {
         }
     }
 
-    /// One pass with `events`: the answer, and a point inside Yes (the first button,
-    /// drawn where the row's next widget goes).
-    fn pass(ctx: &egui::Context, events: Vec<egui::Event>) -> (Option<bool>, egui::Pos2) {
+    /// Points inside the two buttons.
+    struct Spots {
+        /// The first button (No), where the button that asked was.
+        first: egui::Pos2,
+        /// Yes, the second.
+        yes: egui::Pos2,
+    }
+
+    /// One pass with `events`: the answer, and where the buttons are.
+    fn pass(ctx: &egui::Context, events: Vec<egui::Event>) -> (Option<bool>, Spots) {
         let mut answer = None;
-        let mut yes = egui::Pos2::ZERO;
+        let mut spots = Spots {
+            first: egui::Pos2::ZERO,
+            yes: egui::Pos2::ZERO,
+        };
         let input = egui::RawInput { events, ..screen() };
         let mut out = ctx.run_ui(input, |ui| {
             ui.horizontal(|ui| {
-                let half = ui.spacing().interact_size.y / 2.0;
-                yes = ui.next_widget_position() + egui::vec2(6.0, half);
+                let half = egui::vec2(0.0, ui.spacing().interact_size.y / 2.0);
+                spots.first = ui.next_widget_position() + half + egui::vec2(6.0, 0.0);
                 answer = confirm_in_place(ui, "Delete it?", Lang::En);
+                // Just left of the gap after Yes.
+                let gap = ui.spacing().item_spacing.x;
+                spots.yes = ui.next_widget_position() + half - egui::vec2(gap + 6.0, 0.0);
             });
         });
         out.textures_delta.clear();
-        (answer, yes)
+        (answer, spots)
     }
 
     fn click_at(ctx: &egui::Context, pos: egui::Pos2) -> Option<bool> {
@@ -101,7 +115,7 @@ mod tests {
     }
 
     #[test]
-    fn escape_answers_no() {
+    fn pressing_escape_answers_no() {
         let ctx = egui::Context::default();
         pass(&ctx, Vec::new());
         let escape = egui::Event::Key {
@@ -115,11 +129,30 @@ mod tests {
     }
 
     #[test]
-    fn a_click_elsewhere_answers_no_and_a_click_on_yes_answers_yes() {
+    fn the_question_stays_open_until_answered() {
         let ctx = egui::Context::default();
-        let (answer, yes) = pass(&ctx, Vec::new());
-        assert_eq!(answer, None, "open until answered");
+        pass(&ctx, Vec::new());
+        assert_eq!(pass(&ctx, Vec::new()).0, None);
+    }
+
+    #[test]
+    fn a_click_elsewhere_answers_no() {
+        let ctx = egui::Context::default();
+        pass(&ctx, Vec::new());
         assert_eq!(click_at(&ctx, egui::pos2(350.0, 250.0)), Some(false));
-        assert_eq!(click_at(&ctx, yes), Some(true));
+    }
+
+    #[test]
+    fn a_click_on_yes_answers_yes() {
+        let ctx = egui::Context::default();
+        let (_, spots) = pass(&ctx, Vec::new());
+        assert_eq!(click_at(&ctx, spots.yes), Some(true));
+    }
+
+    #[test]
+    fn a_second_click_where_the_asking_button_was_answers_no() {
+        let ctx = egui::Context::default();
+        let (_, spots) = pass(&ctx, Vec::new());
+        assert_eq!(click_at(&ctx, spots.first), Some(false));
     }
 }
