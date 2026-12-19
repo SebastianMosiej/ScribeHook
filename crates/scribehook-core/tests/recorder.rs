@@ -366,6 +366,36 @@ fn disk_guard_stops_and_keeps_wav() {
     assert_eq!(wav_ms(&p), duration_ms);
 }
 
+static PLENTY_FREE: AtomicU64 = AtomicU64::new(5_000);
+
+fn plenty_free(_: &Path) -> io::Result<u64> {
+    Ok(PLENTY_FREE.load(Ordering::SeqCst))
+}
+
+#[test]
+fn a_raised_block_stops_the_recording_at_once() {
+    let (_dir, p) = tmp_wav();
+    let (src, _) = FakeSource::new(FakeConfig::default());
+    let h = spawn_recorder_with(
+        Box::new(src),
+        RecorderOptions {
+            free_bytes: plenty_free,
+            // Only the check the new threshold asks for can stop it in time.
+            disk_check_interval: Duration::from_secs(60),
+        },
+    );
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    expect_live(&h);
+    h.send(RecorderCommand::SetBlock {
+        block_bytes: 10_000,
+    });
+    let RecorderEvent::DiskBlocked { duration_ms } = recv(&h) else {
+        panic!("expected DiskBlocked")
+    };
+    assert_eq!(wav_ms(&p), duration_ms);
+}
+
 static FAILING_PROBES: AtomicUsize = AtomicUsize::new(0);
 
 fn failing_free(_: &Path) -> io::Result<u64> {

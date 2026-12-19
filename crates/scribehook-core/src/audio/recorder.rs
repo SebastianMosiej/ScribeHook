@@ -46,6 +46,12 @@ pub enum RecorderCommand {
     Stop,
     /// Stop and delete the WAV. Emits no event.
     Discard,
+    /// A new free-space floor for the recording in progress (the settings changed),
+    /// checked at once. Ignored while idle: the next Start brings its own.
+    SetBlock {
+        /// The new floor, in bytes.
+        block_bytes: u64,
+    },
 }
 
 /// Events from the recorder thread.
@@ -345,6 +351,13 @@ impl Recorder {
             }
             RecorderCommand::Stop | RecorderCommand::Discard => {
                 tracing::warn!("Stop/Discard while idle ignored");
+            }
+            RecorderCommand::SetBlock { block_bytes } => {
+                if let Some(a) = self.active.as_mut() {
+                    a.block_bytes = block_bytes;
+                    // Checked on the next pass, not after the usual interval.
+                    a.next_disk_check = Instant::now();
+                }
             }
         }
     }
