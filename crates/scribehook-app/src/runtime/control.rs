@@ -193,6 +193,9 @@ struct ControlLoop {
     next_overdue: Instant,
     /// The queue holds recordings to send (from the pipeline's last status).
     queue_nonempty: bool,
+    /// The recorder thread ended (it panicked): every Prepare or Start is answered with
+    /// [`AudioError::RecorderGone`] here, since no answer would ever come.
+    recorder_gone: bool,
 }
 
 impl ControlLoop {
@@ -215,6 +218,7 @@ impl ControlLoop {
             overdue_notice: OncePerDay::default(),
             next_overdue: Instant::now() + OVERDUE_EVERY,
             queue_nonempty: false,
+            recorder_gone: false,
         }
     }
 
@@ -268,7 +272,11 @@ impl ControlLoop {
                 },
                 Some(i) if Some(i) == i_rec => match recorder.try_recv() {
                     Ok(ev) => self.on_recorder(ev),
-                    Err(e) => rec_open = !e.is_disconnected(),
+                    Err(e) if e.is_disconnected() => {
+                        rec_open = false;
+                        self.on_recorder_gone();
+                    }
+                    Err(_) => {}
                 },
                 // Every raw device change only touches the debouncer.
                 Some(i) if Some(i) == i_dev => match devices.try_recv() {
@@ -294,6 +302,37 @@ impl ControlLoop {
             }
         }
         self.abort_test();
+    }
+
+    /// The recorder thread ended. A recording it was making ends as interrupted (its WAV
+    /// is repaired and queued); anything else waiting for it fails.
+    fn on_recorder_gone(&mut self) {
+        tracing::error!("recorder thread ended; recording needs a restart");
+        self.recorder_gone = true;
+        let ev = if self.job.is_some() {
+            // The length is not known: the repaired WAV gives it.
+            RecorderEvent::Interrupted {
+                duration_ms: 1,
+                error: AudioError::RecorderGone,
+            }
+        } else {
+            RecorderEvent::Error(AudioError::RecorderGone)
+        };
+        self.handle(Input::Recorder(ev));
+    }
+
+    /// Sends `c` to the recorder, or answers it when the recorder is gone.
+    fn send_recorder(&mut self, c: RecorderCommand) -> Option<Input> {
+        if !self.recorder_gone {
+            self.deps.recorder.send(c);
+            return None;
+        }
+        match c {
+            RecorderCommand::Prepare { .. } | RecorderCommand::Start { .. } => Some(
+                Input::Recorder(RecorderEvent::Error(AudioError::RecorderGone)),
+            ),
+            _ => None,
+        }
     }
 
     /// A recording is being started or made.
@@ -529,7 +568,7 @@ impl ControlLoop {
     /// Executes one effect; returns the controller's answer when there is one.
     fn execute(&mut self, e: Effect) -> Option<Input> {
         match e {
-            Effect::Recorder(c) => self.deps.recorder.send(c),
+            Effect::Recorder(c) => return self.send_recorder(c),
             Effect::CreateJob { device_name } => return self.create_job(&device_name),
             Effect::CompleteJob(ev) => self.complete_job(&ev),
             Effect::RemoveJob => {

@@ -54,6 +54,32 @@ impl CaptureSource for AlwaysOn {
     }
 }
 
+/// A microphone that delivers `reads` buffers, then makes the recorder thread panic.
+struct DiesAfter(usize);
+
+impl CaptureSource for DiesAfter {
+    fn open(&mut self, _: &str) -> Result<(), AudioError> {
+        Ok(())
+    }
+    fn start(&mut self) -> Result<CaptureFormat, AudioError> {
+        Ok(CaptureFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        })
+    }
+    fn read(&mut self, out: &mut Vec<f32>) -> Result<ReadOutcome, AudioError> {
+        assert!(self.0 > 0, "the recorder thread dies (test)");
+        self.0 -= 1;
+        std::thread::sleep(Duration::from_millis(10));
+        out.extend(std::iter::repeat_n(0.25, 160));
+        Ok(ReadOutcome::Data)
+    }
+    fn stop(&mut self) {}
+    fn device_name(&self) -> String {
+        "Fake Mic".into()
+    }
+}
+
 fn devices() -> Result<Vec<DeviceInfo>, AudioError> {
     Ok(vec![DeviceInfo {
         id: "fake".into(),
@@ -95,6 +121,14 @@ impl Rig {
     }
 
     fn with_free_space(free_bytes: fn(&Path) -> io::Result<u64>) -> Self {
+        Self::build(free_bytes, Box::new(AlwaysOn))
+    }
+
+    fn with_source(source: Box<dyn CaptureSource>) -> Self {
+        Self::build(plenty, source)
+    }
+
+    fn build(free_bytes: fn(&Path) -> io::Result<u64>, source: Box<dyn CaptureSource>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (ui_tx, ui) = crossbeam_channel::unbounded();
         let (pipe_tx, pipeline) = tokio::sync::mpsc::unbounded_channel();
@@ -105,7 +139,7 @@ impl Rig {
                 settings: settings(),
                 problems: Vec::new(),
                 store: JobStore::open(&dir.path().join("jobs")).unwrap(),
-                recorder: spawn_recorder(Box::new(AlwaysOn)),
+                recorder: spawn_recorder(source),
                 device_changes: dev_rx,
                 pipeline: pipe_tx,
                 clock: Arc::new(SystemClock),
@@ -380,6 +414,28 @@ fn a_block_raised_while_recording_stops_it() {
     };
     assert!(job.duration_ms > 0, "the recording so far is kept");
     rig.wait_ui(&Effect::Notify(Notice::DiskFull));
+}
+
+#[test]
+fn a_recorder_that_dies_keeps_the_recording_and_refuses_the_next() {
+    let mut rig = Rig::with_source(Box::new(DiesAfter(40)));
+    rig.input(Input::Hotkey);
+    rig.wait_snapshot(recording);
+    // The recording so far is repaired and queued, and the user is told.
+    let PipelineCommand::Enqueue(job) = rig.next_command() else {
+        panic!("expected Enqueue");
+    };
+    assert!(job.duration_ms > 0, "the audio so far is kept");
+    rig.wait_ui(&Effect::Notify(Notice::RecordingInterrupted(
+        AudioError::RecorderGone,
+    )));
+    // The next press fails at once instead of waiting for a recorder that is gone.
+    rig.wait_snapshot(|s| !recording(s));
+    rig.input(Input::Hotkey);
+    rig.wait_ui(&Effect::Notify(Notice::RecordingFailed(
+        AudioError::RecorderGone,
+    )));
+    rig.wait_snapshot(|s| !recording(s));
 }
 
 #[test]

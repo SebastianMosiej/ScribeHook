@@ -316,6 +316,9 @@ impl Catalog for En {
                 ..
             } => "The disk is full.".into(),
             AudioError::Io { op, kind } => format!("File error ({op}, {kind:?})."),
+            AudioError::RecorderGone => {
+                "Recording stopped working; start ScribeHook again to record.".into()
+            }
             // `AudioError` is non-exhaustive; a new variant shows its short code.
             other => format!("Audio error ({other})."),
         }

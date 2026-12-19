@@ -338,6 +338,9 @@ impl Catalog for Pl {
                 ..
             } => "Dysk jest pełny.".into(),
             AudioError::Io { op, kind } => format!("Błąd pliku ({op}, {kind:?})."),
+            AudioError::RecorderGone => {
+                "Nagrywanie przestało działać; uruchom ScribeHook ponownie, aby nagrywać.".into()
+            }
             // `AudioError` is non-exhaustive; a new variant shows its short code.
             other => format!("Błąd dźwięku ({other})."),
         }
