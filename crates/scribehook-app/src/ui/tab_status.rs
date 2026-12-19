@@ -82,7 +82,10 @@ enum ArchiveState {
     Ready(ArchiveOutcome),
 }
 
-/// A confirmation on screen.
+/// A confirmation on screen: Yes and No in place of the Delete button that asked. It
+/// closes on an answer, Escape, a click elsewhere, leaving the tab, hiding the window, or
+/// when what it asked about is no longer shown.
+#[derive(PartialEq)]
 enum Pending {
     /// One failed recording.
     DeleteOne(JobId),
@@ -184,31 +187,40 @@ impl StatusTab {
             .iter()
             .filter(|j| j.state == JobState::Failed)
             .count();
+        // A question about a failed recording that is gone (retried, deleted) closes.
+        let shown = |p: &Pending| match p {
+            Pending::DeleteOne(id) => view
+                .jobs
+                .iter()
+                .any(|j| j.id == *id && j.state == JobState::Failed),
+            Pending::DeleteFailed(_) => failed > 0,
+            _ => true,
+        };
+        self.pending = self.pending.take().filter(shown);
         ui.horizontal(|ui| {
             let retry = egui::Button::new(i18n::t(lang, T::RetryAll));
             if ui.add_enabled(failed > 0, retry).clicked() {
                 action = Some(StatusAction::Retry(None));
             }
-            let delete =
-                egui::Button::new(format!("{} ({failed})", i18n::t(lang, T::DeleteAllFailed)));
-            if ui.add_enabled(failed > 0, delete).clicked() {
-                self.pending = Some(Pending::DeleteFailed(failed));
+            if matches!(self.pending, Some(Pending::DeleteFailed(_))) {
+                let all = Pending::DeleteFailed(failed);
+                let question = i18n::confirm_text(lang, all.action());
+                match widgets::confirm_in_place(ui, &question, lang) {
+                    Some(true) => {
+                        action = Some(StatusAction::DeleteFailed(None));
+                        self.pending = None;
+                    }
+                    Some(false) => self.pending = None,
+                    None => {}
+                }
+            } else {
+                let delete =
+                    egui::Button::new(format!("{} ({failed})", i18n::t(lang, T::DeleteAllFailed)));
+                if ui.add_enabled(failed > 0, delete).clicked() {
+                    self.pending = Some(Pending::DeleteFailed(failed));
+                }
             }
         });
-        if let Some(p) = self.pending.as_ref().filter(|p| !p.is_archive()) {
-            let question = i18n::confirm_text(lang, p.action());
-            match widgets::confirm(ui, &question, lang) {
-                Some(true) => {
-                    action = match p {
-                        Pending::DeleteOne(id) => Some(StatusAction::DeleteFailed(Some(*id))),
-                        _ => Some(StatusAction::DeleteFailed(None)),
-                    };
-                    self.pending = None;
-                }
-                Some(false) => self.pending = None,
-                None => {}
-            }
-        }
         if view.jobs.is_empty() {
             ui.label(egui::RichText::new(i18n::t(lang, T::QueueEmpty)).color(theme.muted_text));
             return action;
@@ -245,8 +257,22 @@ impl StatusTab {
                         if failed && ui.button(i18n::t(lang, T::Retry)).clicked() {
                             action = Some(StatusAction::Retry(Some(job.id)));
                         }
-                        if failed && ui.button(i18n::t(lang, T::Delete)).clicked() {
-                            self.pending = Some(Pending::DeleteOne(job.id));
+                        if !failed {
+                            return;
+                        }
+                        let this = Pending::DeleteOne(job.id);
+                        if self.pending.as_ref() == Some(&this) {
+                            let question = i18n::confirm_text(lang, this.action());
+                            match widgets::confirm_in_place(ui, &question, lang) {
+                                Some(true) => {
+                                    action = Some(StatusAction::DeleteFailed(Some(job.id)));
+                                    self.pending = None;
+                                }
+                                Some(false) => self.pending = None,
+                                None => {}
+                            }
+                        } else if ui.button(i18n::t(lang, T::Delete)).clicked() {
+                            self.pending = Some(this);
                         }
                     });
                     ui.end_row();
@@ -289,23 +315,50 @@ impl StatusTab {
         };
         let entries = &listing.entries;
         let mut reload = false;
-        let mut pending = None;
+        // What to delete once confirmed.
+        let mut confirmed: Option<Vec<PathBuf>> = None;
+        let pending = &mut self.pending;
         ui.horizontal(|ui| {
             ui.label(i18n::archive_summary(lang, entries.len(), listing.bytes));
             reload = ui.button(i18n::t(lang, T::Refresh)).clicked();
-            let clear = egui::Button::new(format!(
-                "{} ({})",
-                i18n::t(lang, T::ClearArchive),
-                entries.len()
-            ));
-            if ui.add_enabled(!entries.is_empty(), clear).clicked() {
-                let dirs = entries.iter().map(|e| e.dir.clone()).collect();
-                pending = Some(Pending::ClearArchive(dirs));
+            if let Some(Pending::ClearArchive(dirs)) = pending.as_ref() {
+                let question =
+                    i18n::confirm_text(lang, ConfirmAction::ClearArchive { n: dirs.len() });
+                match widgets::confirm_in_place(ui, &question, lang) {
+                    Some(true) => {
+                        confirmed = Some(dirs.clone());
+                        *pending = None;
+                    }
+                    Some(false) => *pending = None,
+                    None => {}
+                }
+            } else {
+                let clear = egui::Button::new(format!(
+                    "{} ({})",
+                    i18n::t(lang, T::ClearArchive),
+                    entries.len()
+                ));
+                if ui.add_enabled(!entries.is_empty(), clear).clicked() {
+                    let dirs = entries.iter().map(|e| e.dir.clone()).collect();
+                    *pending = Some(Pending::ClearArchive(dirs));
+                }
             }
         });
         let pages = entries.len().div_ceil(PAGE).max(1);
         let page = self.page.min(pages - 1);
-        let mut delete = None;
+        // A question about a note on another page, or no longer listed, closes.
+        let page_dirs: Vec<&PathBuf> = entries
+            .iter()
+            .skip(page * PAGE)
+            .take(PAGE)
+            .map(|e| &e.dir)
+            .collect();
+        if let Some(Pending::DeleteArchived(dir)) = pending.as_ref()
+            && !page_dirs.contains(&dir)
+        {
+            *pending = None;
+        }
+        let mut turn_page = None;
         if entries.is_empty() {
             ui.label(egui::RichText::new(i18n::t(lang, T::ArchiveEmpty)).color(theme.muted_text));
         } else {
@@ -322,8 +375,19 @@ impl StatusTab {
                             if ui.button(i18n::t(lang, T::Open)).clicked() {
                                 win::open_folder(&e.dir);
                             }
-                            if ui.button(i18n::t(lang, T::Delete)).clicked() {
-                                delete = Some(Pending::DeleteArchived(e.dir.clone()));
+                            let this = Pending::DeleteArchived(e.dir.clone());
+                            if pending.as_ref() == Some(&this) {
+                                let question = i18n::confirm_text(lang, this.action());
+                                match widgets::confirm_in_place(ui, &question, lang) {
+                                    Some(true) => {
+                                        confirmed = Some(vec![e.dir.clone()]);
+                                        *pending = None;
+                                    }
+                                    Some(false) => *pending = None,
+                                    None => {}
+                                }
+                            } else if ui.button(i18n::t(lang, T::Delete)).clicked() {
+                                *pending = Some(this);
                             }
                         });
                         ui.end_row();
@@ -334,35 +398,22 @@ impl StatusTab {
                     .add_enabled(page > 0, egui::Button::new(i18n::t(lang, T::Newer)))
                     .clicked()
                 {
-                    self.page = page - 1;
+                    turn_page = Some(page - 1);
                 }
                 ui.label(format!("{} / {pages}", page + 1));
                 let older = egui::Button::new(i18n::t(lang, T::Older));
                 if ui.add_enabled(page + 1 < pages, older).clicked() {
-                    self.page = page + 1;
+                    turn_page = Some(page + 1);
                 }
             });
         }
-        if let Some(p) = pending.or(delete) {
-            self.pending = Some(p);
+        if let Some(p) = turn_page {
+            self.page = p;
         }
-        if reload {
-            self.reload(root.clone(), Vec::new(), ui.ctx());
-        }
-        if let Some(p) = self.pending.as_ref().filter(|p| p.is_archive()) {
-            let question = i18n::confirm_text(lang, p.action());
-            match widgets::confirm(ui, &question, lang) {
-                Some(true) => {
-                    let dirs = match self.pending.take() {
-                        Some(Pending::DeleteArchived(dir)) => vec![dir],
-                        Some(Pending::ClearArchive(dirs)) => dirs,
-                        _ => Vec::new(),
-                    };
-                    self.reload(root, dirs, ui.ctx());
-                }
-                Some(false) => self.pending = None,
-                None => {}
-            }
+        if let Some(dirs) = confirmed {
+            self.reload(root, dirs, ui.ctx());
+        } else if reload {
+            self.reload(root, Vec::new(), ui.ctx());
         }
     }
 
