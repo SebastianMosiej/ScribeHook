@@ -197,6 +197,61 @@ pub fn stored_api_key(secrets: &dyn SecretStore) -> Option<String> {
         .filter(|k| !k.is_empty())
 }
 
+/// The settings at startup and how far they can be trusted.
+struct ReadSettings {
+    settings: Settings,
+    /// False when the file exists but cannot be read: a save must never overwrite it (a
+    /// JSON error is safe: `load_or_recover` moved that file aside).
+    save_allowed: bool,
+    /// False when defaults stand in for settings that could not be read: they must not
+    /// change anything outside the app (the start-with-Windows entry).
+    trusted: bool,
+    /// The file was damaged, moved aside, and defaults are used.
+    recovered: bool,
+}
+
+/// Reads the settings at `path`, or defaults when they cannot be read.
+fn read_settings(path: &Path) -> ReadSettings {
+    match load_or_recover(path) {
+        Ok((settings, backup)) => {
+            let recovered = backup.is_some();
+            if recovered {
+                tracing::warn!("settings were recovered from a backup");
+            }
+            ReadSettings {
+                settings,
+                save_allowed: true,
+                // Defaults stand in for the moved-aside file.
+                trusted: !recovered,
+                recovered,
+            }
+        }
+        Err(e) => {
+            // Never the file's text: a JSON error can quote it.
+            let save_allowed = match &e {
+                SettingsError::Io(e) => {
+                    tracing::error!(kind = ?e.kind(), "settings unreadable; using defaults");
+                    false
+                }
+                SettingsError::Json(e) => {
+                    tracing::error!(
+                        line = e.line(),
+                        column = e.column(),
+                        "settings are not valid JSON; using defaults"
+                    );
+                    true
+                }
+            };
+            ReadSettings {
+                settings: Settings::default(),
+                save_allowed,
+                trusted: false,
+                recovered: false,
+            }
+        }
+    }
+}
+
 /// Runs the app; returns the process exit code: 0, or 1 when no working folder (not
 /// even the default one) can be used or the window system fails.
 pub fn run() -> i32 {
@@ -220,39 +275,17 @@ pub fn run() -> i32 {
         tracing::info!(removed, "leftover test recordings deleted");
     }
     let path = settings_path();
-    // A file that exists but cannot be read must never be overwritten by a save (a JSON
-    // error is safe: `load_or_recover` moved that file aside).
-    let mut save_allowed = true;
-    // False when defaults stand in for settings that could not be read: they must not
-    // change anything outside the app (the start-with-Windows entry).
-    let mut settings_read = true;
+    let ReadSettings {
+        settings,
+        save_allowed,
+        trusted: settings_read,
+        recovered,
+    } = read_settings(&path);
     // Told once the notifier runs.
     let mut notices = Vec::new();
-    let settings = match load_or_recover(&path) {
-        Ok((s, recovered)) => {
-            if recovered.is_some() {
-                tracing::warn!("settings were recovered from a backup");
-                notices.push(Notice::SettingsRecovered);
-            }
-            s
-        }
-        Err(e) => {
-            // Never the file's text: a JSON error can quote it.
-            match &e {
-                SettingsError::Io(e) => {
-                    tracing::error!(kind = ?e.kind(), "settings unreadable; using defaults");
-                    save_allowed = false;
-                }
-                SettingsError::Json(e) => tracing::error!(
-                    line = e.line(),
-                    column = e.column(),
-                    "settings are not valid JSON; using defaults"
-                ),
-            }
-            settings_read = false;
-            Settings::default()
-        }
-    };
+    if recovered {
+        notices.push(Notice::SettingsRecovered);
+    }
     let secrets: Arc<dyn SecretStore> = Arc::new(KeyringStore::new());
     let problems = validate(&settings, secrets.as_ref(), &RealFsProbe);
     // One store for the pipeline, one for the controller's new jobs, on the same root.
@@ -1518,5 +1551,34 @@ impl eframe::App for App {
         }
         let ctx = ui.ctx().clone();
         self.draw_dialogs(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_damaged_settings_file_is_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        let r = read_settings(&path);
+        assert!(r.recovered, "the file was moved aside");
+        assert!(!r.trusted, "defaults stand in for it");
+        assert!(r.save_allowed, "the damaged file is kept as a backup");
+        assert_eq!(r.settings, Settings::default());
+    }
+
+    #[test]
+    fn a_good_or_missing_settings_file_is_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let missing = read_settings(&path);
+        assert!(missing.trusted && missing.save_allowed && !missing.recovered);
+        std::fs::write(&path, r#"{"schema_version":1,"autostart":true}"#).unwrap();
+        let good = read_settings(&path);
+        assert!(good.trusted && good.save_allowed && !good.recovered);
+        assert!(good.settings.autostart);
     }
 }
