@@ -192,7 +192,7 @@ Each check gives the expected result after the arrow.
     refusal window (also with the main window hidden, without taking the focus);
   - during a recording, raise the block above the free space → the recording stops by
     itself and is queued, with a notice.
-- **D9** Switch the language PL ↔ EN ↔ System without a restart → the tray menu, widget,
+- **D9** ✅ Switch the language PL ↔ EN ↔ System without a restart → the tray menu, widget,
   windows (including the missing-microphone and refusal windows) and notifications change.
 - **D10** Start with Windows:
   - turn it on → the `ScribeHook` value under
@@ -261,5 +261,7 @@ Also check:
 | 2026-12-19 | D5 | ✅ pass | Microphone icon lit during recording and on the Microphones tab, off when idle. |
 | 2026-12-19 | D6 | ✅ pass | Sizes at 125 % and 150 %, moving between monitors, and the return to the primary monitor after unplugging. |
 | 2026-12-19 | D7 | ✅ pass | Missing-microphone window, no preferred microphone (Status tab), and unplugging during a recording. |
-| — | D8–D16 | pending | |
+| 2026-12-19 | D9 | ✅ pass | After `627cca1` (tab names wrapped after a narrow first layout) and `fe2ebd0` (Polish tab Webhooki). |
+| — | D8 | pending | |
+| — | D10–D16 | pending | |
 | — | Also check | pending | |
