@@ -31,8 +31,34 @@ use super::test_transcription::{Step, TestError, TestEvent, TestRecording, TestR
 use crate::controller::{Controller, Effect, Input, Notice, TestRefusal};
 use crate::debounce::{Debouncer, SAVE_DELAY};
 
-/// How often the removal of a discarded job is retried.
+/// The first wait before the removal of a discarded job is retried (the recorder may
+/// still hold its WAV open for a moment); it doubles with each try, up to
+/// [`REMOVE_RETRY_MAX`].
 const REMOVE_RETRY: Duration = Duration::from_millis(100);
+/// The longest wait between two tries to remove a discarded job.
+const REMOVE_RETRY_MAX: Duration = Duration::from_secs(60);
+/// Tries before the removal of a discarded job is left to the next start (about 20
+/// minutes).
+const REMOVE_TRIES: u32 = 30;
+
+/// The wait after the `tries`th failed removal of a discarded job, or `None` to stop:
+/// the job is marked `Discarded`, so the next start deletes it.
+fn removal_delay(tries: u32) -> Option<Duration> {
+    (tries < REMOVE_TRIES).then(|| {
+        REMOVE_RETRY
+            .saturating_mul(1u32 << tries.saturating_sub(1).min(16))
+            .min(REMOVE_RETRY_MAX)
+    })
+}
+
+/// A discarded job whose folder could not be removed yet.
+struct Removal {
+    id: JobId,
+    /// Failed tries so far.
+    tries: u32,
+    /// When it is tried next.
+    next: Instant,
+}
 /// How often a recording whose completion failed (a save or repair error, such as a
 /// scanner holding `job.json`) is completed again.
 const COMPLETE_RETRY: Duration = Duration::from_secs(2);
@@ -182,8 +208,8 @@ struct ControlLoop {
     /// The job of the recording in progress (from `CreateJob` to its ending).
     job: Option<Job>,
     /// Discarded jobs whose directory could not be removed yet (the recorder may still
-    /// hold the WAV open); retried every [`REMOVE_RETRY`].
-    to_remove: Vec<JobId>,
+    /// hold the WAV open); retried with a growing wait (see [`removal_delay`]).
+    to_remove: Vec<Removal>,
     /// Recordings whose completion failed, with their ending: retried every
     /// [`COMPLETE_RETRY`] until they are queued (or, if the app ends first, recovered by
     /// the next start).
@@ -254,7 +280,7 @@ impl ControlLoop {
         // A disconnected channel is always ready: stop selecting it.
         let (mut rec_open, mut dev_open) = (true, true);
         while !self.exited {
-            let retry = (!self.to_remove.is_empty()).then(|| Instant::now() + REMOVE_RETRY);
+            let retry = self.to_remove.iter().map(|r| r.next).min();
             let complete = (!self.to_complete.is_empty()).then_some(self.next_complete);
             let deadline = [
                 self.controller.next_deadline(),
@@ -330,7 +356,7 @@ impl ControlLoop {
                 }
                 _ => {}
             }
-            self.retry_removals();
+            self.retry_removals(Instant::now());
             let now = Instant::now();
             if !self.to_complete.is_empty() && now >= self.next_complete {
                 self.retry_completions(now);
@@ -749,13 +775,41 @@ impl ControlLoop {
         }
         if let Err(e) = self.deps.store.remove(job.id) {
             tracing::debug!(job = %job.id, kind = ?e.kind(), "discarded job busy; retrying");
-            self.to_remove.push(job.id);
+            let delay = removal_delay(1).unwrap_or(REMOVE_RETRY);
+            self.to_remove.push(Removal {
+                id: job.id,
+                tries: 1,
+                next: Instant::now() + delay,
+            });
         }
     }
 
-    fn retry_removals(&mut self) {
+    /// Tries the removals that are due; one that keeps failing is left to the next start.
+    fn retry_removals(&mut self, now: Instant) {
         let store = &self.deps.store;
-        self.to_remove.retain(|id| store.remove(*id).is_err());
+        self.to_remove.retain_mut(|r| {
+            if now < r.next {
+                return true;
+            }
+            let Err(e) = store.remove(r.id) else {
+                return false;
+            };
+            r.tries += 1;
+            match removal_delay(r.tries) {
+                Some(delay) => {
+                    r.next = now + delay;
+                    true
+                }
+                None => {
+                    tracing::warn!(
+                        job = %r.id,
+                        kind = ?e.kind(),
+                        "discarded job not removed; the next start removes it"
+                    );
+                    false
+                }
+            }
+        });
     }
 
     fn complete_job(&mut self, ended: &RecorderEvent) {
@@ -796,5 +850,21 @@ impl ControlLoop {
             }
         }
         self.next_complete = now + COMPLETE_RETRY;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_undeletable_discarded_job_is_tried_less_often_then_left_to_the_next_start() {
+        assert_eq!(removal_delay(1), Some(REMOVE_RETRY));
+        assert_eq!(removal_delay(2), Some(REMOVE_RETRY * 2));
+        assert_eq!(removal_delay(3), Some(REMOVE_RETRY * 4));
+        assert_eq!(removal_delay(REMOVE_TRIES - 1), Some(REMOVE_RETRY_MAX));
+        assert_eq!(removal_delay(REMOVE_TRIES), None);
+        let total: Duration = (1..REMOVE_TRIES).filter_map(removal_delay).sum();
+        assert!(total < Duration::from_secs(30 * 60), "{total:?}");
     }
 }
