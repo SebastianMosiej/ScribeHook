@@ -330,7 +330,7 @@ impl MainWindow {
         self.stored.forget();
     }
 
-    /// The problems shown.
+    /// The problems shown: a save stands on them while its own check of the draft runs.
     pub fn problems(&self) -> &[Problem] {
         &self.problems
     }
