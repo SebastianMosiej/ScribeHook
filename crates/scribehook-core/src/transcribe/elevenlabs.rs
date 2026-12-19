@@ -87,7 +87,7 @@ impl ElevenLabs {
     /// Builds the HTTP client (15 s connect timeout, redirects disabled so the API key is
     /// never forwarded to another host).
     pub fn new(cfg: ElevenLabsConfig) -> Self {
-        let client = crate::http_client::build(None, "ElevenLabs");
+        let client = crate::http_client::build(None, Some(IDLE_TIMEOUT), "ElevenLabs");
         Self { cfg, client }
     }
 
@@ -100,6 +100,11 @@ impl ElevenLabs {
         format!("{}{PATH}", base.trim_end_matches('/'))
     }
 }
+
+/// The longest wait for the service's answer without a byte coming in. Generous, as a
+/// long recording is transcribed before the answer starts, but it ends a dead connection
+/// in minutes instead of the hours the total allows a long recording.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Total request timeout: `max(120 s, 2 x duration + 60 s)`, exact in milliseconds.
 fn request_timeout(duration_ms: u64) -> Duration {

@@ -102,7 +102,7 @@ impl HttpSink {
             format,
             auth,
             secret,
-            client: crate::http_client::build(Some(TOTAL_TIMEOUT), "destination"),
+            client: crate::http_client::build(Some(TOTAL_TIMEOUT), None, "destination"),
         }
     }
 
