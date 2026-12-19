@@ -498,11 +498,7 @@ impl App {
             has_errors(&s.problems) || hotkey_error.is_some() || !s.settings.start_minimized;
         // Without a window, a notice tells the user the app runs and how to record.
         let mut notices = s.notices;
-        if !show_root {
-            notices.push(Notice::Started {
-                hotkey: s.settings.hotkey.clone(),
-            });
-        }
+        notices.extend(notify::start_notice(show_root, &s.settings));
         let (ui_ctx, repaint_ctx) = (ctx.clone(), ctx.clone());
         let pipeline_tx = s.pipeline.sender();
         let control = ControlThread::spawn(

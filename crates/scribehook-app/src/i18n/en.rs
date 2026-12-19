@@ -182,6 +182,7 @@ impl Catalog for En {
             T::StartMinimized => "Start minimized to the tray",
             T::CloseToTray => "Closing the window keeps the app running in the tray",
             T::NotifyOnSuccess => "Notify when a note is delivered",
+            T::NotifyOnStart => "Notify when started in the tray",
             T::AboutHeading => "About",
             T::Version => "version",
             T::QueueHeading => "Queue",

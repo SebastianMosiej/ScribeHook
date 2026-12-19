@@ -153,6 +153,7 @@ impl GeneralTab {
         ui.checkbox(&mut s.start_minimized, i18n::t(lang, T::StartMinimized));
         ui.checkbox(&mut s.close_to_tray, i18n::t(lang, T::CloseToTray));
         ui.checkbox(&mut s.notify_on_success, i18n::t(lang, T::NotifyOnSuccess));
+        ui.checkbox(&mut s.notify_on_start, i18n::t(lang, T::NotifyOnStart));
 
         ui.add_space(SECTION_GAP);
         ui.separator();

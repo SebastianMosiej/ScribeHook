@@ -11,6 +11,7 @@ use scribehook_core::archive;
 use scribehook_core::audio::AudioError;
 use scribehook_core::jobs::FailureClass;
 use scribehook_core::pipeline::WorkerEvent;
+use scribehook_core::settings::Settings;
 
 use crate::controller;
 use crate::i18n::{self, Lang, T};
@@ -109,6 +110,14 @@ impl Notice {
 /// The title and body of `n` in `lang`. Never note content.
 pub fn render(lang: Lang, n: &Notice) -> (String, String) {
     i18n::notice(lang, n)
+}
+
+/// The notice for a start with the window shown (`window_shown`) or not: none with the
+/// window, which shows the app runs, nor when the user turned it off.
+pub fn start_notice(window_shown: bool, s: &Settings) -> Option<Notice> {
+    (!window_shown && s.notify_on_start).then(|| Notice::Started {
+        hotkey: s.hotkey.clone(),
+    })
 }
 
 /// Whether `n` is shown: a delivery only when the user asked for it.
@@ -260,6 +269,21 @@ mod tests {
             }
         }
         all
+    }
+
+    #[test]
+    fn start_notice_only_without_a_window_and_when_wanted() {
+        let mut s = Settings {
+            hotkey: "Ctrl+Alt+R".into(),
+            ..Settings::default()
+        };
+        let want = Some(Notice::Started {
+            hotkey: "Ctrl+Alt+R".into(),
+        });
+        assert_eq!(start_notice(false, &s), want);
+        assert_eq!(start_notice(true, &s), None, "the window shows it runs");
+        s.notify_on_start = false;
+        assert_eq!(start_notice(false, &s), None, "turned off");
     }
 
     #[test]

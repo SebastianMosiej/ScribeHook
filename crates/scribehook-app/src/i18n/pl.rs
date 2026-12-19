@@ -202,6 +202,7 @@ impl Catalog for Pl {
             T::StartMinimized => "Uruchamiaj w zasobniku, bez okna",
             T::CloseToTray => "Zamknięcie okna zostawia aplikację w zasobniku",
             T::NotifyOnSuccess => "Powiadamiaj o dostarczeniu notatki",
+            T::NotifyOnStart => "Powiadamiaj o uruchomieniu w zasobniku",
             T::AboutHeading => "O programie",
             T::Version => "wersja",
             T::QueueHeading => "Kolejka",
