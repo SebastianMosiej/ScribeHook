@@ -9,8 +9,13 @@ use eframe::egui;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-/// How often the pump asks for a pass.
-pub const PERIOD: Duration = Duration::from_millis(100);
+/// How often the pump asks for a pass. Events wake the UI on their own (the hotkey, the
+/// tray icon and menu, the controller's and the pipeline's messages, a second start), so
+/// the pump only drives what runs on a clock: the periodic checks, following the Windows
+/// theme, saving window placements. A second is soon enough for those, and keeps an app
+/// that waits in the tray for days from waking the CPU, or redrawing an open window, ten
+/// times a second.
+pub const PERIOD: Duration = Duration::from_secs(1);
 
 thread_local! {
     /// The context the timer repaints; set while a [`MainPump`] lives on this thread.
@@ -61,4 +66,14 @@ unsafe extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
             ctx.request_repaint();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pump_wakes_the_ui_at_most_once_a_second() {
+        assert!(PERIOD >= Duration::from_secs(1), "{PERIOD:?}");
+    }
 }
