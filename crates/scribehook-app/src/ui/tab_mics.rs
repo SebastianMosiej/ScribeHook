@@ -18,8 +18,11 @@ use crate::ui::mic_list::{self, MicRow};
 const LEVEL_REFRESH: Duration = Duration::from_millis(100);
 /// The quietest level the bar shows; below it the bar is empty.
 const LEVEL_FLOOR_DBFS: f32 = -60.0;
-/// Width of a level bar.
+/// Width of a level bar, and of the column that holds it or "not connected".
 const LEVEL_WIDTH: f32 = 120.0;
+/// Width of the name column: a longer name is cut short (the whole name shows on hover),
+/// so the levels and buttons of every row line up.
+const NAME_WIDTH: f32 = 260.0;
 /// Space above a group's heading.
 const GROUP_GAP: f32 = 6.0;
 /// Name of the thread that closes a stopped monitor's devices.
@@ -134,22 +137,31 @@ fn draw_row(
     } else {
         mic_list::display_name(&row.name, short)
     };
-    if row.connected {
-        ui.label(name);
-        // No level yet means the device is still opening: an empty bar, not an error.
-        // The bar runs linearly from LEVEL_FLOOR_DBFS (empty) to 0 dBFS (full).
-        let fill = row.level_dbfs.map_or(0.0, |db| {
-            ((db - LEVEL_FLOOR_DBFS) / -LEVEL_FLOOR_DBFS).clamp(0.0, 1.0)
-        });
-        ui.add(
-            egui::ProgressBar::new(fill)
-                .desired_width(LEVEL_WIDTH)
-                .fill(theme.success),
-        );
+    let muted = |text: &str| RichText::new(text).color(theme.muted_text);
+    let name = if row.connected {
+        RichText::new(name)
     } else {
-        ui.label(RichText::new(name).color(theme.muted_text));
-        ui.label(RichText::new(i18n::t(lang, T::MicDisconnected)).color(theme.muted_text));
-    }
+        muted(name)
+    };
+    column(ui, NAME_WIDTH, |ui| {
+        ui.add(egui::Label::new(name).truncate());
+    });
+    column(ui, LEVEL_WIDTH, |ui| {
+        if row.connected {
+            // No level yet means the device is still opening: an empty bar, not an error.
+            // The bar runs linearly from LEVEL_FLOOR_DBFS (empty) to 0 dBFS (full).
+            let fill = row.level_dbfs.map_or(0.0, |db| {
+                ((db - LEVEL_FLOOR_DBFS) / -LEVEL_FLOOR_DBFS).clamp(0.0, 1.0)
+            });
+            ui.add(
+                egui::ProgressBar::new(fill)
+                    .desired_width(LEVEL_WIDTH)
+                    .fill(theme.success),
+            );
+        } else {
+            ui.add(egui::Label::new(muted(i18n::t(lang, T::MicDisconnected))).truncate());
+        }
+    });
     let mut button = |key, a: RowAction| {
         if ui.small_button(i18n::t(lang, key)).clicked() {
             *action = Some(a);
@@ -171,6 +183,16 @@ fn draw_row(
     }
 }
 
+/// Draws `add` in a column exactly `width` wide, whatever it holds.
+fn column(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_width(width);
+        add(ui);
+    });
+}
+
 /// Drops a stopped monitor on its own thread: closing its devices waits for the capture
 /// thread, which a slow device could hold for long, and the UI thread must not wait.
 fn retire(m: LevelMonitor) {
@@ -180,5 +202,48 @@ fn retire(m: LevelMonitor) {
     {
         // The monitor went down with the failed spawn's closure, on this thread.
         tracing::warn!(kind = ?e.kind(), "could not stop level monitor in the background");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scribehook_core::settings::ThemeId;
+
+    fn row(name: &str, connected: bool) -> MicRow {
+        MicRow {
+            id: name.into(),
+            name: name.into(),
+            group: MicGroup::Neutral,
+            connected,
+            level_dbfs: None,
+        }
+    }
+
+    #[test]
+    fn rows_line_up_whatever_the_length_of_the_name() {
+        let ctx = egui::Context::default();
+        let theme = Theme::of(ThemeId::DefaultLight);
+        let long = "Microphone Array (Realtek(R) Audio) with a very long name indeed";
+        let rows = [
+            row("A", true),
+            row(long, true),
+            row(long, false),
+            row("B", false),
+        ];
+        let mut ends = Vec::new();
+        for _ in 0..2 {
+            ends.clear();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for r in &rows {
+                    ui.horizontal(|ui| {
+                        draw_row(ui, r, false, Lang::En, &theme, &mut None);
+                        ends.push(ui.next_widget_position().x);
+                    });
+                }
+            });
+            out.textures_delta.clear();
+        }
+        assert!(ends.iter().all(|x| (x - ends[0]).abs() < 0.5), "{ends:?}");
     }
 }
