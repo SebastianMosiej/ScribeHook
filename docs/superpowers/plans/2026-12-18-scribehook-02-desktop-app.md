@@ -60,7 +60,7 @@ pub struct QueueSummary { pub pending: usize, pub failed: usize, pub retrying: u
 impl Worker {
   pub fn summary(&self) -> QueueSummary;                              // derived from jobs(); the ONE place that counts states
   pub fn delete_failed(&mut self, id: Option<JobId>) -> io::Result<usize>; // §6.2a manual "Delete": only Failed jobs; None = all Failed; emits QueueChanged
-  pub fn relocate(&mut self, to: &Path) -> io::Result<()>;            // §6.8a: moves the whole queue (all states) via JobStore::relocate; idle = between worker calls (the host serialises them);
+  pub fn relocate(&mut self, to: &Path) -> io::Result<()>;            // §6.8a: moves the whole queue (all states) via JobStore::relocate; idle = between worker calls (the host serialises them; since the code analysis S-2 a Relocate aborts a running stage);
                                                                       // the CALLER guarantees no recording is in progress and retargets its own JobStore afterwards
   pub fn store_root(&self) -> &Path;
 }
@@ -282,7 +282,7 @@ pub struct ControlDeps { settings, problems, store, recorder, device_changes, pi
 impl ControlThread { pub fn spawn(deps: ControlDeps, channel: (Sender<ControlMsg>, Receiver<ControlMsg>)) -> Self; pub fn send(&self, m: ControlMsg);
                      pub fn sender(&self) -> Sender<ControlMsg>; pub fn join(self); }   // Drop sends Stop and joins; never join from the ui closure
 // Executes Effects IN ORDER (answers such as DevicesListed/FreeBytes are queued and handled after the current list); writes the snapshot; repaints.
-// Waits with crossbeam Select::ready_deadline(min(controller.next_deadline(), debouncer deadline, discard-removal retry 100 ms,
+// Waits with crossbeam Select::ready_deadline(min(controller.next_deadline(), debouncer deadline, discard-removal retry (100 ms doubling to 60 s, 30 tries, since S-8),
 // the disk schedule, the hourly overdue count)) (the last two added in Task 19) — then sends Tick with its own Instant::now() (the widget's 250 ms repaint belongs to the UI).
 // Keeps no Settings copy: on CreateJob it reads controller.settings() and sends Start { path: store.audio_path(job.id), quality, max_duration,
 // block_bytes: block_threshold(&s.disk.block, s.quality, s.max_recording_min) }; a failed JobStore::create is fed back as a failed start.
@@ -326,7 +326,7 @@ Widget (`ui/widget.rs`): 254×80 logical, states from `RecPhaseView`: "Starting�
 
 **Files:** Create `crates/scribehook-app/src/tray.rs`, `ui/main_pump.rs` (main-thread `SetTimer` callback); Test unit tests
 
-**From Task 9:** the pump (a 100 ms main-thread `SetTimer`) only calls `ctx.request_repaint()`; tray sync and UI actions run in `App::logic`. The tray is created in `App::new` and dropped in `App::quit` before `process::exit` (exit skips destructors and would leave a ghost icon).
+**From Task 9:** the pump (a main-thread `SetTimer`, 100 ms, 1 s since the code analysis S-6) only calls `ctx.request_repaint()`; tray sync and UI actions run in `App::logic`. The tray is created in `App::new` and dropped in `App::quit` before `process::exit` (exit skips destructors and would leave a ghost icon).
 
 **Interfaces — Produces:**
 ```rust
@@ -342,7 +342,7 @@ pub fn tooltip(lang: Lang, q: &QueueSummary) -> String              // "ScribeHo
 // glyph.rs: pub fn draw(size, body: [u8; 4], dot: [u8; 4]) -> Vec<[u8; 4]>; win::main_pump::MainPump::start(ctx); win::open_folder(path);
 // RecPhaseView::is_live() (Recording only); UiSnapshot.store_root: Option<PathBuf> (the pipeline's queue folder, follows a relocation)
 ```
-The tray glyph and the exe icon (`build.rs`) come from **one** drawing function in a small module that `build.rs` includes with `#[path]`, so the two never diverge. The shared module takes plain `[u8; 4]` colors (a build script cannot use egui); `tray.rs` passes `Color32::to_array()` of the theme token per state: Recording = `recording`, Processing = `busy`, Warning = `warning`, Error = `error`, Normal = `muted_text`. As built: the main pump (`win/main_pump.rs`, a 100 ms Win32 thread timer on the UI thread) only requests a pass; `App::logic` calls `sync_tray` every pass, which builds the model from the snapshot and lets `Tray::sync` apply icon, tooltip and labels that differ. The menu has one fixed structure: labels (also after a language switch) and enabled flags are set in place, never by rebuilding a menu that may be open. The icon is redrawn when its colors change, so a theme change shows even in the same state. The menu opens on a right click only (`with_menu_on_left_click(false)`; a left click would swallow the double-click). Routing: Record/Stop → `Input::Hotkey` and Quit → `Input::Quit` go straight to the controller; Retry all (`PipelineCommand::RetryFailed(None)` to the pipeline), Open queue folder (`UiSnapshot.store_root`, the default work dir before the first report), Open log, Reset widget position (default place) and Settings stay on the UI thread through a `Receiver<MenuId>`; a left double-click sends `MenuId::Settings` there (open the main window, §6.6). Disk state and overdue failures are passed as named placeholders (`Ok`, 0) until Task 19.
+The tray glyph and the exe icon (`build.rs`) come from **one** drawing function in a small module that `build.rs` includes with `#[path]`, so the two never diverge. The shared module takes plain `[u8; 4]` colors (a build script cannot use egui); `tray.rs` passes `Color32::to_array()` of the theme token per state: Recording = `recording`, Processing = `busy`, Warning = `warning`, Error = `error`, Normal = `muted_text`. As built: the main pump (`win/main_pump.rs`, a Win32 thread timer on the UI thread, every 1 s since S-6) only requests a pass; `App::logic` calls `sync_tray` every pass, which builds the model from the snapshot and lets `Tray::sync` apply icon, tooltip and labels that differ. The menu has one fixed structure: labels (also after a language switch) and enabled flags are set in place, never by rebuilding a menu that may be open. The icon is redrawn when its colors change, so a theme change shows even in the same state. The menu opens on a right click only (`with_menu_on_left_click(false)`; a left click would swallow the double-click). Routing: Record/Stop → `Input::Hotkey` and Quit → `Input::Quit` go straight to the controller; Retry all (`PipelineCommand::RetryFailed(None)` to the pipeline), Open queue folder (`UiSnapshot.store_root`, the default work dir before the first report), Open log, Reset widget position (default place) and Settings stay on the UI thread through a `Receiver<MenuId>`; a left double-click sends `MenuId::Settings` there (open the main window, §6.6). Disk state and overdue failures are passed as named placeholders (`Ok`, 0) until Task 19.
 - [x] **Step 1:** Tests: `tray_state_follows_priority_order` (each priority pair); `menu_labels_follow_language`; `language_switch_relabels_tray_menu` (same structure, every label different); `tooltip_contains_version_and_counts_and_fits_127`; also `record_item_follows_the_phase`, `retry_all_needs_failed_jobs`, `icon_colors_follow_state_and_theme`, `menu_ids_round_trip`, glyph `dot_in_the_middle_transparent_corners`.
 - [x] **Step 2–4:** FAIL → implement → PASS.
 - [x] **Step 5:** Commit `Add tray icon states and translated menu`.
@@ -497,7 +497,7 @@ pub fn should_show(n: &Notice, notify_on_success: bool) -> bool
 
 **From Task 14:** a running transcription test is not work: quitting during one needs no confirmation (`Effect::Exit` already discards the test recording and cancels its upload).
 
-**From Task 15:** the quit confirmation text is `i18n::confirm_text(lang, ConfirmAction::QuitWithWork { pending, recording })`; the General tab saves `autostart`, `start_minimized`, `close_to_tray` (read them from `main.draft.base()`). A quit while `App::relocation` is `Moving` must wait for the reply (the controller thread is moving the queue).
+**From Task 15:** the quit confirmation text is `i18n::confirm_text(lang, ConfirmAction::QuitWithWork { pending, recording })`; the General tab saves `autostart`, `start_minimized`, `close_to_tray` (read them from `main.draft.base()`). A quit while `App::relocation` is `Moving` must wait for the reply (the pipeline is moving the queue; since S-7 the controller thread keeps running and ignores the hotkey meanwhile).
 
 **From Task 16:** the quit paths end in `App::quit`, which already drains the notifier (a `RecordingInterrupted` queued with `CompleteJob, Notify, Exit` is still shown); keep that order (notifier before the tray). A second instance exits before `panic::install` and shows no notice.
 
@@ -529,7 +529,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
 
 **From Task 16:** the missing-microphone window is a `Dialog` in `App`: restore its rect in `Dialog::place` (`placement::set_rect` before `show_no_activate`, while `hwnd` is first found), poll `window_rect(hwnd)` while it is open, and save the last rect when it closes (the window is gone afterwards) and on exit while it is open. The disk-blocked window keeps its default place.
 
-**From Task 17:** the only exit is `App::quit` (every quit ends in `Effect::Exit`): save positions there, after `control.join()` and before the tray drop and `process::exit`, from the saved copy (not the dirty draft) and only when `save_allowed`. ✕ with close-to-tray hides the window (`App::on_close`): read its rect there too, before `win::hide`. The app can stay in the tray for days, so positions are saved when a move or resize ends, not only on exit.
+**From Task 17:** the only exit is `App::quit` (every quit ends in `Effect::Exit`): save positions there, after `control.join()` and before the tray drop and `process::exit`, from the saved copy (not the dirty draft) and only when saving is allowed (`save_refusal` is `None` since S-3). ✕ with close-to-tray hides the window (`App::on_close`): read its rect there too, before `win::hide`. The app can stay in the tray for days, so positions are saved when a move or resize ends, not only on exit.
 
 - Widget, main window (position + size + last tab) and missing-mic window: on show → `placement::restore` (physical pixels + monitor id, §6.7), applied with `placement::set_rect` before the first show (not eframe's logical `with_position`); the value saved is `placement::current_placement`. On move/resize end (the main pump polls `widget::take_move_ended()`; for the main and missing-mic windows it compares `placement::window_rect` with the last value each tick) → `Debouncer` → write into `Settings::windows` and save (through the same save path as the settings window, so a dirty draft is never overwritten: placement saves touch only `windows` and `main_tab` of the **saved** settings, and the draft rebases).
 - Also save on exit. Tray "Reset widget position" → remove `WIN_WIDGET` and move the widget to `widget_default`.
@@ -550,7 +550,7 @@ Close and quit (§6.6): ✕ on the main window → `SW_HIDE` when `close_to_tray
     - `retry()`: after a failed write, try again at the next change or flush, not on a timer.
 - `ui::draft::persist_saved(draft, path, edit)` writes `edit` over a clone of `draft.base`, then applies it to both copies. `Draft::rebase` stays for in-memory merges (newly seen microphones), which the next save of either kind writes.
 - `App`:
-  - `persist_saved` honours `save_allowed`, logs the error kind only, and returns `false` on a failed write.
+  - `persist_saved` honours `save_refusal` (was `save_allowed`), logs the error kind only, and returns `false` on a failed write.
   - `place_widget` (from `find_widget` and the tray's Reset widget position, which also removes `WIN_WIDGET`) tracks the widget from where it was put. The widget is only read when a drag ends, so without this its first drag would not count as a move.
   - `place_root` restores the main window's place and size once its rect can be read. It is called from `settle_root` and `observe_windows`. If the saved place no longer fits any monitor, the window stays where eframe opened it, on the primary monitor.
   - `Dialog::place` restores only the place for the missing-microphone window (dialogs have a fixed size); the disk-blocked window passes `None`.
@@ -710,6 +710,17 @@ A move within half a second of a killed process is lost by design (the save wait
 - [x] **Step 3:** Commit `Document the desktop app and its manual checks`.
 
 **As built (Task 20):** the review against the code found that the tray shows failed notes as red (`tray_state`: `failed > 0` ranks above the overdue warning), so overdue failed notes never turn the icon amber; amber means low disk space only. The docs say so; the overdue reminder is the notice. The `tray_state` test case with `overdue` and no failed notes cannot happen in practice. D7 splits a set-but-unplugged preferred microphone (missing-microphone window) from none set (Status tab); D7 and D15 gained mic-unplug and network-back checks (spec §7). Step 1 written: `1d18ef3`, review fixes in the next commit; Step 2 (the user's D1–D16 run) is open.
+
+**From the code analysis (2026-12-19, S-1 to S-8):**
+- **Give-up:** the 24 h give-up runs per stage from its own first failure (`Job::stage_failed_at`), and a stage gives up only after `GIVE_UP_LATE_FAILURES` (3) failures past it; `first_failure_at` drives only the Failed reminder.
+- **Attempts:** the worker runs a stage as an `Attempt` (`Worker::next_attempt`, `Attempt::run`, `Worker::finish_attempt`), so the pipeline host applies commands while an upload or a delivery runs.
+- **Dead connections:** every HTTP client turns on TCP keepalive.
+- **Settings:** `settings::read` lays the file over the defaults value by value (`Loaded::skipped`), copies such a file aside, and reports a newer `schema_version` (`Loaded::newer`). The app then refuses to save (`App::save_refusal`, `T::SettingsNewer`) and shows `Notice::SettingsPartlyRead` or `Notice::SettingsNewer`.
+- **Delivery:** a settings read error during a delivery is retryable.
+- **WAV:** the WAV writer calls `sync_data` every 5 checkpoints and `sync_all` at the end.
+- **Pump:** the main pump ticks once a second.
+- **Queue move:** the controller does not block during a queue move (`ControlLoop::moving`; `Input::MoveStarted` and `MoveEnded` make the controller ignore the hotkey; the completion and removal retries pause).
+- **Removal retry:** a discarded job's removal backs off and is left to the next start after 30 tries.
 
 **From the manual checks:** eframe shows the root window after its first painted frame, even when built invisible, so a start in the tray flashed the settings window. `settle_root` cloaks the root (`win::cloak`, DWM) until it decides: shown → uncloak, then bring it to the front; hidden → hide, then uncloak. A start in the tray shows `Notice::Started { hotkey }` ("ScribeHook is running"), chosen by `notify::start_notice(window_shown, &settings)`; the General tab's **Notify when started in the tray** (`Settings::notify_on_start`, default on) turns it off. A recorder thread that dies ends a running transcription test and answers every Prepare in flight (`AudioError::RecorderGone`).
 

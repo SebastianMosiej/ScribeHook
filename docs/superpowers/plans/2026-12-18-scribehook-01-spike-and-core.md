@@ -366,7 +366,7 @@ impl Worker {
 // added in review: the worker is the single queue owner — enqueue(job: Job) -> io::Result<()> (Recorded only, new id), jobs(&self) -> &[Job],
 // reconfigure(transcriber, archive_root) after a settings save (then requeue_config_failures), retry_archives(&mut self) -> usize;
 // resume() ONCE at startup before any recording; run_once → Some(id) when a due job was attempted (any outcome), None when nothing due;
-// idle = run_once None && next_due_at None; memory-authoritative (failed save → dirty, re-saved; never spins); 24 h give-up per job;
+// idle = run_once None && next_due_at None; memory-authoritative (failed save → dirty, re-saved; never spins); 24 h give-up per job (per stage, plus 3 failures past it, since the code analysis S-1 in Plan 2);
 // ArchiveSettings::{effective_dir, root}; fs_move::{is_leftover_name, sweep_leftovers} (pub(crate)); JobStore::root(); FakeClock is a pub test helper.
 ```
 Rules: Recorded → transcribe → save Transcribed (transcript persisted) → deliver → Delivered → archive (or remove); on archive error keep `Delivered` + `ArchiveError`. Failure: Retryable → attempts+1, set `first_failure_at` if None, `next_attempt_at = now + next_delay(attempts)`, unless `is_exhausted` → Failed/Exhausted; Config → Failed/Config; Content → Failed/Content. Retrying delivery never re-calls the transcriber. One job at a time, FIFO. Delivery uses `sinks.sink_for(&job.destination_id)` — the job's own destination, not the currently active one (§6.4a); a resolver error is handled like any other `StageError`.
