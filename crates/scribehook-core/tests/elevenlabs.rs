@@ -322,3 +322,34 @@ fn from_settings_maps_fields_and_uses_default_url() {
     assert_eq!(c.api_key, "key");
     assert!(c.base_url.is_empty());
 }
+
+#[tokio::test]
+async fn an_address_that_is_not_https_fails_every_job_without_sending_the_key() {
+    use scribehook_core::http_client::HttpContext;
+    use scribehook_core::secrets::{MemoryStore, SecretKey, SecretStore};
+    use scribehook_core::transcribe::{build_transcriber, is_usable_base_url};
+
+    let server = ok_server(r#"{"text":"hi"}"#).await;
+    let secrets = MemoryStore::default();
+    secrets
+        .set(&SecretKey::ApiKey(Default::default()), "key")
+        .unwrap();
+    let t = TranscriptionSettings {
+        base_url: server.uri(),
+        ..TranscriptionSettings::default()
+    };
+    assert!(
+        !is_usable_base_url(&t.base_url),
+        "the mock server is plain http"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let audio = upload(write_wav(dir.path(), 16_000), 16_000);
+    let e = build_transcriber(&t, &secrets, &HttpContext::system())
+        .transcribe(&audio)
+        .await
+        .unwrap_err();
+    assert_eq!(e.class, ErrorClass::Config);
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+    assert!(is_usable_base_url(""));
+    assert!(is_usable_base_url(" https://api.eu.example/ "));
+}

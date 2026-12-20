@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use crate::errors::StageError;
+use crate::errors::{Stage, StageError};
 use crate::http_client::HttpContext;
 use crate::jobs::Transcript;
 use crate::secrets::{SecretKey, SecretStore};
@@ -34,20 +34,48 @@ pub fn stored_api_key(
         .filter(|k| !k.is_empty())
 }
 
+/// Whether `base_url` may be used as a transcription service's address: empty (the
+/// service's own) or an https URL with a host. The API key goes with every upload, so
+/// it never travels unencrypted.
+pub fn is_usable_base_url(base_url: &str) -> bool {
+    let base_url = base_url.trim();
+    base_url.is_empty()
+        || url::Url::parse(base_url).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some())
+}
+
 /// THE factory: the transcriber `t` describes, with its stored API key (an empty key
 /// fails every job with a configuration error, shown as a problem), on the clients and
-/// clock of `http`.
+/// clock of `http`. An address that is not [usable](is_usable_base_url) (a hand edit:
+/// the window does not save one) fails every job the same way, without sending
+/// anything.
 pub fn build_transcriber(
     t: &TranscriptionSettings,
     secrets: &dyn SecretStore,
     http: &HttpContext,
 ) -> Arc<dyn Transcriber> {
+    if !is_usable_base_url(&t.base_url) {
+        return Arc::new(Refused);
+    }
     let key = stored_api_key(secrets, t.provider).unwrap_or_default();
     match t.provider {
         TranscriptionProvider::ElevenLabs => Arc::new(elevenlabs::ElevenLabs::with_http(
             elevenlabs::ElevenLabsConfig::from_settings(t, key),
             http,
         )),
+    }
+}
+
+/// Stands in for a service whose settings are unusable: every job fails with a
+/// configuration error (the problem list says why), and nothing is sent.
+struct Refused;
+
+#[async_trait]
+impl Transcriber for Refused {
+    async fn transcribe(&self, _: &AudioUpload) -> Result<Transcript, StageError> {
+        Err(StageError::config(
+            Stage::Transcription,
+            "transcription address not https",
+        ))
     }
 }
 

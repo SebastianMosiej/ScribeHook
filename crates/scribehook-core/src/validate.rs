@@ -149,10 +149,7 @@ pub fn validate(s: &Settings, secrets: &dyn SecretStore, fs: &dyn FsProbe) -> Ve
     if !language.is_empty() && !is_code {
         out.push(Problem::TranscriptionLanguageInvalid);
     }
-    let base_url = s.transcription.base_url.trim();
-    let https =
-        url::Url::parse(base_url).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some());
-    if !base_url.is_empty() && !https {
+    if !crate::transcribe::is_usable_base_url(&s.transcription.base_url) {
         out.push(Problem::TranscriptionUrlInvalid);
     }
     if active.is_none() {
