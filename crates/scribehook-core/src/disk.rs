@@ -44,7 +44,10 @@ pub fn evaluate(free: u64, warn: u64, block: u64) -> DiskStatus {
 
 /// Bytes available to the current user on the volume of `p`. If `p` does not
 /// exist yet (or is a file), the nearest existing directory is used; relative
-/// paths resolve against the current directory.
+/// paths resolve against the current directory. The folder is asked about in its
+/// `\\?\` form, so a work folder deeper than the old 260-character limit, which the
+/// rest of the app reaches as well, still gets an answer rather than an error that
+/// would turn the free-space guard off.
 pub fn free_bytes(p: &Path) -> std::io::Result<u64> {
     let abs = std::path::absolute(p).unwrap_or_default();
     let mut dir = abs.as_path();
@@ -57,7 +60,11 @@ pub fn free_bytes(p: &Path) -> std::io::Result<u64> {
             }
         }
     }
-    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    // Canonical is `\\?\C:\...` (or `\\?\UNC\...`); with a trailing separator, as a
+    // share's root needs it.
+    let mut asked = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    asked.push("");
+    let wide: Vec<u16> = asked.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut avail: u64 = 0;
     // SAFETY: `wide` is NUL-terminated and outlives the call; `avail` is a valid
     // out-pointer; the other out-parameters are optional and passed as None.

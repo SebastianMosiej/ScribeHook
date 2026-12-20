@@ -64,6 +64,19 @@ fn free_bytes_of_temp_is_positive() {
 }
 
 #[test]
+fn free_bytes_of_a_folder_past_the_old_path_limit_is_positive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut deep = dir.path().to_path_buf();
+    while deep.as_os_str().len() < 300 {
+        deep.push("a-rather-long-folder-name");
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    assert!(free_bytes(&deep).unwrap() > 0);
+    // And a job folder not made yet under it.
+    assert!(free_bytes(&deep.join("job")).unwrap() > 0);
+}
+
+#[test]
 fn free_bytes_of_missing_child_uses_existing_ancestor() {
     let p = std::env::temp_dir()
         .join("scribehook-nonexistent-xyz")

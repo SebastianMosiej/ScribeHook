@@ -241,6 +241,8 @@ struct Active {
     watchdog_since: Instant,
     retried: bool,
     next_disk_check: Instant,
+    /// The free-space probe failed in this recording (logged once, not every probe).
+    disk_probe_failed: bool,
 }
 
 impl Active {
@@ -430,6 +432,7 @@ impl Recorder {
             watchdog_since: now,
             retried: false,
             next_disk_check: now + self.opts.disk_check_interval,
+            disk_probe_failed: false,
         });
     }
 
@@ -464,9 +467,11 @@ impl Recorder {
             match (self.opts.free_bytes)(&a.path) {
                 Ok(free) if free < a.block_bytes => self.finish(End::DiskBlocked),
                 Ok(_) => {}
-                Err(e) => {
+                Err(e) if !a.disk_probe_failed => {
+                    a.disk_probe_failed = true;
                     tracing::warn!(kind = ?e.kind(), "disk probe failed; recording continues");
                 }
+                Err(_) => {}
             }
         }
     }
