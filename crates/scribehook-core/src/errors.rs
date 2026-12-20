@@ -53,9 +53,9 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
-    /// The kind of an error with this stage and status that is not a missing answer.
+    /// Redirect for a delivery's 3xx status, otherwise Other.
     fn of(stage: Stage, http_status: Option<u16>) -> Self {
-        if stage == Stage::Delivery && http_status.is_some_and(|s| (300..400).contains(&s)) {
+        if stage == Stage::Delivery && http_status.is_some_and(is_redirect_status) {
             Self::Redirect
         } else {
             Self::Other
@@ -76,7 +76,8 @@ pub struct StageError {
     /// this long.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_secs: Option<u64>,
-    /// What the failure means (see [`ErrorKind`]).
+    /// What the failure means for its retry and hints (see [`ErrorKind`]); `class` says
+    /// how it is handled (retried, a settings problem, rejected content).
     pub kind: ErrorKind,
 }
 
@@ -90,6 +91,8 @@ struct StoredStageError {
     detail: String,
     #[serde(default)]
     retry_after_secs: Option<u64>,
+    /// Absent (or null) in a file saved before the kind existed; an unknown kind is
+    /// already `Other` here.
     #[serde(default)]
     kind: Option<ErrorKind>,
 }
@@ -192,9 +195,14 @@ pub fn classify_http(status: u16) -> ErrorClass {
         408 | 429 | 500..=599 => ErrorClass::Retryable,
         400..=499 => ErrorClass::Content,
         // Redirects: the configured URL needs fixing by the user.
-        300..=399 => ErrorClass::Config,
+        s if is_redirect_status(s) => ErrorClass::Config,
         _ => ErrorClass::Content,
     }
+}
+
+/// A redirect (3xx) status.
+pub fn is_redirect_status(status: u16) -> bool {
+    (300..400).contains(&status)
 }
 
 /// The wait a response's `Retry-After` header asks for: seconds, or an HTTP date after

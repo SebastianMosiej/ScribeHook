@@ -286,13 +286,15 @@ pub fn delivery_hint(
     if e.stage != Stage::Delivery {
         return None;
     }
+    if e.is_redirect() {
+        return Some(t(lang, T::HintWebhookRedirect));
+    }
     let key = match (e.http_status?, kind) {
         // n8n answers 404 for a known address called with another method, too.
         (404, K::N8n) => T::HintN8nNotFound,
         (404, _) => T::HintWebhookNotFound,
         (405, _) => T::HintWebhookMethod,
         (401 | 403, _) => T::HintWebhookRefused,
-        (300..=399, _) => T::HintWebhookRedirect,
         _ => return None,
     };
     Some(t(lang, key))
