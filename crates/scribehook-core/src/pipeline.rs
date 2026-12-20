@@ -457,8 +457,9 @@ impl Worker {
     }
 
     /// Retries archiving (or removing, without an archive root) every `Delivered` job;
-    /// returns how many are done. Idempotent.
-    pub fn retry_archives(&mut self) -> usize {
+    /// returns how many are done. Idempotent. With `announce`, each job that still fails
+    /// sends [`WorkerEvent::ArchiveError`]; a quiet retry (on a timer) does not repeat it.
+    pub fn retry_archives(&mut self, announce: bool) -> usize {
         self.flush_dirty();
         let delivered: Vec<Job> = self
             .jobs
@@ -468,7 +469,7 @@ impl Worker {
             .collect();
         let mut done = 0;
         for job in &delivered {
-            if self.finish_delivered(job) {
+            if self.finish_delivered(job, announce) {
                 done += 1;
             }
         }
@@ -555,7 +556,7 @@ impl Worker {
                 self.commit(job.clone());
                 tracing::info!(job = %job.id, "delivered");
                 self.emit(WorkerEvent::Delivered { id: job.id });
-                self.finish_delivered(&job);
+                self.finish_delivered(&job, true);
                 self.emit_queue_changed();
                 None
             }
@@ -676,8 +677,8 @@ impl Worker {
     }
 
     /// Archives (or removes) a `Delivered` job and drops it from memory on success.
-    /// On failure the job stays `Delivered` and `ArchiveError` is emitted.
-    fn finish_delivered(&mut self, job: &Job) -> bool {
+    /// On failure the job stays `Delivered`, and `ArchiveError` is emitted if `announce`.
+    fn finish_delivered(&mut self, job: &Job, announce: bool) -> bool {
         let result = match self.deps.settings.archive.root() {
             Some(root) => {
                 let payload = build_payload(job, &self.deps.settings.source);
@@ -693,7 +694,9 @@ impl Worker {
             }
             Err(e) => {
                 tracing::warn!(job = %job.id, kind = ?e.kind(), "archive step failed; job stays delivered");
-                self.emit(WorkerEvent::ArchiveError { id: job.id });
+                if announce {
+                    self.emit(WorkerEvent::ArchiveError { id: job.id });
+                }
                 false
             }
         }

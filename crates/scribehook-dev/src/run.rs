@@ -71,7 +71,7 @@ pub async fn run(ctx: &Ctx, retry_failed: bool) -> Result<ExitCode> {
 
     let queued = worker.resume()?;
     println!("resumed: {queued} queued");
-    worker.retry_archives();
+    worker.retry_archives(true);
     // A settings fix (key, URL) is the usual reason for a Config failure: try those again,
     // once each (`--retry-failed` retries every failed job).
     let requeued = worker.requeue_config_failures_at_start()?;

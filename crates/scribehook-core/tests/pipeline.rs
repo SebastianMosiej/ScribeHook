@@ -797,14 +797,14 @@ async fn delivered_but_archive_failed_is_retried_after_resume() {
     assert_eq!(w.run_once().await, Some(job.id));
     assert_eq!(env.load(job.id).unwrap().state, JobState::Delivered);
     assert!(drain(&mut rx).contains(&WorkerEvent::ArchiveError { id: job.id }));
-    assert_eq!(w.retry_archives(), 0);
+    assert_eq!(w.retry_archives(true), 0);
 
     std::fs::remove_file(&env.archive).unwrap();
     let (mut w2, _rx) = env.worker(true);
     assert_eq!(w2.resume().unwrap(), 0);
     // Resuming leaves the archive alone (it may be an offline share).
     assert_eq!(env.load(job.id).unwrap().state, JobState::Delivered);
-    assert_eq!(w2.retry_archives(), 1);
+    assert_eq!(w2.retry_archives(true), 1);
     assert!(env.load(job.id).is_none());
     assert_eq!(archive_entries(&env.archive).len(), 1);
     assert_eq!(env.hook.received_requests().await.unwrap().len(), 1);

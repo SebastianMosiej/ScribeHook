@@ -295,6 +295,29 @@ async fn host_reconfigure_requeues_rejected_transcriptions_after_a_transcription
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_reconfigure_archives_a_note_the_archive_refused() {
+    let env = Env::new(200).await;
+    // A plain file where the archive folder should be makes archiving fail.
+    let archive = env.dir.path().join("archive");
+    std::fs::write(&archive, b"blocker").unwrap();
+    let (host, rx) = env.host("good");
+    let job = env.recorded();
+    let id = job.id;
+    host.send(PipelineCommand::Enqueue(Box::new(job)));
+    wait_for(&rx, |s| {
+        has_event(s, |e| *e == WorkerEvent::ArchiveError { id })
+    });
+    std::fs::remove_file(&archive).unwrap();
+    host.send(PipelineCommand::Reconfigure {
+        transcriber: env.stt_with_key("good"),
+        settings: env.settings(),
+        fix: ConfigFix::default(),
+    });
+    wait_for(&rx, |s| s.jobs.is_empty());
+    assert!(archive.is_dir());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_delete_failed_updates_summary() {
     let env = Env::new(200).await;
     let (host, rx) = env.host("bad");

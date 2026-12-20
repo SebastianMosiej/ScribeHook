@@ -3,13 +3,14 @@
 //! change; the controller runtime turns that into the UI snapshot and notifications.
 //!
 //! Loop: resume once, requeue configuration failures (once each) and report, all before
-//! [`PipelineHost::spawn`] returns; then archive the delivered jobs still waiting and clean
-//! the archive, which may wait for an offline share. Then repeat: apply pending commands; run one
-//! due job (commands arriving meanwhile are queued, while `Shutdown` and `Relocate` abort
-//! it: its job stays queued on disk and is redone, so a delivery may repeat); clean the
-//! archive after a delivery; if nothing was due, sleep until a command, the next due job,
-//! the daily archive cleanup or at most `max_wait` (so a wall-clock jump, e.g. after
-//! sleep, is noticed).
+//! [`PipelineHost::spawn`] returns. Then archive the delivered jobs still waiting and
+//! clean the archive (an offline share may hold this thread, never the app's start).
+//! Then repeat: apply pending commands; run one due job (commands arriving meanwhile are
+//! queued, while `Shutdown` and `Relocate` abort it: its job stays queued on disk and is
+//! redone, so a delivery may repeat); clean the archive after a delivery; if nothing was
+//! due, sleep until a command, the next due job, the daily archive cleanup, the next
+//! quiet retry of notes the archive refused, or at most `max_wait` (so a wall-clock
+//! jump, e.g. after sleep, is noticed). A settings save retries those notes at once.
 
 use std::collections::VecDeque;
 use std::io;
@@ -21,7 +22,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use scribehook_core::archive;
 use scribehook_core::clock::Clock;
-use scribehook_core::jobs::{Job, JobId};
+use scribehook_core::jobs::{Job, JobId, JobState};
 use scribehook_core::pipeline::{ConfigFix, QueueSummary, Worker, WorkerDeps, WorkerEvent};
 use scribehook_core::settings::Settings;
 use scribehook_core::transcribe::Transcriber;
@@ -32,6 +33,11 @@ use super::snapshot::JobRow;
 
 /// How often the archive limits are applied while the app runs.
 pub const ARCHIVE_CLEANUP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// The first quiet retry of a delivered note that could not be archived; each further
+/// one waits twice as long, up to [`ARCHIVE_RETRY_MAX`].
+pub const ARCHIVE_RETRY_FIRST: Duration = Duration::from_secs(60);
+/// The longest wait between two quiet archive retries.
+pub const ARCHIVE_RETRY_MAX: Duration = Duration::from_secs(10 * 60);
 /// The default cap on one wait.
 pub const MAX_WAIT: Duration = Duration::from_secs(60);
 
@@ -163,6 +169,9 @@ struct Host<F> {
     clock: Arc<dyn Clock>,
     max_wait: Duration,
     next_cleanup: Instant,
+    /// When delivered notes that could not be archived are tried again, and the wait
+    /// after that; `None` while no note waits.
+    archive_retry: Option<(Instant, Duration)>,
     on_change: F,
 }
 
@@ -184,6 +193,7 @@ async fn run(
         clock,
         max_wait,
         next_cleanup: Instant::now() + ARCHIVE_CLEANUP_EVERY,
+        archive_retry: None,
         on_change,
     };
     if let Err(e) = host.worker.resume() {
@@ -195,7 +205,7 @@ async fn run(
     host.report();
     let _ = ready.send(());
     // The archive may be a share that is offline: the app's start does not wait for it.
-    host.worker.retry_archives();
+    host.worker.retry_archives(true);
     host.cleanup_archive();
     host.report();
 
@@ -261,6 +271,13 @@ async fn run(
             host.cleanup_archive();
             host.report();
         }
+        if host
+            .archive_retry
+            .is_some_and(|(at, _)| Instant::now() >= at)
+        {
+            host.retry_archives();
+            host.report();
+        }
     }
 }
 
@@ -293,6 +310,9 @@ impl<F: Fn(PipelineStatus)> Host<F> {
                 if let Err(e) = self.worker.requeue_after_fix(&fix) {
                     tracing::warn!(kind = ?e.kind(), "could not requeue fixed failures");
                 }
+                // The archive settings may have been fixed: try now, and soon again.
+                self.archive_retry = None;
+                self.retry_archives();
             }
             PipelineCommand::Relocate { to, reply } => {
                 let r = self.worker.relocate(&to);
@@ -319,19 +339,53 @@ impl<F: Fn(PipelineStatus)> Host<F> {
         {
             self.cleanup_archive();
         }
+        self.plan_archive_retry();
         self.send_status(events);
     }
 
-    /// Until the next due job, the next archive cleanup, or `max_wait`.
+    /// Until the next due job, the next archive cleanup or retry, or `max_wait`.
     fn wait(&self) -> Duration {
+        let now = Instant::now();
         let mut wait = self
             .max_wait
-            .min(self.next_cleanup.saturating_duration_since(Instant::now()));
+            .min(self.next_cleanup.saturating_duration_since(now));
+        if let Some((at, _)) = self.archive_retry {
+            wait = wait.min(at.saturating_duration_since(now));
+        }
         if let Some(due) = self.worker.next_due_at() {
             let until_due = (due - self.clock.now()).to_std().unwrap_or_default();
             wait = wait.min(until_due);
         }
         wait
+    }
+
+    /// Tries the delivered notes that wait for the archive again, quietly (their failure
+    /// was told once), and plans the next try with a doubled wait while any is left.
+    fn retry_archives(&mut self) {
+        self.worker.retry_archives(false);
+        self.plan_archive_retry();
+    }
+
+    /// Plans a quiet archive retry while a delivered note waits (the first one
+    /// [`ARCHIVE_RETRY_FIRST`] after it began to wait, each later one twice as long after
+    /// the last, at most [`ARCHIVE_RETRY_MAX`]); none once no note waits.
+    fn plan_archive_retry(&mut self) {
+        let waiting = self
+            .worker
+            .jobs()
+            .iter()
+            .any(|j| j.state == JobState::Delivered);
+        let now = Instant::now();
+        self.archive_retry = match (waiting, self.archive_retry) {
+            (false, _) => None,
+            (true, None) => Some((now + ARCHIVE_RETRY_FIRST, ARCHIVE_RETRY_FIRST)),
+            // Planned and not yet due: keep it.
+            (true, Some((at, wait))) if at > now => Some((at, wait)),
+            (true, Some((_, wait))) => {
+                let next = (wait * 2).min(ARCHIVE_RETRY_MAX);
+                Some((now + next, next))
+            }
+        };
     }
 
     fn cleanup_archive(&mut self) {
@@ -356,6 +410,7 @@ impl<F: Fn(PipelineStatus)> Host<F> {
     }
 
     fn report(&mut self) {
+        self.plan_archive_retry();
         let events = self.drain();
         self.send_status(events);
     }
