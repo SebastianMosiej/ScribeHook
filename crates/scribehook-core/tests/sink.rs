@@ -12,7 +12,7 @@ use scribehook_core::settings::{self, Settings};
 use scribehook_core::sink::{
     HttpOptions, HttpSink, SettingsSinkResolver, Sink, SinkResolver, build_sink,
 };
-use wiremock::matchers::method;
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn payload() -> Payload {
@@ -321,6 +321,51 @@ async fn the_note_is_never_posted_again_to_another_host() {
         .unwrap_err();
     assert_eq!(e.http_status, Some(307));
     assert_eq!(target.received_requests().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn a_same_host_redirect_that_would_drop_the_note_is_not_followed() {
+    let srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/hook/"))
+        .mount(&srv)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&srv)
+        .await;
+    let e = deliver_following(AuthMode::None, &srv.uri(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.class, ErrorClass::Config);
+    let gets = srv.received_requests().await.unwrap();
+    assert!(
+        gets.iter().all(|r| r.method.as_str() == "POST"),
+        "never re-asked as GET"
+    );
+}
+
+#[tokio::test]
+async fn a_same_host_redirect_that_posts_the_note_again_is_followed() {
+    let srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(308).insert_header("location", "/hook/"))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/hook/"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&srv)
+        .await;
+    deliver_following(AuthMode::None, &srv.uri(), None)
+        .await
+        .unwrap();
+    let got = srv.received_requests().await.unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[1].url.path(), "/hook/");
+    assert_eq!(got[1].body, got[0].body, "the note itself arrived");
 }
 
 #[tokio::test]

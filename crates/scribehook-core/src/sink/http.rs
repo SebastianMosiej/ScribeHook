@@ -36,9 +36,15 @@ impl Default for HttpOptions {
 }
 
 /// Which redirects a delivery follows: none unless `follow`. Then up to
-/// [`MAX_REDIRECTS`], never from https to http, and to another host only when the
-/// request carries no secret header (`secret_header`: a token header) and a 307 or 308,
-/// which would send the note's body again, does not point there.
+/// [`MAX_REDIRECTS`], never from https to http, and:
+/// - to another host only a 301, 302 or 303 (the webhook has taken the note and points
+///   at its answer, as a Google Apps Script web app does), and only without a secret
+///   header (`secret_header`: a token header). A 307 or 308 there would post the note
+///   to a host the user never named.
+/// - on the same host, the first answer only as a 307 or 308, which posts the note
+///   again. A 301, 302 or 303 there turns the POST into a GET without the note (a
+///   missing slash, http to https): following it would count a note that never arrived
+///   as delivered, so the URL must be fixed instead.
 fn redirect_policy(follow: bool, secret_header: bool) -> reqwest::redirect::Policy {
     if !follow {
         return reqwest::redirect::Policy::none();
@@ -51,9 +57,12 @@ fn redirect_policy(follow: bool, secret_header: bool) -> reqwest::redirect::Poli
             .is_some_and(|f| f.scheme() == "https" && to.scheme() != "https");
         let other_host = from.as_ref().is_some_and(|f| f.host_str() != to.host_str());
         let resends_body = matches!(attempt.status().as_u16(), 307 | 308);
+        // `previous` holds the URLs asked so far: one means the POST itself was answered.
+        let answers_the_post = attempt.previous().len() == 1;
         let refused = attempt.previous().len() > MAX_REDIRECTS
             || downgrade
-            || (other_host && (secret_header || resends_body));
+            || (other_host && (secret_header || resends_body))
+            || (!other_host && answers_the_post && !resends_body);
         if refused {
             attempt.stop()
         } else {

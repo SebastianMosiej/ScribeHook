@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// The waits a destination may set: a workflow that answers only when it finishes (n8n
 /// "when last node finishes", a Make webhook response after an LLM step) can need minutes.
-pub const TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 5..=600;
+/// At least 20 s, longer than the 15 s connect timeout: a shorter wait could run out
+/// while still connecting, and that is told apart from a note that was sent only by the
+/// connect timeout firing first.
+pub const TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 20..=600;
 
 fn default_timeout_secs() -> u64 {
     DEFAULT_TIMEOUT_SECS
