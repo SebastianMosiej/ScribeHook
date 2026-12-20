@@ -75,14 +75,16 @@ impl HttpContext {
         if held.proxy == proxy {
             return held;
         }
-        let fresh = Arc::new(Clients::build(proxy));
-        // Never the settings themselves: a proxy address may hold a user name or password.
-        tracing::info!("proxy settings changed; HTTP clients rebuilt");
-        match self.clients.write() {
-            Ok(mut c) => *c = fresh.clone(),
-            Err(p) => *p.into_inner() = fresh.clone(),
+        // Built under the write lock, checked again: two requests that both saw the
+        // change build once, and an older answer never replaces a newer one.
+        let mut slot = self.clients.write().unwrap_or_else(|p| p.into_inner());
+        if slot.proxy != proxy {
+            *slot = Arc::new(Clients::build(proxy));
+            // Never the settings themselves: a proxy address may hold a user name or
+            // password.
+            tracing::info!("proxy settings changed; HTTP clients rebuilt");
         }
-        fresh
+        slot.clone()
     }
 
     /// With the wall clock.
