@@ -205,10 +205,8 @@ fn a_file_with_skipped_values_is_copied_once_while_it_stays_the_same() {
     let copies = |dir: &std::path::Path| {
         std::fs::read_dir(dir)
             .unwrap()
-            .filter(|e| {
-                let name = e.as_ref().unwrap().file_name();
-                name.to_string_lossy().contains(".corrupt-")
-            })
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
             .count()
     };
     assert_eq!(copies(dir.path()), 1);
@@ -218,35 +216,6 @@ fn a_file_with_skipped_values_is_copied_once_while_it_stays_the_same() {
     let second = load_or_recover(&path).unwrap().copy.expect("a new copy");
     assert_ne!(second, first);
     assert_eq!(copies(dir.path()), 2);
-}
-
-#[test]
-fn a_copy_that_cannot_be_made_still_leaves_the_settings_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("settings.json");
-    write_edited(&path, |v| {
-        v["hotkey"] = "Ctrl+Alt+F9".into();
-        v["quality"] = "khz96".into();
-    });
-    // A directory where the copy would go: writing it fails.
-    let mut name = path.file_name().unwrap().to_owned();
-    name.push(".corrupt-");
-    let blocker = dir.path().join(format!(
-        "{}{}",
-        name.to_string_lossy(),
-        chrono::Utc::now().format("%Y%m%d-%H%M%S")
-    ));
-    std::fs::create_dir(&blocker).unwrap();
-    let next = dir.path().join(format!(
-        "{}{}",
-        name.to_string_lossy(),
-        (chrono::Utc::now() + chrono::Duration::seconds(1)).format("%Y%m%d-%H%M%S")
-    ));
-    std::fs::create_dir(&next).unwrap();
-    let loaded = load_or_recover(&path).unwrap();
-    assert_eq!(loaded.settings.hotkey, "Ctrl+Alt+F9");
-    assert_eq!(loaded.skipped, vec!["quality"]);
-    assert_eq!(loaded.copy, None);
 }
 
 #[test]

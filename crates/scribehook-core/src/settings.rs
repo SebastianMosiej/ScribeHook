@@ -503,9 +503,9 @@ pub fn load(path: &Path) -> Result<Settings, SettingsError> {
 
 /// Like [`read`], and keeps what it cannot use: a file that is not JSON is renamed to
 /// `<file name>.corrupt-<YYYYMMDD-HHMMSS>` (UTC, same directory, never deleted) and
-/// defaults stand in for it; a file with skipped values is copied to that name (see
-/// [`keep_copy`]), unless a newer build wrote it (it is never saved over, so nothing is
-/// lost).
+/// defaults stand in for it; a file with skipped values is copied to that name, unless
+/// a newer build wrote it (it is never saved over, so nothing is lost). The copy is best
+/// effort and made once while the file stays the same; neither ever replaces a file.
 pub fn load_or_recover(path: &Path) -> Result<Loaded, SettingsError> {
     match read(path) {
         Ok(mut loaded) => {
@@ -515,7 +515,9 @@ pub fn load_or_recover(path: &Path) -> Result<Loaded, SettingsError> {
             Ok(loaded)
         }
         Err(SettingsError::Json(_)) => {
-            let backup = corrupt_name(path);
+            let backup = corrupt_names(path)
+                .find(|p| !p.exists())
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::AlreadyExists))?;
             std::fs::rename(path, &backup)?;
             Ok(Loaded {
                 moved_aside: Some(backup),
@@ -534,9 +536,8 @@ fn keep_copy(path: &Path) -> Option<PathBuf> {
     if let Some(same) = newest_copy(path).filter(|c| std::fs::read(c).is_ok_and(|b| b == bytes)) {
         return Some(same);
     }
-    let copy = corrupt_name(path);
-    match std::fs::write(&copy, &bytes) {
-        Ok(()) => Some(copy),
+    match write_new(corrupt_names(path), &bytes) {
+        Ok(copy) => Some(copy),
         Err(e) => {
             tracing::warn!(kind = ?e.kind(), "settings copy not kept; the settings are used");
             None
@@ -544,11 +545,37 @@ fn keep_copy(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// The newest `<file name>.corrupt-*` next to `path` (the UTC stamp sorts by time).
+/// Writes `bytes` to the first of `names` not taken yet; never over an existing file.
+fn write_new(names: impl Iterator<Item = PathBuf>, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+    for name in names {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&name)
+        {
+            Ok(mut file) => {
+                return match file.write_all(bytes) {
+                    Ok(()) => Ok(name),
+                    Err(e) => {
+                        drop(file);
+                        // A part of a copy would pass for a copy.
+                        let _ = std::fs::remove_file(&name);
+                        Err(e)
+                    }
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+/// The newest `<file name>.corrupt-*` next to `path` (the UTC stamp, and the number
+/// after it, sort by time).
 fn newest_copy(path: &Path) -> Option<PathBuf> {
-    let mut prefix = path.file_name()?.to_owned();
-    prefix.push(".corrupt-");
-    let prefix = prefix.to_string_lossy().into_owned();
+    let prefix = corrupt_prefix(path);
     std::fs::read_dir(path.parent()?)
         .ok()?
         .filter_map(Result::ok)
@@ -557,11 +584,27 @@ fn newest_copy(path: &Path) -> Option<PathBuf> {
         .max()
 }
 
-/// `<file name>.corrupt-<YYYYMMDD-HHMMSS>` next to `path`.
-fn corrupt_name(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".corrupt-{}", utc_stamp()));
-    path.with_file_name(name)
+/// `<file name>.corrupt-` for `path`.
+fn corrupt_prefix(path: &Path) -> String {
+    format!(
+        "{}.corrupt-",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    )
+}
+
+/// The names a file kept aside from `path` may take, the first free one being used:
+/// `<file name>.corrupt-<YYYYMMDD-HHMMSS>` next to `path`, then the same with `-1` to
+/// `-9` (more than one in a second).
+fn corrupt_names(path: &Path) -> impl Iterator<Item = PathBuf> {
+    let base = format!("{}{}", corrupt_prefix(path), utc_stamp());
+    let path = path.to_path_buf();
+    (0..10).map(move |i| {
+        path.with_file_name(if i == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{i}")
+        })
+    })
 }
 
 /// One step of a path into a settings document.
@@ -771,6 +814,20 @@ fn data_root_from(local_app_data: Option<&std::ffi::OsStr>, name: &str) -> PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_copy_never_replaces_a_file_and_fails_where_it_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = dir.path().join("a");
+        let free = dir.path().join("b");
+        std::fs::write(&taken, "old").unwrap();
+        let names = [taken.clone(), free.clone()].into_iter();
+        assert_eq!(write_new(names, b"new").unwrap(), free);
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&free).unwrap(), "new");
+        let nowhere = dir.path().join("missing").join("c");
+        assert!(write_new(std::iter::once(nowhere), b"new").is_err());
+    }
     use std::ffi::OsStr;
 
     #[test]

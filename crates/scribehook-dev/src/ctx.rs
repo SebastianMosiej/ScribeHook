@@ -43,11 +43,14 @@ impl Ctx {
         if let Some(b) = loaded.moved_aside {
             println!("settings file was corrupt; kept as {}", b.display());
         }
-        if let Some(b) = loaded.copy {
+        if !loaded.skipped.is_empty() {
+            let kept = match &loaded.copy {
+                Some(b) => format!("a copy of the file is at {}", b.display()),
+                None => "no copy of the file could be kept".into(),
+            };
             println!(
-                "settings not understood, defaults used: {}; the file was copied to {}",
-                loaded.skipped.join(", "),
-                b.display()
+                "settings not understood, defaults used: {}; {kept}",
+                loaded.skipped.join(", ")
             );
         }
         Ok(loaded.settings)
