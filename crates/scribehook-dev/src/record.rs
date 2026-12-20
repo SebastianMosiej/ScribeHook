@@ -27,7 +27,7 @@ pub fn record(ctx: &Ctx, seconds: u64) -> Result<ExitCode> {
     let work_dir = s.effective_work_dir();
     std::fs::create_dir_all(&work_dir)?;
 
-    let block = block_threshold(&s.disk.block, s.quality, s.max_recording_min);
+    let block = block_threshold(&s.disk.block, s.quality, s.recording_limit_min());
     let free = free_bytes(&work_dir)?;
     match evaluate(free, s.disk.warn_bytes, block) {
         DiskStatus::Block => bail!("not enough free disk space to record"),
@@ -85,7 +85,7 @@ pub fn record(ctx: &Ctx, seconds: u64) -> Result<ExitCode> {
     handle.send(RecorderCommand::Start {
         path: store.audio_path(job.id),
         quality: s.quality,
-        max_duration: Duration::from_secs(u64::from(s.max_recording_min) * 60),
+        max_duration: Duration::from_secs(u64::from(s.recording_limit_min()) * 60),
         block_bytes: block,
     });
 

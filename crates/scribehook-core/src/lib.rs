@@ -8,6 +8,7 @@ mod fs_atomic;
 mod fs_move;
 pub mod http_client;
 pub mod jobs;
+pub mod limits;
 pub mod logging;
 pub mod paths;
 pub mod payload;

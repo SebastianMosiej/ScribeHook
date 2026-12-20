@@ -380,6 +380,13 @@ impl Settings {
         std::time::Duration::from_secs(u64::from(hours) * 3600)
     }
 
+    /// The recording limit in minutes, held to [`crate::limits::RECORDING_MINUTES`] (an
+    /// edited file cannot record without end, or past what a WAV file holds).
+    pub fn recording_limit_min(&self) -> u32 {
+        let range = crate::limits::RECORDING_MINUTES;
+        self.max_recording_min.clamp(*range.start(), *range.end())
+    }
+
     /// The configured job directory, or [`crate::paths::default_work_dir`].
     pub fn effective_work_dir(&self) -> PathBuf {
         self.work_dir

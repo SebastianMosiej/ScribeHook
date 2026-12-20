@@ -42,8 +42,6 @@ const LANGUAGES: [(&str, &str); 12] = [
 ];
 /// The models offered by name; another can be typed under "Other".
 const MODELS: [&str; 2] = ["scribe_v1", "scribe_v1_experimental"];
-/// The longest recording limit the selector offers, in minutes.
-const MAX_RECORDING_LIMIT_MIN: u32 = 240;
 /// How often the tab redraws while a test runs (its events come from another thread).
 const TEST_REFRESH: Duration = Duration::from_millis(100);
 
@@ -208,7 +206,7 @@ impl TranscriptionTab {
                 ui.label(i18n::t(lang, T::MaxRecording));
                 ui.add(
                     egui::DragValue::new(&mut s.max_recording_min)
-                        .range(1..=MAX_RECORDING_LIMIT_MIN)
+                        .range(scribehook_core::limits::RECORDING_MINUTES)
                         .suffix(format!(" {}", i18n::t(lang, T::Minutes))),
                 );
                 ui.end_row();

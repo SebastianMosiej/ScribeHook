@@ -75,7 +75,7 @@ pub fn problem_tab(p: &Problem) -> MainTab {
         | Problem::ApiKeyMissing
         | Problem::TranscriptionLanguageInvalid
         | Problem::TranscriptionUrlInvalid
-        | Problem::MaxRecordingZero => MainTab::Transcription,
+        | Problem::MaxRecordingOutOfRange => MainTab::Transcription,
         Problem::ActiveDestinationMissing
         | Problem::DuplicateDestinationId
         | Problem::WebhookUrlMissing
@@ -413,7 +413,7 @@ impl MainWindow {
             let block = scribehook_core::disk::block_threshold(
                 &base.disk.block,
                 base.quality,
-                base.max_recording_min,
+                base.recording_limit_min(),
             );
             let disk_line = disk_item(lang, disk, disk_free, base.disk.warn_bytes, block);
             let items = banner(lang, &self.problems, hotkey_issue, disk_line);
@@ -660,7 +660,7 @@ mod tests {
             (ApiKeyMissing, MainTab::Transcription),
             (TranscriptionLanguageInvalid, MainTab::Transcription),
             (TranscriptionUrlInvalid, MainTab::Transcription),
-            (MaxRecordingZero, MainTab::Transcription),
+            (MaxRecordingOutOfRange, MainTab::Transcription),
             (ActiveDestinationMissing, MainTab::Destinations),
             (DuplicateDestinationId, MainTab::Destinations),
             (WebhookUrlMissing, MainTab::Destinations),

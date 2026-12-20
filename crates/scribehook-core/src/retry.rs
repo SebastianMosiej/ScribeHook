@@ -16,6 +16,7 @@ pub const TAIL: Duration = Duration::from_secs(3600);
 /// How long a stage is retried by default, in hours (`Settings::give_up_after_hours`).
 pub const GIVE_UP_HOURS_DEFAULT: u32 = 24;
 /// The give-up windows the settings may set: from an hour to a week away.
+/// (Also in [`crate::limits`], with the other settings' ranges.)
 pub const GIVE_UP_HOURS_RANGE: RangeInclusive<u32> = 1..=168;
 /// Failures past the give-up window before a stage gives up. The window is wall-clock time,
 /// which runs on while the PC sleeps, so the first attempts after a wake-up, often

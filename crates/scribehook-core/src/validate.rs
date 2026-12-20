@@ -41,7 +41,8 @@ pub enum Problem {
     /// The active destination uses `HeaderToken` auth but has no secret.
     DestinationSecretMissing,
     NoPreferredMicrophone,
-    MaxRecordingZero,
+    /// The recording limit is outside [`crate::limits::RECORDING_MINUTES`].
+    MaxRecordingOutOfRange,
     WorkDirNotWritable,
     WorkDirNetwork,
     WorkDirCloudSynced,
@@ -77,7 +78,7 @@ impl Problem {
             | WebhookUrlInvalid
             | DestinationSecretMissing
             | NoPreferredMicrophone
-            | MaxRecordingZero
+            | MaxRecordingOutOfRange
             | WorkDirNotWritable
             | WorkDirNetwork
             | ArchiveDirNotWritable
@@ -186,8 +187,8 @@ pub fn validate(s: &Settings, secrets: &dyn SecretStore, fs: &dyn FsProbe) -> Ve
     if !s.microphones.iter().any(|m| m.group == MicGroup::Preferred) {
         out.push(Problem::NoPreferredMicrophone);
     }
-    if s.max_recording_min == 0 {
-        out.push(Problem::MaxRecordingZero);
+    if !crate::limits::RECORDING_MINUTES.contains(&s.max_recording_min) {
+        out.push(Problem::MaxRecordingOutOfRange);
     }
     let work = s.effective_work_dir();
     check_dir(
@@ -216,7 +217,7 @@ pub fn validate(s: &Settings, secrets: &dyn SecretStore, fs: &dyn FsProbe) -> Ve
             out.push(Problem::ArchiveUnbounded);
         }
     }
-    let block = block_threshold(&s.disk.block, s.quality, s.max_recording_min);
+    let block = block_threshold(&s.disk.block, s.quality, s.recording_limit_min());
     if s.disk.warn_bytes <= block {
         out.push(Problem::WarnNotAboveBlock {
             warn: s.disk.warn_bytes,

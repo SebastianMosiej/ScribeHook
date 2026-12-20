@@ -8,6 +8,7 @@ use std::path::Path;
 
 use eframe::egui;
 use scribehook_core::disk::block_threshold;
+use scribehook_core::limits;
 use scribehook_core::settings::{BlockMode, DiskSettings, MainTab, Settings};
 use scribehook_core::validate::Problem;
 
@@ -20,12 +21,8 @@ use crate::win::{self, Hwnd};
 
 /// Thresholds are edited in decimal megabytes, the unit the sizes are shown in.
 const MB: u64 = 1_000_000;
-/// The largest threshold the fields offer, in MB (1 TB).
-const MAX_THRESHOLD_MB: u64 = 1_000_000;
-/// The longest archive age the field offers, in days (ten years).
-const MAX_ARCHIVE_DAYS: u32 = 3_650;
-/// The most archive entries the field offers.
-const MAX_ARCHIVE_ENTRIES: u32 = 100_000;
+/// The largest threshold the fields offer, in MB.
+const MAX_THRESHOLD_MB: u64 = limits::THRESHOLD_BYTES_MAX / MB;
 
 /// What the tab uses besides the draft.
 pub struct StorageView<'a> {
@@ -100,11 +97,11 @@ pub fn draw(ui: &mut egui::Ui, draft: &mut Draft, view: StorageView<'_>) -> Opti
             .num_columns(2)
             .show(ui, |ui| {
                 ui.label(i18n::t(lang, T::ArchiveMaxDays));
-                ui.add(egui::DragValue::new(&mut s.archive.max_days).range(0..=MAX_ARCHIVE_DAYS));
+                ui.add(egui::DragValue::new(&mut s.archive.max_days).range(limits::ARCHIVE_DAYS));
                 ui.end_row();
                 ui.label(i18n::t(lang, T::ArchiveMaxEntries));
                 ui.add(
-                    egui::DragValue::new(&mut s.archive.max_entries).range(0..=MAX_ARCHIVE_ENTRIES),
+                    egui::DragValue::new(&mut s.archive.max_entries).range(limits::ARCHIVE_ENTRIES),
                 );
                 ui.end_row();
             });
@@ -180,7 +177,7 @@ fn megabytes(ui: &mut egui::Ui, bytes: &mut u64) {
 
 /// "Recording is blocked below: …", with the value core computes for these settings.
 pub fn block_value_label(lang: Lang, s: &Settings) -> String {
-    let bytes = block_threshold(&s.disk.block, s.quality, s.max_recording_min);
+    let bytes = block_threshold(&s.disk.block, s.quality, s.recording_limit_min());
     format!(
         "{}: {}",
         i18n::t(lang, T::BlockComputed),
@@ -204,7 +201,7 @@ mod tests {
             s.disk.block = block;
             s.quality = quality;
             s.max_recording_min = minutes;
-            let bytes = block_threshold(&s.disk.block, s.quality, s.max_recording_min);
+            let bytes = block_threshold(&s.disk.block, s.quality, s.recording_limit_min());
             for lang in [Lang::En, Lang::Pl] {
                 let label = block_value_label(lang, &s);
                 assert!(

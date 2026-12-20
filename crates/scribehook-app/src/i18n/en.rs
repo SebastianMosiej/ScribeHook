@@ -288,7 +288,10 @@ impl Catalog for En {
                 "The destination uses a header token, but no token is set.".into()
             }
             Problem::NoPreferredMicrophone => "No preferred microphone is set.".into(),
-            Problem::MaxRecordingZero => "The maximum recording length is 0.".into(),
+            Problem::MaxRecordingOutOfRange => {
+                let r = scribehook_core::limits::RECORDING_MINUTES;
+                format!("The maximum recording length is not between {} and {} minutes.", r.start(), r.end())
+            }
             Problem::WorkDirNotWritable => "The work folder is not writable.".into(),
             Problem::WorkDirNetwork => "The work folder is on a network drive.".into(),
             Problem::WorkDirCloudSynced => "The work folder is in a cloud-synced folder.".into(),

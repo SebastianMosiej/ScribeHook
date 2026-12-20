@@ -145,7 +145,7 @@ impl GeneralTab {
                 ui.label(i18n::t(lang, T::GiveUpAfter));
                 ui.add(
                     egui::DragValue::new(&mut s.give_up_after_hours)
-                        .range(scribehook_core::retry::GIVE_UP_HOURS_RANGE),
+                        .range(scribehook_core::limits::GIVE_UP_HOURS),
                 );
                 ui.end_row();
 

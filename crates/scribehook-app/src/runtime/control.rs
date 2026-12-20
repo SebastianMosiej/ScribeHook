@@ -462,7 +462,7 @@ impl ControlLoop {
     fn check_disk(&mut self, now: Instant) {
         self.disk_schedule.checked(now);
         let s = self.controller.settings();
-        let block = block_threshold(&s.disk.block, s.quality, s.max_recording_min);
+        let block = block_threshold(&s.disk.block, s.quality, s.recording_limit_min());
         let archive = s
             .archive
             .enabled
@@ -599,7 +599,7 @@ impl ControlLoop {
         // once, §6.6); the recorder checks it straight away.
         if self.recording() {
             let s = self.controller.settings();
-            let block_bytes = block_threshold(&s.disk.block, s.quality, s.max_recording_min);
+            let block_bytes = block_threshold(&s.disk.block, s.quality, s.recording_limit_min());
             self.deps
                 .recorder
                 .send(RecorderCommand::SetBlock { block_bytes });
@@ -785,8 +785,8 @@ impl ControlLoop {
                 let start = RecorderCommand::Start {
                     path: self.deps.store.audio_path(job.id),
                     quality: s.quality,
-                    max_duration: Duration::from_secs(u64::from(s.max_recording_min) * 60),
-                    block_bytes: block_threshold(&s.disk.block, s.quality, s.max_recording_min),
+                    max_duration: Duration::from_secs(u64::from(s.recording_limit_min()) * 60),
+                    block_bytes: block_threshold(&s.disk.block, s.quality, s.recording_limit_min()),
                 };
                 self.job = Some(job);
                 self.deps.recorder.send(start);

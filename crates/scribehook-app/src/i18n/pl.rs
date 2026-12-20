@@ -310,7 +310,10 @@ impl Catalog for Pl {
                 "Miejsce docelowe używa tokenu w nagłówku, ale token nie jest ustawiony.".into()
             }
             Problem::NoPreferredMicrophone => "Nie ustawiono preferowanego mikrofonu.".into(),
-            Problem::MaxRecordingZero => "Maksymalna długość nagrania wynosi 0.".into(),
+            Problem::MaxRecordingOutOfRange => {
+                let r = scribehook_core::limits::RECORDING_MINUTES;
+                format!("Maksymalna długość nagrania nie mieści się między {} a {} minut.", r.start(), r.end())
+            }
             Problem::WorkDirNotWritable => "Brak prawa zapisu do folderu roboczego.".into(),
             Problem::WorkDirNetwork => "Folder roboczy jest na dysku sieciowym.".into(),
             Problem::WorkDirCloudSynced => "Folder roboczy jest synchronizowany z chmurą.".into(),

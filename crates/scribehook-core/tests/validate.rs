@@ -242,11 +242,15 @@ fn a_transcription_language_that_is_not_a_code_is_an_error() {
 }
 
 #[test]
-fn max_recording_zero_is_error() {
-    let mut s = good_settings();
-    s.max_recording_min = 0;
-    let p = validate(&s, &store(HTTPS), &FakeFs::default());
-    assert_eq!(p, vec![Problem::MaxRecordingZero]);
+fn a_recording_limit_outside_its_range_is_an_error() {
+    for minutes in [0, 241, 1000] {
+        let mut s = good_settings();
+        s.max_recording_min = minutes;
+        let p = validate(&s, &store(HTTPS), &FakeFs::default());
+        assert_eq!(p, vec![Problem::MaxRecordingOutOfRange], "{minutes}");
+        let held = s.recording_limit_min();
+        assert!(scribehook_core::limits::RECORDING_MINUTES.contains(&held));
+    }
 }
 
 #[test]
@@ -311,7 +315,7 @@ fn severity_table_is_pinned() {
         WebhookUrlInvalid,
         DestinationSecretMissing,
         NoPreferredMicrophone,
-        MaxRecordingZero,
+        MaxRecordingOutOfRange,
         WorkDirNotWritable,
         WorkDirNetwork,
         ArchiveDirNotWritable,

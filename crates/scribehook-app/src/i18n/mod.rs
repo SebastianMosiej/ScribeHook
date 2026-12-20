@@ -581,7 +581,7 @@ mod tests {
             DestinationUrlUnexpectedHost,
             DestinationSecretMissing,
             NoPreferredMicrophone,
-            MaxRecordingZero,
+            MaxRecordingOutOfRange,
             WorkDirNotWritable,
             WorkDirNetwork,
             WorkDirCloudSynced,
@@ -614,7 +614,7 @@ mod tests {
                 | Problem::DestinationUrlUnexpectedHost
                 | Problem::DestinationSecretMissing
                 | Problem::NoPreferredMicrophone
-                | Problem::MaxRecordingZero
+                | Problem::MaxRecordingOutOfRange
                 | Problem::WorkDirNotWritable
                 | Problem::WorkDirNetwork
                 | Problem::WorkDirCloudSynced

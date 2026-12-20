@@ -362,7 +362,7 @@ impl Controller {
             return;
         }
         let s = &self.settings;
-        let block = block_threshold(&s.disk.block, s.quality, s.max_recording_min);
+        let block = block_threshold(&s.disk.block, s.quality, s.recording_limit_min());
         match evaluate(free, s.disk.warn_bytes, block) {
             DiskStatus::Block => {
                 out.push(Effect::ShowDiskBlocked { free, block });

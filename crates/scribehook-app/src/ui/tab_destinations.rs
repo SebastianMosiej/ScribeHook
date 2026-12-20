@@ -7,9 +7,7 @@ use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui;
-use scribehook_core::destination::{
-    AuthMode, Destination, DestinationId, DestinationKind, TIMEOUT_SECS_RANGE,
-};
+use scribehook_core::destination::{AuthMode, Destination, DestinationId, DestinationKind};
 use scribehook_core::errors::{Stage, StageError};
 use scribehook_core::secrets::{SecretKey, SecretStore};
 use scribehook_core::settings::MainTab;
@@ -230,7 +228,7 @@ impl DestinationsTab {
                     .on_hover_text(i18n::t(lang, T::DestTimeoutHint));
                 ui.add(
                     egui::DragValue::new(&mut d.timeout_secs)
-                        .range(TIMEOUT_SECS_RANGE)
+                        .range(scribehook_core::limits::TIMEOUT_SECS)
                         .suffix(" s"),
                 )
                 .on_hover_text(i18n::t(lang, T::DestTimeoutHint));

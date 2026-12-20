@@ -12,6 +12,7 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// At least 20 s, longer than the 15 s connect timeout: a shorter wait could run out
 /// while still connecting, and that is told apart from a note that was sent only by the
 /// connect timeout firing first.
+/// (Also in [`crate::limits`], with the other settings' ranges.)
 pub const TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 20..=600;
 
 fn default_timeout_secs() -> u64 {
