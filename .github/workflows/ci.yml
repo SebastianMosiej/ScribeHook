@@ -51,3 +51,32 @@ jobs:
       # Tests that need a microphone, the desktop or Credential Manager are #[ignore]d.
       - name: Test
         run: cargo test --workspace --locked
+
+      # The app as a download on the run's page (.cargo/config.toml links the C runtime in).
+      - name: Build release
+        run: cargo build --release -p scribehook-app --locked
+
+      - name: Check the C runtime is linked in
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes('target/release/scribehook.exe')
+          $text = [Text.Encoding]::ASCII.GetString($bytes)
+          if ($text -match '(?i)vcruntime\d*\.dll|api-ms-win-crt-[a-z-]+') {
+            throw "scribehook.exe still needs $($Matches[0])"
+          }
+
+      - name: Package
+        id: package
+        shell: pwsh
+        run: |
+          $name = "ScribeHook-$($env:GITHUB_SHA.Substring(0, 7))-windows-x64"
+          New-Item -ItemType Directory -Path "dist/$name" | Out-Null
+          Copy-Item target/release/scribehook.exe, README.md -Destination "dist/$name"
+          "name=$name" >> $env:GITHUB_OUTPUT
+
+      - name: Upload
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/${{ steps.package.outputs.name }}/
+          if-no-files-found: error
