@@ -259,9 +259,8 @@ impl<H> Revalidator<H> {
     /// The first check is due at `now`, then every `every`.
     pub fn due_now(now: Instant, every: Duration) -> Self {
         Self {
-            running: None,
             next: now,
-            every,
+            ..Self::new(now, every)
         }
     }
 

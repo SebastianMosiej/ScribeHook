@@ -140,10 +140,11 @@ impl FsProbe for RealFsProbe {
     }
 }
 
-/// [`RealFsProbe`] that never waits for a share: a folder on one counts as writable
-/// without being asked. For checks on a thread that must not stall (the app's start,
-/// before the tray icon); an offline share would hold it for its network timeouts. A
-/// full check later reports what this one took on trust.
+/// [`RealFsProbe`] that does not wait for a share: a folder spelled as one counts as
+/// writable without being asked, and no path is resolved (a `subst` drive, a junction or
+/// a link to a share is not followed, so it is not seen as one; the writable probe of
+/// such a path may still wait). For the check at the app's start, before the tray icon;
+/// the full check on its own thread right after reports what this one took on trust.
 pub struct LocalOnlyProbe;
 
 impl FsProbe for LocalOnlyProbe {
@@ -151,12 +152,12 @@ impl FsProbe for LocalOnlyProbe {
         RealFsProbe.is_network(p)
     }
 
-    fn leads_to_network(&self, p: &Path) -> bool {
-        RealFsProbe.leads_to_network(p)
+    fn leads_to_network(&self, _: &Path) -> bool {
+        false
     }
 
     fn is_cloud_synced(&self, p: &Path) -> bool {
-        RealFsProbe.is_cloud_synced(p)
+        is_cloud_path(p, &|k| std::env::var(k).ok())
     }
 
     fn is_writable(&self, p: &Path) -> bool {

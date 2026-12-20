@@ -421,10 +421,10 @@ impl ControlLoop {
 
     /// Checks the volumes of the queue and the archive against the live settings. The
     /// result goes to the snapshot (the tray); the low-space reminder at most once a day.
-    /// An archive on a share is not asked: an offline one would hold this thread (the
-    /// shortcut and Stop) for its network timeouts.
     /// Never through the controller: it only acts on free space before a recording. A
-    /// block while recording is only shown: the recorder ends the recording itself.
+    /// block while recording is only shown: the recorder ends the recording itself. An
+    /// archive spelled as a share is not asked: an offline one would hold this thread
+    /// (the shortcut and Stop) for its network timeouts.
     fn check_disk(&mut self, now: Instant) {
         self.disk_schedule.checked(now);
         let s = self.controller.settings();

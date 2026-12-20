@@ -187,7 +187,7 @@ pub struct WindowView<'a> {
     pub jobs: &'a [JobRow],
     /// The queue moved but the settings were not written: Save stays available.
     pub unsaved_move: bool,
-    /// Free space on the queue's and the archive's volumes, as last checked.
+    /// Free space on the queue's and the archive's volumes (not a share), as last checked.
     pub disk: DiskStatus,
     /// The least free space behind `disk`, in bytes.
     pub disk_free: Option<u64>,

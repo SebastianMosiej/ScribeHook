@@ -122,7 +122,8 @@ pub struct UiSnapshot {
     pub devices: Vec<DeviceInfo>,
     /// A transcription test is recording (the microphone is in use; Record is disabled).
     pub testing: bool,
-    /// Free space on the volumes of the queue and the archive, as last checked.
+    /// Free space on the volumes of the queue and the archive (not one on a share), as
+    /// last checked.
     pub disk: DiskStatus,
     /// The least free space behind `disk`, in bytes (`None`: not read yet or unreadable).
     pub disk_free: Option<u64>,

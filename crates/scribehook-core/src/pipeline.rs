@@ -420,9 +420,8 @@ impl Worker {
     }
 
     /// Startup recovery; call once, before any recording starts. Returns the number of
-    /// queued jobs (Recorded + Transcribed). Delivered jobs that still wait for the
-    /// archive are not touched: call [`retry_archives`](Self::retry_archives) when an
-    /// archive on a share that is offline may hold the caller.
+    /// queued jobs (Recorded + Transcribed). Delivered jobs still waiting for the archive
+    /// are left to [`Worker::retry_archives`].
     pub fn resume(&mut self) -> io::Result<usize> {
         sweep_leftovers(self.deps.store.root());
         let loaded = self.deps.store.load_all()?;

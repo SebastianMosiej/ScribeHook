@@ -230,7 +230,7 @@ The user wants to try other automation platforms later (Zapier, Make, n8n, other
   - **Computed from the recording limit** – 2 × the worst case of a single job at the **current quality** (MB/min of the quality × limit in min × 2; at 30 min: ≈ 115 / 173 / 346 MB for 16 / 24 / 48 kHz), never below 200 MB (designer's call – a safety minimum for the system).
   - Below the block: a new recording does not start (a window with the information and an "Open working folder" button); a recording in progress is stopped automatically, saved and goes to the queue + notification.
 - Validation: the warning threshold must be greater than the (computed) block – otherwise an error in the combined list of settings problems. Settings show the computed block value live.
-- Checks: at startup, before each recording, every 30 s during recording, every 5 min while the queue is not empty; for each volume holding a working folder/archive.
+- Checks: at startup, before each recording, every 30 s during recording, every 5 min while the queue is not empty; for each volume holding a working folder/archive (an archive on a share is left out: an offline one would stall the checks).
 
 ### 6.8b UI language (user requirement)
 - All application texts (widget, tray menu, main window/settings, windows, notifications, error and validation messages) **in English and Polish**.
