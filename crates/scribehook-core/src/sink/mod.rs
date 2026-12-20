@@ -64,7 +64,10 @@ pub fn build_sink(d: &Destination, secrets: &dyn SecretStore) -> Result<Arc<dyn 
         DestinationKind::Generic
         | DestinationKind::Make
         | DestinationKind::Zapier
-        | DestinationKind::N8n => Ok(Arc::new(HttpSink::with_options(
+        | DestinationKind::N8n
+        | DestinationKind::Discord
+        | DestinationKind::Slack
+        | DestinationKind::Teams => Ok(Arc::new(HttpSink::with_options(
             url,
             d.payload_format,
             d.auth.clone(),

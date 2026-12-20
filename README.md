@@ -1,7 +1,8 @@
 # ScribeHook
 
 ScribeHook is a Windows tray app: a hotkey records a voice note, ElevenLabs transcribes
-it, and the transcript is POSTed to a webhook (Make, Zapier, n8n or any generic endpoint).
+it, and the transcript is POSTed to a webhook (Make, Zapier, n8n, a Discord, Slack or
+Microsoft Teams channel, or any generic endpoint).
 
 - `crates/scribehook-app`: the desktop app (`scribehook.exe`): tray, widget, settings.
 - `crates/scribehook-core`: recording, transcription, delivery, queue, settings, secrets.
@@ -32,8 +33,10 @@ order:
    connected preferred microphone, counting from the top; the level bar shows it hears you.
 2. **Transcription:** paste your ElevenLabs API key and pick the language and quality.
    **Test ElevenLabs** records a few seconds and shows the text; nothing is saved or sent.
-3. **Destinations:** choose the kind (Generic, Make, Zapier, n8n), paste the webhook URL
-   and, if you want signed requests, a secret (see below). **Test** sends a payload with
+3. **Destinations:** choose the kind (Generic, Make, Zapier, n8n, Discord, Slack,
+   Microsoft Teams), paste the webhook URL and, if you want signed requests, a secret
+   (see below). A Discord, Slack or Teams channel gets the text only, a Discord message
+   at most 2000 characters. **Test** sends a payload with
    `"test": true`.
    ScribeHook always sends POST: in n8n set the Webhook node's **HTTP Method** to POST
    (it defaults to GET, which answers 404). n8n's Test URL (`/webhook-test/`) takes one

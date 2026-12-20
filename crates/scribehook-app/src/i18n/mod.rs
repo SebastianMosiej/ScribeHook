@@ -263,6 +263,9 @@ pub fn destination_kind(
         K::Make => "Make",
         K::Zapier => "Zapier",
         K::N8n => "n8n",
+        K::Discord => "Discord",
+        K::Slack => "Slack",
+        K::Teams => "Microsoft Teams",
     }
 }
 

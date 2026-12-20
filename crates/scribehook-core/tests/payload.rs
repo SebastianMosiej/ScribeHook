@@ -1,7 +1,9 @@
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use scribehook_core::destination::{DestinationId, PayloadFormat};
 use scribehook_core::jobs::{Job, JobState, Transcript, UploadMode};
-use scribehook_core::payload::{Payload, TEST_TEXT, build_payload, encode, sign, test_payload};
+use scribehook_core::payload::{
+    DISCORD_MAX_CHARS, Payload, TEST_TEXT, build_payload, encode, sign, test_payload,
+};
 
 fn local(s: &str) -> DateTime<FixedOffset> {
     DateTime::parse_from_rfc3339(s).unwrap()
@@ -153,4 +155,52 @@ fn test_payload_has_test_flag_and_fresh_id() {
     let id = uuid::Uuid::parse_str(&a.id).unwrap();
     assert_eq!(id.get_version_num(), 7);
     assert!(serde_json::to_string(&a).unwrap().contains("\"test\":true"));
+}
+
+/// `p` with `text`, encoded as `format`, parsed back.
+fn chat(format: PayloadFormat, text: &str) -> serde_json::Value {
+    let mut p = payload();
+    p.text = text.into();
+    serde_json::from_slice(&encode(format, &p)).unwrap()
+}
+
+#[test]
+fn discord_gets_the_text_as_content_and_pings_nobody() {
+    let v = chat(PayloadFormat::DiscordV1, "Call @everyone at 5 ✓");
+    assert_eq!(v["content"], "Call @everyone at 5 ✓");
+    assert_eq!(v["allowed_mentions"]["parse"], serde_json::json!([]));
+}
+
+#[test]
+fn a_long_note_is_cut_to_fit_a_discord_message() {
+    let long = "ż".repeat(DISCORD_MAX_CHARS + 10);
+    let v = chat(PayloadFormat::DiscordV1, &long);
+    let content = v["content"].as_str().unwrap();
+    assert_eq!(content.chars().count(), DISCORD_MAX_CHARS);
+    assert!(content.ends_with('…'));
+    let fits = "ż".repeat(DISCORD_MAX_CHARS);
+    assert_eq!(
+        chat(PayloadFormat::DiscordV1, &fits)["content"],
+        fits.as_str()
+    );
+}
+
+#[test]
+fn slack_gets_the_text_with_its_markup_characters_escaped() {
+    let v = chat(PayloadFormat::SlackV1, "Tell <!channel> A&B > C");
+    assert_eq!(v["text"], "Tell &lt;!channel&gt; A&amp;B &gt; C");
+}
+
+#[test]
+fn teams_gets_the_text_in_an_adaptive_card() {
+    let v = chat(PayloadFormat::TeamsCardV1, "Notatka ✓");
+    assert_eq!(v["type"], "message");
+    let card = &v["attachments"][0];
+    assert_eq!(
+        card["contentType"],
+        "application/vnd.microsoft.card.adaptive"
+    );
+    assert_eq!(card["content"]["type"], "AdaptiveCard");
+    assert_eq!(card["content"]["body"][0]["text"], "Notatka ✓");
+    assert_eq!(card["content"]["body"][0]["wrap"], true);
 }

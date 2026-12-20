@@ -92,6 +92,10 @@ pub enum DestinationKind {
     Make,
     Zapier,
     N8n,
+    Discord,
+    Slack,
+    /// A Microsoft Teams workflow ("When a Teams webhook request is received").
+    Teams,
 }
 
 /// How a payload becomes the request body.
@@ -100,6 +104,15 @@ pub enum PayloadFormat {
     // Explicit: snake_case would give "scribe_hook_v1".
     #[serde(rename = "scribehook_v1")]
     ScribeHookV1,
+    /// A Discord message: the text as `content`, mentions off.
+    #[serde(rename = "discord_v1")]
+    DiscordV1,
+    /// A Slack message: the text as `text`.
+    #[serde(rename = "slack_v1")]
+    SlackV1,
+    /// A Teams message: the text in an Adaptive Card.
+    #[serde(rename = "teams_card_v1")]
+    TeamsCardV1,
 }
 
 /// `Hmac` applies only when the destination secret is set; `HeaderToken` requires one.
@@ -137,11 +150,14 @@ pub struct Preset {
 }
 
 impl DestinationKind {
-    pub const ALL: [DestinationKind; 4] = [
+    pub const ALL: [DestinationKind; 7] = [
         DestinationKind::Generic,
         DestinationKind::Make,
         DestinationKind::Zapier,
         DestinationKind::N8n,
+        DestinationKind::Discord,
+        DestinationKind::Slack,
+        DestinationKind::Teams,
     ];
 
     /// Stable lowercase name; identical to the serde name.
@@ -151,6 +167,9 @@ impl DestinationKind {
             DestinationKind::Make => "make",
             DestinationKind::Zapier => "zapier",
             DestinationKind::N8n => "n8n",
+            DestinationKind::Discord => "discord",
+            DestinationKind::Slack => "slack",
+            DestinationKind::Teams => "teams",
         }
     }
 
@@ -176,6 +195,22 @@ impl DestinationKind {
                 payload_format: PayloadFormat::ScribeHookV1,
                 auth: AuthMode::Hmac,
                 expected_hosts: &[],
+            },
+            // Chat webhooks: the secret is in the URL; they read no signature.
+            DestinationKind::Discord => Preset {
+                payload_format: PayloadFormat::DiscordV1,
+                auth: AuthMode::None,
+                expected_hosts: &["discord.com", "discordapp.com"],
+            },
+            DestinationKind::Slack => Preset {
+                payload_format: PayloadFormat::SlackV1,
+                auth: AuthMode::None,
+                expected_hosts: &["hooks.slack.com"],
+            },
+            DestinationKind::Teams => Preset {
+                payload_format: PayloadFormat::TeamsCardV1,
+                auth: AuthMode::None,
+                expected_hosts: &["logic.azure.com", "api.powerplatform.com"],
             },
         }
     }

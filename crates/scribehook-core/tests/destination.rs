@@ -40,7 +40,31 @@ fn presets_table() {
         (p.payload_format, p.auth, p.expected_hosts),
         (PayloadFormat::ScribeHookV1, AuthMode::Hmac, &[][..])
     );
-    assert_eq!(DestinationKind::ALL.len(), 4);
+    let chat = [
+        (
+            DestinationKind::Discord,
+            PayloadFormat::DiscordV1,
+            &["discord.com", "discordapp.com"][..],
+        ),
+        (
+            DestinationKind::Slack,
+            PayloadFormat::SlackV1,
+            &["hooks.slack.com"][..],
+        ),
+        (
+            DestinationKind::Teams,
+            PayloadFormat::TeamsCardV1,
+            &["logic.azure.com", "api.powerplatform.com"][..],
+        ),
+    ];
+    for (kind, format, hosts) in chat {
+        let p = kind.preset();
+        assert_eq!(
+            (p.payload_format, p.auth, p.expected_hosts),
+            (format, AuthMode::None, hosts)
+        );
+    }
+    assert_eq!(DestinationKind::ALL.len(), 7);
 }
 
 #[test]
@@ -194,16 +218,19 @@ fn variant_index(k: DestinationKind) -> usize {
         DestinationKind::Make => 1,
         DestinationKind::Zapier => 2,
         DestinationKind::N8n => 3,
+        DestinationKind::Discord => 4,
+        DestinationKind::Slack => 5,
+        DestinationKind::Teams => 6,
     }
 }
 
 #[test]
 fn all_lists_every_variant_exactly_once() {
-    let mut seen = [0; 4];
+    let mut seen = [0; 7];
     for k in DestinationKind::ALL {
         seen[variant_index(k)] += 1;
     }
-    assert_eq!(seen, [1; 4]);
+    assert_eq!(seen, [1; 7]);
 }
 
 #[test]
