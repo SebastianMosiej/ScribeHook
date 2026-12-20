@@ -97,6 +97,11 @@ impl Catalog for Pl {
             T::DestName => "Nazwa",
             T::DestKind => "Typ",
             T::WebhookUrl => "Adres URL webhooka",
+            T::DestTimeout => "Czekaj na odpowiedź",
+            T::DestTimeoutHint => {
+                "Jak długo wysyłka czeka na odpowiedź webhooka. Przepływ, który odpowiada dopiero po zakończeniu, może potrzebować kilku minut; bez odpowiedzi na czas notatka zostanie wysłana ponownie po 10 minutach."
+            }
+            T::MayHaveArrived => "brak odpowiedzi na czas; webhook mógł już ją przetworzyć",
             T::AuthModeLabel => "Uwierzytelnianie",
             T::AuthNone => "Brak",
             T::AuthHmac => "Podpis HMAC",

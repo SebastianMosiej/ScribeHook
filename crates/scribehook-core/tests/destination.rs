@@ -44,6 +44,26 @@ fn presets_table() {
 }
 
 #[test]
+fn a_destination_waits_30_seconds_unless_told_and_within_its_range() {
+    let mut d = Destination::from_preset(id("a"), DestinationKind::N8n, "a");
+    assert_eq!(d.timeout().as_secs(), 30);
+    d.timeout_secs = 300;
+    assert_eq!(d.timeout().as_secs(), 300);
+    d.timeout_secs = 0;
+    assert_eq!(d.timeout().as_secs(), *TIMEOUT_SECS_RANGE.start());
+    d.timeout_secs = 100_000;
+    assert_eq!(d.timeout().as_secs(), *TIMEOUT_SECS_RANGE.end());
+}
+
+#[test]
+fn a_destination_saved_before_the_wait_existed_waits_30_seconds() {
+    let json =
+        r#"{"id":"a","kind":"n8n","name":"a","payload_format":"scribehook_v1","auth":"none"}"#;
+    let d: Destination = serde_json::from_str(json).unwrap();
+    assert_eq!(d.timeout_secs, DEFAULT_TIMEOUT_SECS);
+}
+
+#[test]
 fn from_preset_copies_preset() {
     let d = Destination::from_preset(id("make-1"), DestinationKind::Make, "My Make");
     assert_eq!(d.id, id("make-1"));
@@ -149,12 +169,12 @@ fn destination_serde_is_stable() {
     let mut d = Destination::from_preset(id("make-1"), DestinationKind::Make, "Make");
     assert_eq!(
         serde_json::to_string(&d).unwrap(),
-        r#"{"id":"make-1","kind":"make","name":"Make","payload_format":"scribehook_v1","auth":"none"}"#
+        r#"{"id":"make-1","kind":"make","name":"Make","payload_format":"scribehook_v1","auth":"none","timeout_secs":30}"#
     );
     d.auth = AuthMode::HeaderToken {
         header: "x-make-apikey".into(),
     };
-    let json = r#"{"id":"make-1","kind":"make","name":"Make","payload_format":"scribehook_v1","auth":{"header_token":{"header":"x-make-apikey"}}}"#;
+    let json = r#"{"id":"make-1","kind":"make","name":"Make","payload_format":"scribehook_v1","auth":{"header_token":{"header":"x-make-apikey"}},"timeout_secs":30}"#;
     assert_eq!(serde_json::to_string(&d).unwrap(), json);
     assert_eq!(serde_json::from_str::<Destination>(json).unwrap(), d);
     assert_eq!(serde_json::to_string(&AuthMode::Hmac).unwrap(), "\"hmac\"");

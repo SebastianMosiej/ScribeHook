@@ -10,6 +10,12 @@ use std::time::Duration;
 /// The longest server-asked wait honoured: the longest step of the retry schedule.
 pub const MAX_RETRY_AFTER: Duration = crate::retry::TAIL;
 
+/// The detail of a delivery that was sent but got no answer in time.
+const NO_ANSWER: &str = "no answer";
+/// The wait before retrying a delivery that got no answer: the webhook may have run it
+/// (most do not deduplicate by `Idempotency-Key`), so it is not repeated soon.
+pub const NO_ANSWER_WAIT: Duration = Duration::from_secs(600);
+
 /// How a failure should be handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,6 +64,17 @@ impl StageError {
             detail: detail.into(),
             retry_after_secs: None,
         }
+    }
+
+    /// A delivery that was sent but got no answer in time: it may have arrived, so it is
+    /// retried only after [`NO_ANSWER_WAIT`].
+    pub fn no_answer() -> Self {
+        Self::retryable(Stage::Delivery, NO_ANSWER).with_retry_after(Some(NO_ANSWER_WAIT))
+    }
+
+    /// True for [`StageError::no_answer`]: the webhook may already have run.
+    pub fn may_have_arrived(&self) -> bool {
+        self.stage == Stage::Delivery && self.http_status.is_none() && self.detail == NO_ANSWER
     }
 
     /// The same error with the wait the server asked for.

@@ -79,6 +79,11 @@ impl Catalog for En {
             T::DestName => "Name",
             T::DestKind => "Type",
             T::WebhookUrl => "Webhook URL",
+            T::DestTimeout => "Wait for an answer",
+            T::DestTimeoutHint => {
+                "How long a delivery waits for the webhook to answer. A workflow that answers only when it finishes may need minutes; with no answer in time the note is sent again 10 minutes later."
+            }
+            T::MayHaveArrived => "no answer in time; the webhook may already have run it",
             T::AuthModeLabel => "Authentication",
             T::AuthNone => "None",
             T::AuthHmac => "HMAC signature",

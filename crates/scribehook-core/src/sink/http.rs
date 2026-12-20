@@ -9,11 +9,10 @@ use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use url::Url;
 
 use super::Sink;
-use crate::destination::{AuthMode, PayloadFormat};
+use crate::destination::{AuthMode, DEFAULT_TIMEOUT_SECS, PayloadFormat};
 use crate::errors::{Stage, StageError, classify_transport, retry_after, transport_kind};
 use crate::payload::{Payload, encode, sign};
 
-const TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 const DESTINATION_SERVICE: &str = "destination";
 
 const IDEMPOTENCY_KEY: &str = "idempotency-key";
@@ -94,15 +93,32 @@ impl HttpSink {
     /// Prefer [`super::build_sink`]: `new` defers all validation to `deliver`, which
     /// returns Config for an unusable URL, header name or token. Secret semantics: `Hmac`
     /// with `None` or an empty secret sends unsigned; `HeaderToken` requires a non-empty
-    /// secret. The client has a 15 s connect and 30 s total timeout and never follows
-    /// redirects.
+    /// secret. The client has a 15 s connect timeout, waits [`DEFAULT_TIMEOUT_SECS`] for
+    /// the answer and never follows redirects.
     pub fn new(url: String, format: PayloadFormat, auth: AuthMode, secret: Option<String>) -> Self {
+        Self::with_timeout(
+            url,
+            format,
+            auth,
+            secret,
+            Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+        )
+    }
+
+    /// [`HttpSink::new`] waiting `timeout` for the answer.
+    pub fn with_timeout(
+        url: String,
+        format: PayloadFormat,
+        auth: AuthMode,
+        secret: Option<String>,
+        timeout: Duration,
+    ) -> Self {
         Self {
             url: Url::parse(&url).ok(),
             format,
             auth,
             secret,
-            client: crate::http_client::build(Some(TOTAL_TIMEOUT), "destination"),
+            client: crate::http_client::build(Some(timeout), "destination"),
         }
     }
 
@@ -169,10 +185,13 @@ impl Sink for HttpSink {
 
         let resp = result.map_err(|e| {
             let e = e.without_url();
-            let class = classify_transport(&e);
             let kind = transport_kind(&e);
             tracing::warn!(host, kind, "destination delivery failed");
-            StageError::new(Stage::Delivery, class, None, kind)
+            // Connected and sent, then no answer in time: the webhook may be running it.
+            if e.is_timeout() && !e.is_connect() {
+                return StageError::no_answer();
+            }
+            StageError::new(Stage::Delivery, classify_transport(&e), None, kind)
         })?;
         let status = resp.status();
         if status.is_success() {

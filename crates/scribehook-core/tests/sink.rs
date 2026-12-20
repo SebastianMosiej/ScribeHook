@@ -5,7 +5,7 @@ use chrono::DateTime;
 use scribehook_core::destination::{
     AuthMode, Destination, DestinationId, DestinationKind, PayloadFormat,
 };
-use scribehook_core::errors::{ErrorClass, Stage};
+use scribehook_core::errors::{ErrorClass, NO_ANSWER_WAIT, Stage};
 use scribehook_core::payload::{Payload, encode, sign, test_payload};
 use scribehook_core::secrets::{MemoryStore, SecretError, SecretKey, SecretStore};
 use scribehook_core::settings::{self, Settings};
@@ -211,6 +211,40 @@ async fn a_wait_the_destination_asks_for_is_kept() {
     let e = sink.deliver(&payload()).await.unwrap_err();
     assert_eq!(e.class, ErrorClass::Retryable);
     assert_eq!(e.retry_after_secs, Some(300));
+}
+
+#[tokio::test]
+async fn a_delivery_with_no_answer_in_time_may_have_arrived_and_waits_long() {
+    let srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(5)))
+        .mount(&srv)
+        .await;
+    let sink = HttpSink::with_timeout(
+        srv.uri(),
+        PayloadFormat::ScribeHookV1,
+        AuthMode::None,
+        None,
+        std::time::Duration::from_millis(300),
+    );
+    let e = sink.deliver(&payload()).await.unwrap_err();
+    assert_eq!(e.class, ErrorClass::Retryable);
+    assert!(e.may_have_arrived());
+    assert_eq!(e.retry_after(), Some(NO_ANSWER_WAIT));
+    assert_eq!(
+        srv.received_requests().await.unwrap().len(),
+        1,
+        "it was sent"
+    );
+}
+
+#[tokio::test]
+async fn a_delivery_that_cannot_connect_has_not_arrived() {
+    let d = dest("t", DestinationKind::Generic, AuthMode::None);
+    // Nothing listens on port 9 (discard) here: the connection is refused.
+    let sink = build_sink(&d, &store(&d, "http://127.0.0.1:9/", None)).unwrap();
+    let e = sink.deliver(&payload()).await.unwrap_err();
+    assert!(!e.may_have_arrived());
 }
 
 #[tokio::test]

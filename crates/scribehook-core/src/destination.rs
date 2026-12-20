@@ -1,6 +1,19 @@
 //! Destination profiles: a webhook platform is data (a kind plus one preset row), not a code path.
 
+use std::ops::RangeInclusive;
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
+
+/// How long a delivery waits for the webhook's answer unless the destination says.
+pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
+/// The waits a destination may set: a workflow that answers only when it finishes (n8n
+/// "when last node finishes", a Make webhook response after an LLM step) can need minutes.
+pub const TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 5..=600;
+
+fn default_timeout_secs() -> u64 {
+    DEFAULT_TIMEOUT_SECS
+}
 
 /// Stable slug naming a destination, `^[a-z0-9][a-z0-9-]{0,31}$`.
 /// No `:` is allowed because the id is embedded in Credential Manager account names.
@@ -105,6 +118,9 @@ pub struct Destination {
     pub name: String,
     pub payload_format: PayloadFormat,
     pub auth: AuthMode,
+    /// Seconds to wait for the webhook's answer (kept in [`TIMEOUT_SECS_RANGE`] when used).
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: u64,
 }
 
 /// Defaults for a [`DestinationKind`]. `expected_hosts` are bare domains that also
@@ -185,7 +201,14 @@ impl Destination {
             name: name.to_owned(),
             payload_format: preset.payload_format,
             auth: preset.auth,
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
         }
+    }
+
+    /// How long a delivery waits for the answer.
+    pub fn timeout(&self) -> Duration {
+        let (low, high) = TIMEOUT_SECS_RANGE.into_inner();
+        Duration::from_secs(self.timeout_secs.clamp(low, high))
     }
 }
 

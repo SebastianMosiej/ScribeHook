@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui;
-use scribehook_core::destination::{AuthMode, Destination, DestinationId, DestinationKind};
+use scribehook_core::destination::{
+    AuthMode, Destination, DestinationId, DestinationKind, TIMEOUT_SECS_RANGE,
+};
 use scribehook_core::errors::{Stage, StageError};
 use scribehook_core::secrets::{SecretKey, SecretStore};
 use scribehook_core::settings::MainTab;
@@ -223,6 +225,15 @@ impl DestinationsTab {
                 edit_secret(&mut draft.secrets.urls, id, |f| {
                     secret_field(ui, "url", f, has_url, lang);
                 });
+                ui.end_row();
+                ui.label(i18n::t(lang, T::DestTimeout))
+                    .on_hover_text(i18n::t(lang, T::DestTimeoutHint));
+                ui.add(
+                    egui::DragValue::new(&mut d.timeout_secs)
+                        .range(TIMEOUT_SECS_RANGE)
+                        .suffix(" s"),
+                )
+                .on_hover_text(i18n::t(lang, T::DestTimeoutHint));
                 ui.end_row();
                 ui.label(i18n::t(lang, T::AuthModeLabel));
                 draw_auth_mode(ui, &mut d.auth, lang);

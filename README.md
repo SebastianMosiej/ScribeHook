@@ -130,6 +130,10 @@ Rejecting old timestamps (here five minutes) limits how long a captured request 
 replayed.
 Every note also carries `id` and an `Idempotency-Key` header with the same value: a note
 that is retried after a timeout may arrive twice, so skip an `id` you have already seen.
+A workflow that answers only when it has finished (n8n's "When last node finishes", a
+Make webhook response after a long step) can take longer than the 30 seconds a webhook
+gets by default: raise **Wait for an answer** on the **Webhooks** tab. With no answer in
+time the note is sent again only 10 minutes later.
 
 ## Uninstalling
 

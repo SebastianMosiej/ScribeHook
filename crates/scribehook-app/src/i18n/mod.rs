@@ -90,6 +90,7 @@ keys! {
     MicsHint, MicPrefer, MicMakeNeutral, MicBlock, MicUnblock, MoveUp, MoveDown, MicDisconnected,
     // Destinations tab
     KindGeneric, UnnamedDestination, DestActive, DestNewName, DestName, DestKind, WebhookUrl, AuthModeLabel,
+    DestTimeout, DestTimeoutHint, MayHaveArrived,
     AuthNone, AuthHmac, AuthHeaderToken, AuthHeaderName, SigningSecret, AuthToken, SetActive,
     ConfirmDeleteDestination, DeleteActiveRefused, SaveBeforeTest, TestSending, TestDelivered,
     HintN8nNotFound, HintWebhookNotFound, HintWebhookMethod, HintWebhookRefused, HintWebhookRedirect,
@@ -213,6 +214,7 @@ pub fn stage_error(lang: Lang, e: &StageError) -> String {
     let base = format!("{}: {}", c.stage(e.stage), c.error_class(e.class));
     match e.http_status {
         Some(status) => format!("{base} (HTTP {status})"),
+        None if e.may_have_arrived() => format!("{base} — {}", t(lang, T::MayHaveArrived)),
         None => base,
     }
 }
@@ -620,6 +622,17 @@ mod tests {
             }
         }
         assert!(audio_error(Lang::En, &all[1]).contains("0x88890004"));
+    }
+
+    #[test]
+    fn a_delivery_with_no_answer_says_it_may_have_arrived() {
+        use scribehook_core::errors::{Stage, StageError};
+        for lang in [Lang::En, Lang::Pl] {
+            let said = stage_error(lang, &StageError::no_answer());
+            assert!(said.contains(t(lang, T::MayHaveArrived)), "{said}");
+            let other = stage_error(lang, &StageError::retryable(Stage::Delivery, "timeout"));
+            assert!(!other.contains(t(lang, T::MayHaveArrived)), "{other}");
+        }
     }
 
     #[test]

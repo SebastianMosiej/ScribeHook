@@ -37,7 +37,7 @@ The user chose: **a single native Windows application in Rust** (instead of hard
 - Rust stable (installed: cargo 1.91). Windows x64. A single `.exe` file, no runtimes or external programs.
 - Reference microphone: any USB microphone; it must work with any input device.
 - API: `POST https://api.elevenlabs.io/v1/speech-to-text`, header `xi-api-key`, multipart (`model_id`, `file`, `file_format` = `pcm_s16le_16` | `other`, optionally `language_code`, `tag_audio_events`, `timestamps_granularity`).
-- Webhook: HTTP POST JSON UTF-8; success = 2xx.
+- Webhook: HTTP POST JSON UTF-8; success = 2xx. Each destination waits `timeout_secs` for the answer (30 s by default, 5–600 s, "Wait for an answer"). A delivery that was sent but got no answer in time may have run, so it is retried only after 10 min and the Status tab says it may have arrived. A `Retry-After` from either service is honoured (at least that wait, at most 1 h).
 - The default shortcut must not collide with shortcuts that other common tools (e.g. AutoHotkey scripts) tend to register; `Ctrl+Alt+R` was free in the spike, and the shortcut is configurable.
 
 ## 4. Approaches considered (user decision)

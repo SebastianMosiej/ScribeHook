@@ -64,11 +64,12 @@ pub fn build_sink(d: &Destination, secrets: &dyn SecretStore) -> Result<Arc<dyn 
         DestinationKind::Generic
         | DestinationKind::Make
         | DestinationKind::Zapier
-        | DestinationKind::N8n => Ok(Arc::new(HttpSink::new(
+        | DestinationKind::N8n => Ok(Arc::new(HttpSink::with_timeout(
             url,
             d.payload_format,
             d.auth.clone(),
             secret,
+            d.timeout(),
         ))),
     }
 }
