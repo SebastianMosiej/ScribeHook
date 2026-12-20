@@ -645,7 +645,7 @@ impl ControlLoop {
             let _ = reply.send(Ok(()));
             return;
         }
-        // The new folder's lock is taken first: one another process uses is refused
+        // The new folder's lock is taken first: a folder another process uses is refused
         // before anything moves.
         let store = match JobStore::open_locked(to) {
             Ok(s) => s,

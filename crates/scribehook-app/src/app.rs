@@ -336,7 +336,7 @@ pub fn run() -> i32 {
     // One store for the pipeline, one for the controller's new jobs, on the same root;
     // the controller's holds the folder's lock. An unusable configured folder falls
     // back to the default one; `validate` already lists the problem, so the window opens
-    // and shows it. One that another process uses is told as such.
+    // and shows it. A folder another process uses gets its own notice.
     let open_both =
         |dir: &Path| Ok::<_, std::io::Error>((JobStore::open(dir)?, JobStore::open_locked(dir)?));
     let stores = open_both(&settings.effective_work_dir()).or_else(|e| {
@@ -357,6 +357,9 @@ pub fn run() -> i32 {
                 in_use = is_work_dir_in_use(&e),
                 "default working folder unusable"
             );
+            // No window exists yet, and the notifier does not run: said in a message box.
+            let lang = i18n::resolve_ui(&settings.ui_language);
+            win::error_box(i18n::t(lang, T::NoWorkDir));
             return 1;
         }
     };

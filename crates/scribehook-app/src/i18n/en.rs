@@ -182,6 +182,9 @@ impl Catalog for En {
             T::WorkDirInUse => {
                 "Another ScribeHook (in another Windows account, or the developer tool) uses this folder; choose another one."
             }
+            T::NoWorkDir => {
+                "ScribeHook cannot start: neither the chosen working folder nor the default one can be used. Another ScribeHook (in another Windows account, or the developer tool) may be using it; the log has the details."
+            }
             T::UiLanguageLabel => "Language",
             T::ThemeLabel => "Theme",
             T::ThemeFollowSystem => "Follow Windows",
@@ -536,13 +539,13 @@ impl Catalog for En {
                 "Settings from a newer version",
                 "ScribeHook uses what it understands of them and does not change the file. Use the newer version to change settings.".into(),
             ),
-            Notice::WorkDirInUse => (
-                "Working folder in use",
-                "Another ScribeHook (in another Windows account, or the developer tool) uses the chosen working folder, so the default one is used for now. Nothing was moved.".into(),
-            ),
             Notice::WorkDirFallback => (
                 "Working folder unavailable",
                 "The chosen working folder cannot be used, so the default one is used for now. See the Storage tab.".into(),
+            ),
+            Notice::WorkDirInUse => (
+                "Working folder in use",
+                "Another ScribeHook (in another Windows account, or the developer tool) uses the chosen working folder, so the default one is used for now. Nothing was moved.".into(),
             ),
             Notice::Started { hotkey } => (
                 "ScribeHook is running",

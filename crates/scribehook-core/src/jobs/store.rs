@@ -57,29 +57,47 @@ struct WorkDirLock {
 
 impl WorkDirLock {
     /// Takes the lock of `root`, or [`WorkDirInUse`] when another process holds it. A
-    /// lock file left by a process that ended is free.
+    /// lock file left by a process that ended is free. A refusal is tried again for a
+    /// moment first: a virus scanner or a sync client may hold the file briefly, and a
+    /// file another process is just removing refuses access until it is gone.
     fn acquire(root: &Path) -> io::Result<Self> {
         use std::os::windows::fs::OpenOptionsExt;
         const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        const ERROR_ACCESS_DENIED: i32 = 5;
         const ERROR_SHARING_VIOLATION: i32 = 32;
+        const TRIES: u32 = 5;
+        const PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
         let path = root.join(LOCK_FILE);
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .attributes(FILE_ATTRIBUTE_HIDDEN)
-            .open(&path);
-        match file {
-            Ok(file) => Ok(Self {
-                file: Some(file),
-                path,
-            }),
-            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
-                Err(io::Error::other(WorkDirInUse))
+        let mut tries = 0;
+        loop {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0)
+                .attributes(FILE_ATTRIBUTE_HIDDEN)
+                .open(&path);
+            let e = match file {
+                Ok(file) => {
+                    return Ok(Self {
+                        file: Some(file),
+                        path,
+                    });
+                }
+                Err(e) => e,
+            };
+            let code = e.raw_os_error();
+            tries += 1;
+            let again = matches!(code, Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION));
+            if !again || tries == TRIES {
+                return Err(if code == Some(ERROR_SHARING_VIOLATION) {
+                    io::Error::other(WorkDirInUse)
+                } else {
+                    e
+                });
             }
-            Err(e) => Err(e),
+            std::thread::sleep(PAUSE);
         }
     }
 }

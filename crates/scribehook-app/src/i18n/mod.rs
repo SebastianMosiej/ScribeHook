@@ -152,7 +152,7 @@ keys! {
     WorkFolder, ArchiveFolder, Change, ArchiveEnabled, ArchiveMaxDays, ArchiveMaxEntries,
     NoLimitHint, DiskWarnBelow, BlockModeLabel, BlockFixed, BlockFromLimit,
     BlockComputed, MovingQueue, MoveAfterRecording, MoveFailed, WorkDirRejected,
-    WorkDirInUse,
+    WorkDirInUse, NoWorkDir,
     // General tab
     UiLanguageLabel, ThemeLabel, ThemeFollowSystem, ThemeFixed, ThemeForLight, ThemeForDark,
     HotkeyLabel, HotkeyPress, HotkeyHint, FailedReminder, GiveUpAfter,

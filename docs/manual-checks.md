@@ -41,7 +41,9 @@ audio capture, the pipeline or delivery. The desktop app has its own checklist i
   Remove it with `Remove-Item Env:RUST_LOG`.
 - Never run `run` while `record` is recording in the same data root: `run` would treat
   the live recording as a crashed one and repair, send and remove it while it is still
-  being written. Nothing locks the data root yet.
+  being written. Both now hold the folder's `.scribehook.lock`, so the second one is
+  refused ("the working folder is used by another ScribeHook process"), as is either
+  one while the app runs on that folder.
 - Ctrl+C in `run` exits between jobs; it does not interrupt a request that is already in
   flight.
 
@@ -294,7 +296,8 @@ Also check:
   pointing at the app's data folder → refused, the folder is used by another ScribeHook
   process; the app keeps working. With `scribehook-dev run` holding another folder,
   choosing that folder as the working folder → "Another ScribeHook … uses this folder",
-  nothing moves.
+  nothing moves. While the app runs, its working folder cannot be renamed or deleted
+  (the lock file is open); after it quits the lock file is gone.
 - **Job files a newer version wrote:** close the app with two notes queued; in one
   `job.json` set `"state": "maybe_delivered"`, in the other write `{ broken` → after a start
   the first shows as failed (Retry and Delete work) and the Status tab says that 1

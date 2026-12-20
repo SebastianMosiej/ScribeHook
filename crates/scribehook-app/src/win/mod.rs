@@ -19,10 +19,24 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SetForegroundWindow, SetWindowTextW, ShowWindow,
+    IsIconic, IsWindowVisible, MB_ICONERROR, MB_OK, MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowTextW, ShowWindow,
 };
 use windows::core::{BOOL, HSTRING};
+
+/// Shows `text` in a modal error box titled "ScribeHook" and waits for OK: for what the
+/// user must hear when no window or notice can say it (the app ends at the start).
+pub fn error_box(text: &str) {
+    // SAFETY: both strings live across the call; no owner window is passed.
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            &HSTRING::from("ScribeHook"),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
 
 /// A window handle that can cross threads. Win32 window calls such as `ShowWindow` may be
 /// made from any thread; across threads the call waits for the owning thread, so it
