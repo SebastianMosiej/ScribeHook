@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use reqwest::Body;
 use reqwest::multipart::{Form, Part};
-use reqwest::{Body, Client};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
@@ -75,8 +75,8 @@ impl fmt::Debug for ElevenLabsConfig {
 /// logged.
 pub struct ElevenLabs {
     cfg: ElevenLabsConfig,
-    /// `None` if the HTTP client could not be built (reported as a Config error).
-    client: Option<Client>,
+    /// The shared clients; each upload takes the one for the proxy settings in force.
+    http: HttpContext,
     /// Reads `Retry-After` dates.
     clock: Arc<dyn Clock>,
 }
@@ -101,7 +101,7 @@ impl ElevenLabs {
     pub fn with_http(cfg: ElevenLabsConfig, http: &HttpContext) -> Self {
         Self {
             cfg,
-            client: http.plain(),
+            http: http.clone(),
             clock: http.clock(),
         }
     }
@@ -190,7 +190,7 @@ impl Transcriber for ElevenLabs {
         if len == 0 {
             return Err(err(ErrorClass::Content, "empty audio"));
         }
-        let Some(client) = &self.client else {
+        let Some(client) = self.http.plain() else {
             return Err(err(ErrorClass::Config, "http client unavailable"));
         };
         // Without a key the service can only refuse, after the whole upload.

@@ -1,10 +1,12 @@
 //! The one place outbound HTTP clients are configured.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use reqwest::Client;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_ANY, RegGetValueW};
+use windows::core::HSTRING;
 
 use crate::clock::{Clock, SystemClock};
 use crate::errors::transport_kind;
@@ -12,28 +14,75 @@ use crate::sink::redirect_policy;
 
 /// What every HTTP adapter shares: one client (and connection pool) per redirect policy,
 /// configured here only (proxy, timeouts, keepalive), and the clock that signs and reads
-/// `Retry-After`. Cheap to clone. Each request sets its own total timeout.
+/// `Retry-After`. Cheap to clone; clones share the clients. Each request sets its own
+/// total timeout.
+///
+/// A client reads the system proxy when it is built, so the clients are built again when
+/// the proxy settings change (a laptop moving between an office with a proxy and home,
+/// a VPN setting or clearing one): every request asks for its client, and that looks.
 #[derive(Clone)]
 pub struct HttpContext {
+    clients: Arc<RwLock<Arc<Clients>>>,
+    clock: Arc<dyn Clock>,
+}
+
+/// The clients built for one set of proxy settings.
+struct Clients {
+    /// The proxy settings they were built with ([`proxy_settings`]).
+    proxy: Vec<u8>,
     /// Never follows a redirect (ElevenLabs, and webhooks by default).
     plain: Option<Client>,
     /// Follows redirects as [`redirect_policy`] allows without a secret header.
     follow: Option<Client>,
     /// Follows redirects as [`redirect_policy`] allows with a secret header.
     follow_with_secret: Option<Client>,
-    clock: Arc<dyn Clock>,
 }
 
-impl HttpContext {
-    /// Builds the clients; one that cannot be built is reported as a Config error by the
-    /// adapter that needs it.
-    pub fn new(clock: Arc<dyn Clock>) -> Self {
+impl Clients {
+    /// One that cannot be built is reported as a Config error by the adapter that needs it.
+    fn build(proxy: Vec<u8>) -> Self {
         Self {
+            proxy,
             plain: build(reqwest::redirect::Policy::none(), "plain"),
             follow: build(redirect_policy(true, false), "follow redirects"),
             follow_with_secret: build(redirect_policy(true, true), "follow redirects"),
+        }
+    }
+}
+
+impl HttpContext {
+    /// Builds the clients for the proxy settings in force.
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            clients: Arc::new(RwLock::new(Arc::new(Clients::build(proxy_settings())))),
             clock,
         }
+    }
+
+    /// The clients for the proxy settings in force now, built again if those changed.
+    fn current(&self) -> Arc<Clients> {
+        self.clients_for(proxy_settings())
+    }
+
+    /// The clients for `proxy`: the ones held when they were built for it, new ones
+    /// otherwise (kept for the next request).
+    fn clients_for(&self, proxy: Vec<u8>) -> Arc<Clients> {
+        // A poisoned lock still holds usable clients.
+        let held = self
+            .clients
+            .read()
+            .map_or_else(|p| p.into_inner().clone(), |c| c.clone());
+        if held.proxy == proxy {
+            return held;
+        }
+        let fresh = Arc::new(Clients::build(proxy));
+        // Never the settings themselves: a proxy address may hold a user name or password.
+        tracing::info!("proxy settings changed; HTTP clients rebuilt");
+        match self.clients.write() {
+            Ok(mut c) => *c = fresh.clone(),
+            Err(p) => *p.into_inner() = fresh.clone(),
+        }
+        fresh
     }
 
     /// With the wall clock.
@@ -43,16 +92,17 @@ impl HttpContext {
 
     /// The client that follows no redirect.
     pub(crate) fn plain(&self) -> Option<Client> {
-        self.plain.clone()
+        self.current().plain.clone()
     }
 
     /// The client for a delivery: `follow` redirects or not, `secret_header` when the
     /// request carries a token header (it then never goes to another host).
     pub(crate) fn delivery(&self, follow: bool, secret_header: bool) -> Option<Client> {
+        let c = self.current();
         match (follow, secret_header) {
-            (false, _) => self.plain.clone(),
-            (true, false) => self.follow.clone(),
-            (true, true) => self.follow_with_secret.clone(),
+            (false, _) => c.plain.clone(),
+            (true, false) => c.follow.clone(),
+            (true, true) => c.follow_with_secret.clone(),
         }
     }
 
@@ -65,6 +115,83 @@ impl HttpContext {
 impl fmt::Debug for HttpContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpContext").finish_non_exhaustive()
+    }
+}
+
+/// The Windows proxy settings of the user (and the proxy variables of the environment),
+/// as one value to compare: what a client reads when it is built. Unreadable values count
+/// as absent. A few registry reads; never logged.
+fn proxy_settings() -> Vec<u8> {
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    const VALUES: [&str; 4] = [
+        "ProxyEnable",
+        "ProxyServer",
+        "ProxyOverride",
+        "AutoConfigURL",
+    ];
+    const VARS: [&str; 8] = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ];
+    let key = HSTRING::from(KEY);
+    let mut out = Vec::new();
+    for name in VALUES {
+        out.extend(registry_value(&key, name));
+        out.push(0);
+    }
+    for var in VARS {
+        out.extend(
+            std::env::var_os(var)
+                .map(|v| v.into_encoded_bytes())
+                .unwrap_or_default(),
+        );
+        out.push(0);
+    }
+    out
+}
+
+/// The raw bytes of value `name` under `key` of the current user; empty when it is
+/// missing or unreadable.
+fn registry_value(key: &HSTRING, name: &str) -> Vec<u8> {
+    let name = HSTRING::from(name);
+    let mut size = 0u32;
+    // SAFETY: both strings are NUL-terminated and outlive the calls; the buffer is
+    // `size` bytes long, as the first call reported, and the second call writes at most
+    // that many and stores the count in `size`.
+    unsafe {
+        let asked = RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            &name,
+            RRF_RT_ANY,
+            None,
+            None,
+            Some(&mut size),
+        );
+        if asked.is_err() || size == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; size as usize];
+        let read = RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            &name,
+            RRF_RT_ANY,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        );
+        if read.is_err() {
+            return Vec::new();
+        }
+        buf.truncate(size as usize);
+        buf
     }
 }
 
@@ -104,5 +231,23 @@ fn build(redirects: reqwest::redirect::Policy, what: &'static str) -> Option<Cli
             );
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clients_are_built_again_only_when_the_proxy_settings_change() {
+        let http = HttpContext::system();
+        let shared = http.clone();
+        let first = http.clients_for(b"office".to_vec());
+        assert!(Arc::ptr_eq(&first, &shared.clients_for(b"office".to_vec())));
+        let home = shared.clients_for(b"home".to_vec());
+        assert!(!Arc::ptr_eq(&first, &home));
+        // Every clone sees the new clients.
+        assert!(Arc::ptr_eq(&home, &http.clients_for(b"home".to_vec())));
+        assert!(home.plain.is_some());
     }
 }

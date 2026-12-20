@@ -224,7 +224,8 @@ Each check gives the expected result after the arrow.
   - restart the computer with a note in the queue and no network → it is delivered after
     the start, once the network is back;
   - set a proxy in Windows settings (or `HTTPS_PROXY`) that the network requires → the
-    ElevenLabs test and a delivery go through it.
+    ElevenLabs test and a delivery go through it; turn the Windows proxy off again while
+    the app runs → the next request goes direct, without a restart.
 - **D16** ✅ Themes:
   - switch Windows between light and dark mode while the app runs, also with the main
     window hidden → the windows, widget and tray follow within about a second;

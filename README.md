@@ -65,7 +65,8 @@ Press **Save**. Settings take effect at once, without a restart.
 - The **Status** tab lists waiting and failed notes and why they failed.
 - Behind a proxy, ScribeHook uses the proxy set in Windows (Settings → Network → Proxy,
   a fixed address; a setup script is not read). The `HTTPS_PROXY` and `NO_PROXY`
-  environment variables override it.
+  environment variables override it. A change of the proxy (another network, a VPN)
+  applies to the next request, without a restart.
 
 ### Themes
 
