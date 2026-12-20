@@ -24,14 +24,24 @@ enum Script {
 }
 
 /// The script a character needs a fallback font for; `None` when egui's own fonts have
-/// it (Latin, Greek, Cyrillic, punctuation, symbols, emoji).
+/// it (Latin, Greek, Cyrillic, punctuation, symbols, emoji) or no font would help
+/// (combining marks, variation selectors, private use, the replacement character).
 fn script(c: char) -> Option<Script> {
     match u32::from(c) {
-        0..=0x024F | 0x0370..=0x052F | 0x1E00..=0x1FFF | 0x2000..=0x2BFF => None,
-        0x1F000.. => None,
-        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => Some(Script::Hangul),
+        0..=0x036F | 0x0370..=0x052F | 0x1E00..=0x1FFF | 0x2000..=0x2BFF => None,
+        0xE000..=0xF8FF | 0xFE00..=0xFE0F | 0xFFF0..=0xFFFF => None,
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF | 0xFFA0..=0xFFDF => {
+            Some(Script::Hangul)
+        }
         0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F => Some(Script::Kana),
-        0x3000..=0x303F | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF => Some(Script::Han),
+        0x3000..=0x303F
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xF900..=0xFAFF
+        | 0xFF00..=0xFF65
+        | 0xFFE0..=0xFFEF
+        | 0x20000..=0x3FFFF => Some(Script::Han),
+        0x1F000.. => None,
         0x0E00..=0x0E7F => Some(Script::Thai),
         0x0900..=0x0DFF => Some(Script::Indic),
         _ => Some(Script::Other),
@@ -121,7 +131,21 @@ mod tests {
 
     #[test]
     fn egui_s_own_scripts_need_no_fallback() {
-        for c in ['a', 'ż', 'Ω', 'Ж', '—', '✓', '😀', 'ệ'] {
+        let combining_acute = '\u{0301}';
+        let variation = '\u{FE0F}';
+        for c in [
+            'a',
+            'ż',
+            'Ω',
+            'Ж',
+            '—',
+            '✓',
+            '😀',
+            'ệ',
+            combining_acute,
+            variation,
+            '\u{FFFD}',
+        ] {
             assert_eq!(script(c), None, "{c}");
         }
     }
@@ -130,6 +154,12 @@ mod tests {
     fn other_scripts_are_told_apart() {
         assert_eq!(script('マ'), Some(Script::Kana));
         assert_eq!(script('麦'), Some(Script::Han));
+        assert_eq!(script('！'), Some(Script::Han), "fullwidth punctuation");
+        assert_eq!(
+            script('\u{20B9F}'),
+            Some(Script::Han),
+            "beyond the basic plane"
+        );
         assert_eq!(script('마'), Some(Script::Hangul));
         assert_eq!(script('ไ'), Some(Script::Thai));
         assert_eq!(script('म'), Some(Script::Indic));
