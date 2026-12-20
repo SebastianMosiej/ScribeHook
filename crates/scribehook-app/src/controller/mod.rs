@@ -118,9 +118,11 @@ pub enum Effect {
     /// Remove the current job's directory (discard or a failed start; the recorder emits
     /// no event on `Discard`).
     RemoveJob,
-    /// Open the missing-microphone window with the connected devices and their groups.
+    /// Open the missing-microphone window with the connected devices and their groups,
+    /// offering `same_name` (a device with a preferred microphone's name) to the user.
     ShowMissingMic {
         connected: Vec<(DeviceInfo, MicGroup)>,
+        same_name: Option<DeviceInfo>,
     },
     /// Bring the open missing-microphone window to the front (never a second one).
     FocusMissingMic,
@@ -385,8 +387,17 @@ impl Controller {
             out.push(Effect::CloseMissingMic);
         }
         match (&self.phase, selection) {
-            (RecPhase::Checking { .. }, Selection::NoPreferred { connected }) => {
-                out.push(Effect::ShowMissingMic { connected });
+            (
+                RecPhase::Checking { .. },
+                Selection::NoPreferred {
+                    connected,
+                    same_name,
+                },
+            ) => {
+                out.push(Effect::ShowMissingMic {
+                    connected,
+                    same_name,
+                });
                 self.missing_mic_open = true;
                 self.go_idle(out);
             }

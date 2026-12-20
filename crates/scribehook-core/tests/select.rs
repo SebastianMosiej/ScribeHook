@@ -51,7 +51,8 @@ fn blocked_never_used() {
     assert_eq!(
         select_device(&mics, &connected),
         Selection::NoPreferred {
-            connected: vec![(dev("A", "a"), MicGroup::Blocked)]
+            connected: vec![(dev("A", "a"), MicGroup::Blocked)],
+            same_name: None
         }
     );
 }
@@ -63,7 +64,8 @@ fn neutral_never_auto_used() {
     assert_eq!(
         select_device(&mics, &connected),
         Selection::NoPreferred {
-            connected: vec![(dev("A", "a"), MicGroup::Neutral)]
+            connected: vec![(dev("A", "a"), MicGroup::Neutral)],
+            same_name: None
         }
     );
 }
@@ -77,7 +79,8 @@ fn unknown_device_reported_neutral() {
             connected: vec![
                 (dev("Z", "z"), MicGroup::Neutral),
                 (dev("Y", "y"), MicGroup::Neutral)
-            ]
+            ],
+            same_name: None
         }
     );
 }
@@ -92,7 +95,8 @@ fn duplicate_entry_first_wins() {
     assert_eq!(
         select_device(&mics, &connected),
         Selection::NoPreferred {
-            connected: vec![(dev("A", "a"), MicGroup::Blocked)]
+            connected: vec![(dev("A", "a"), MicGroup::Blocked)],
+            same_name: None
         }
     );
 }
@@ -152,7 +156,7 @@ fn merge_appends_new_device_with_empty_name() {
 }
 
 #[test]
-fn a_preferred_headset_back_under_a_new_id_is_used() {
+fn a_device_with_a_preferred_name_is_offered_not_used() {
     let mics = [
         mic("A", "Headset", MicGroup::Preferred),
         mic("B", "Webcam", MicGroup::Neutral),
@@ -160,8 +164,23 @@ fn a_preferred_headset_back_under_a_new_id_is_used() {
     let connected = [dev("B", "Webcam"), dev("A2", "Headset")];
     assert_eq!(
         select_device(&mics, &connected),
-        Selection::Use(dev("A2", "Headset"))
+        Selection::NoPreferred {
+            connected: vec![
+                (dev("B", "Webcam"), MicGroup::Neutral),
+                (dev("A2", "Headset"), MicGroup::Neutral),
+            ],
+            same_name: Some(dev("A2", "Headset")),
+        }
     );
+    // Still offered once it is listed (Neutral), as `merge_known` lists it.
+    let listed = [
+        mic("A", "Headset", MicGroup::Preferred),
+        mic("A2", "Headset", MicGroup::Neutral),
+    ];
+    assert!(matches!(
+        select_device(&listed, &connected),
+        Selection::NoPreferred { same_name: Some(d), .. } if d.id == "A2"
+    ));
 }
 
 #[test]
@@ -178,22 +197,15 @@ fn a_connected_preferred_id_beats_a_name_match() {
 }
 
 #[test]
-fn a_name_shared_by_two_devices_matches_nothing() {
+fn a_name_shared_by_two_connected_devices_offers_nothing() {
     let mics = [mic("A", "Headset", MicGroup::Preferred)];
     let two = [dev("A2", "Headset"), dev("A3", "Headset")];
     assert!(matches!(
         select_device(&mics, &two),
-        Selection::NoPreferred { .. }
-    ));
-    // Nor when two entries carry the name.
-    let mics = [
-        mic("A", "Headset", MicGroup::Preferred),
-        mic("Z", "Headset", MicGroup::Neutral),
-    ];
-    let one = [dev("A2", "Headset")];
-    assert!(matches!(
-        select_device(&mics, &one),
-        Selection::NoPreferred { .. }
+        Selection::NoPreferred {
+            same_name: None,
+            ..
+        }
     ));
 }
 
@@ -203,16 +215,19 @@ fn a_device_known_under_its_own_id_keeps_its_group() {
         mic("A", "Headset", MicGroup::Preferred),
         mic("A2", "Other", MicGroup::Blocked),
     ];
-    // A2 now reports the same name, but it is known: it stays Blocked.
+    // A2 now reports the same name, but the user blocked it: it is not offered.
     let connected = [dev("A2", "Headset")];
     assert!(matches!(
         select_device(&mics, &connected),
-        Selection::NoPreferred { .. }
+        Selection::NoPreferred {
+            same_name: None,
+            ..
+        }
     ));
 }
 
 #[test]
-fn merge_puts_a_device_back_under_a_new_id_next_to_its_entry() {
+fn merge_lists_a_device_with_a_preferred_name_as_neutral() {
     let mut mics = vec![
         mic("A", "Headset", MicGroup::Preferred),
         mic("B", "Desk", MicGroup::Preferred),
@@ -225,8 +240,8 @@ fn merge_puts_a_device_back_under_a_new_id_next_to_its_entry() {
         mics,
         vec![
             mic("A", "Headset", MicGroup::Preferred),
-            mic("A2", "Headset", MicGroup::Preferred),
             mic("B", "Desk", MicGroup::Preferred),
+            mic("A2", "Headset", MicGroup::Neutral),
             mic("C", "c", MicGroup::Neutral),
         ]
     );
@@ -236,7 +251,10 @@ fn merge_puts_a_device_back_under_a_new_id_next_to_its_entry() {
 fn select_with_no_mics_and_no_devices() {
     assert_eq!(
         select_device(&[], &[]),
-        Selection::NoPreferred { connected: vec![] }
+        Selection::NoPreferred {
+            connected: vec![],
+            same_name: None
+        }
     );
 }
 

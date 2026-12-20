@@ -165,6 +165,7 @@ keys! {
     OpenLog, OpenWorkFolder, Open,
     // Dialog windows
     MissingMicTitle, MissingMicBody, ConnectedMicrophones, NoMicrophones, MicrophoneSettings,
+    MakePreferred,
     DiskBlockedTitle,
     // Notifications
     OpenArchive,
@@ -197,6 +198,8 @@ pub trait Catalog {
     fn jobs_of_deleted_destination(&self, n: usize) -> String;
     /// `n` (> 0) job folders could not be read: their notes stay on disk.
     fn unreadable_jobs(&self, n: usize) -> String;
+    /// The offer of `name`, a connected device with a preferred microphone's name.
+    fn same_name_offer(&self, name: &str) -> String;
     /// Decimal separator for [`format_bytes`].
     fn decimal_separator(&self) -> char;
     /// The question asked before `action`, counts filled in.
@@ -392,6 +395,12 @@ pub fn disk_blocked(lang: Lang, free: u64, block: u64) -> String {
 /// "Queue (N pending, M errors)".
 pub fn queue_summary(lang: Lang, pending: usize, failed: usize) -> String {
     catalog(lang).queue_summary(pending, failed)
+}
+
+/// The missing-microphone window's offer of `name`, a device with a preferred
+/// microphone's name.
+pub fn same_name_offer(lang: Lang, name: &str) -> String {
+    catalog(lang).same_name_offer(name)
 }
 
 /// `n` (> 0) job folders in the working folder could not be read.

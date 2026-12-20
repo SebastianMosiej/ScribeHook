@@ -38,10 +38,19 @@ pub fn record(ctx: &Ctx, seconds: u64) -> Result<ExitCode> {
     let connected = list_input_devices().map_err(|e| anyhow!("enumeration failed: {e}"))?;
     let device = match select_device(&s.microphones, &connected) {
         Selection::Use(d) => d,
-        Selection::NoPreferred { connected } => {
+        Selection::NoPreferred {
+            connected,
+            same_name,
+        } => {
             println!("no preferred microphone is connected; connected devices:");
             for (d, g) in &connected {
                 println!("{}\t{}", group_label(*g), d.name);
+            }
+            if let Some(d) = same_name {
+                println!(
+                    "\"{}\" has the name of a preferred microphone; if it is the same device, prefer it",
+                    d.name
+                );
             }
             println!("mark one with `devices prefer <index>`");
             return Ok(ExitCode::from(EXIT_NO_PREFERRED));

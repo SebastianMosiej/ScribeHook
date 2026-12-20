@@ -256,6 +256,7 @@ impl Catalog for Pl {
             T::ConnectedMicrophones => "Podłączone mikrofony",
             T::NoMicrophones => "Żaden mikrofon nie jest podłączony.",
             T::MicrophoneSettings => "Ustawienia mikrofonów",
+            T::MakePreferred => "Ustaw jako preferowany",
             T::DiskBlockedTitle => "Za mało wolnego miejsca",
             T::OpenArchive => "Otwórz archiwum",
             T::SecretSaved => "Zapisano; wpisz, aby zastąpić",
@@ -394,6 +395,12 @@ impl Catalog for Pl {
 
     fn queue_summary(&self, pending: usize, failed: usize) -> String {
         format!("Kolejka (oczekujące: {pending}, błędy: {failed})")
+    }
+
+    fn same_name_offer(&self, name: &str) -> String {
+        format!(
+            "„{name}” ma nazwę Twojego preferowanego mikrofonu. Jeśli to to samo urządzenie, ustaw je jako preferowane; tę nazwę często mają też inne urządzenia."
+        )
     }
 
     fn unreadable_jobs(&self, n: usize) -> String {

@@ -6,8 +6,8 @@ use windows::Win32::Foundation::E_FAIL;
 /// A capture endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
-    /// Stable WASAPI endpoint id, the identity key. A name is matched only to recognise a
-    /// known device back under a new id (`select::same_device_new_id`).
+    /// Stable WASAPI endpoint id, the identity key. A name only lets a device be offered
+    /// as a preferred one back under a new id (`select::same_name`).
     pub id: String,
     /// Friendly name, for display only. Empty when Windows could not provide it.
     pub name: String,

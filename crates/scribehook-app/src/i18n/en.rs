@@ -236,6 +236,7 @@ impl Catalog for En {
             T::ConnectedMicrophones => "Connected microphones",
             T::NoMicrophones => "No microphone is connected.",
             T::MicrophoneSettings => "Microphone settings",
+            T::MakePreferred => "Make it preferred",
             T::DiskBlockedTitle => "Not enough free space",
             T::OpenArchive => "Open archive",
             T::SecretSaved => "Saved; type to replace",
@@ -373,6 +374,12 @@ impl Catalog for En {
     fn queue_summary(&self, pending: usize, failed: usize) -> String {
         let noun = if failed == 1 { "error" } else { "errors" };
         format!("Queue ({pending} pending, {failed} {noun})")
+    }
+
+    fn same_name_offer(&self, name: &str) -> String {
+        format!(
+            "“{name}” has the name of your preferred microphone. If it is the same device, make it preferred; other devices often share this name."
+        )
     }
 
     fn unreadable_jobs(&self, n: usize) -> String {

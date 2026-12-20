@@ -247,7 +247,8 @@ fn no_preferred_shows_missing_mic_and_second_hotkey_focuses_it() {
     assert_eq!(
         c.handle(t, Input::DevicesListed(vec![other()])),
         vec![Effect::ShowMissingMic {
-            connected: vec![(other(), MicGroup::Neutral)]
+            connected: vec![(other(), MicGroup::Neutral)],
+            same_name: None,
         }]
     );
     assert_eq!(c.phase(), &RecPhase::Idle);

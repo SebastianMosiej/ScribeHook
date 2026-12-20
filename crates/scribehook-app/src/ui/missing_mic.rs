@@ -14,19 +14,30 @@ use crate::ui::widgets::SECTION_GAP;
 /// Logical size of the window.
 pub const SIZE: [f32; 2] = [440.0, 280.0];
 
+/// What the window shows: the connected microphones with their groups, and one that
+/// has the name of a preferred microphone, offered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingMic {
+    pub connected: Vec<(DeviceInfo, MicGroup)>,
+    pub same_name: Option<DeviceInfo>,
+}
+
 /// What the user chose.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MissingMicAction {
     /// Open the Microphones tab (and close this window).
     OpenSettings,
+    /// The offered device is the preferred microphone: make the endpoint with this id
+    /// Preferred in the settings draft and open the Microphones tab to save it.
+    MakePreferred(String),
     /// Close the window (Close, Esc or the title bar).
     Close,
 }
 
-/// Draws the window for the `connected` microphones (`short_names`: device names only).
+/// Draws the window for `mic` (`short_names`: device names only).
 pub fn draw(
     ui: &mut egui::Ui,
-    connected: &[(DeviceInfo, MicGroup)],
+    mic: &MissingMic,
     short_names: bool,
     lang: Lang,
     theme: &Theme,
@@ -35,7 +46,18 @@ pub fn draw(
     egui::CentralPanel::default().show(ui, |ui| {
         ui.label(i18n::t(lang, T::MissingMicBody));
         ui.add_space(SECTION_GAP);
+        if let Some(d) = &mic.same_name {
+            ui.label(i18n::same_name_offer(
+                lang,
+                mic_list::display_name(&d.name, short_names),
+            ));
+            if ui.button(i18n::t(lang, T::MakePreferred)).clicked() {
+                action = Some(MissingMicAction::MakePreferred(d.id.clone()));
+            }
+            ui.add_space(SECTION_GAP);
+        }
         ui.strong(i18n::t(lang, T::ConnectedMicrophones));
+        let connected = &mic.connected;
         if connected.is_empty() {
             ui.label(egui::RichText::new(i18n::t(lang, T::NoMicrophones)).color(theme.muted_text));
         }

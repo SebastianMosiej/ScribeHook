@@ -292,6 +292,11 @@ Also check:
   **Reset widget position** moves the widget to the corner, and it stays there after a
   restart; with a read-only `settings.json` no position is written (the log says so). A
   move within half a second before the process is killed is lost by design.
+- **A preferred headset in another port:** with a USB headset without a serial number
+  Preferred, move it to another port (or dock) and press the shortcut → nothing records;
+  the missing-microphone window names it as having the preferred microphone's name and
+  offers **Make it preferred**, which opens the Microphones tab with it Preferred and
+  unsaved; after Save the shortcut records from it.
 - **A working folder in use:** with the app running, `scribehook-dev run --data-root`
   pointing at the app's data folder → refused, the folder is used by another ScribeHook
   process; the app keeps working. With `scribehook-dev run` holding another folder,

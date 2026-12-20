@@ -85,7 +85,7 @@ The `Transcriber` and `Sink` traits are extension points for future features (lo
 ### 6.1 Recording
 - WASAPI shared-mode capture via the `wasapi` crate (direct access to the **stable device ID**).
 - **Microphone selection – three groups (user requirement):**
-  - **Preferred** – an ordered list; the first connected one from the list is used. Devices are matched by endpoint id. Only when no preferred id is connected is a device recognised by its name: a preferred entry whose device is absent, whose name no other entry has, and which exactly one connected, unknown device carries (Windows gives a USB headset without a serial number a new id in another port or dock). The Microphones tab then lists that device right after its entry, in its group.
+  - **Preferred** – an ordered list; the first connected one from the list is used. Devices are matched by endpoint id only. Windows gives a USB headset without a serial number a new id in another port or dock, so when no preferred id is connected and exactly one connected device the user has not grouped (Neutral) carries a missing preferred entry's name, the missing-microphone window offers it ("make it preferred"); it is never used or made Preferred unasked, as many different devices share a generic name. Accepting it marks it Preferred in the Microphones tab, unsaved until Save.
   - **Blocked** – never used, not even as a fallback.
   - **Neutral** – all the rest, including new/unknown devices.
   - Devices are remembered by ID (with the last known name, so that disconnected ones are visible in the settings list).

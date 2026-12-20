@@ -16,9 +16,9 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use eframe::egui;
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use scribehook_core::audio::capture::WasapiSource;
+use scribehook_core::audio::list_input_devices;
 use scribehook_core::audio::recorder::spawn_recorder;
 use scribehook_core::audio::watch::DeviceWatcher;
-use scribehook_core::audio::{DeviceInfo, list_input_devices};
 use scribehook_core::clock::SystemClock;
 use scribehook_core::disk::{self, DiskStatus};
 use scribehook_core::http_client::HttpContext;
@@ -57,7 +57,8 @@ use crate::ui::disk_blocked::{self, DiskBlockedAction};
 use crate::ui::draft::{self, ApplyError};
 use crate::ui::fonts::Fallbacks;
 use crate::ui::main_window::{MainWindow, WindowAction, WindowView};
-use crate::ui::missing_mic::{self, MissingMicAction};
+use crate::ui::mic_list;
+use crate::ui::missing_mic::{self, MissingMic, MissingMicAction};
 use crate::ui::quit::{self, QuitAsk};
 use crate::ui::tab_status::StatusAction;
 use crate::ui::widget;
@@ -503,7 +504,7 @@ struct App {
     /// A save of the draft, with the queue move it may wait for (folder check, move).
     save: SaveFlow<Receiver<bool>, Receiver<std::io::Result<()>>>,
     /// The missing-microphone window, while open: the connected devices and their groups.
-    missing_mic: Option<Dialog<Vec<(DeviceInfo, MicGroup)>>>,
+    missing_mic: Option<Dialog<MissingMic>>,
     /// The disk-blocked window, while open: free space and the block value.
     disk_blocked: Option<Dialog<(u64, u64)>>,
     /// The question before quitting, while it is shown.
@@ -989,6 +990,17 @@ impl App {
                     self.close_missing_mic();
                     self.open_main_window(Some(MainTab::Microphones));
                 }
+                Some(MissingMicAction::MakePreferred(id)) => {
+                    // Not saved here: the Microphones tab shows the change unsaved, and
+                    // the user confirms it with Save.
+                    mic_list::set_group(
+                        &mut self.main.draft.settings.microphones,
+                        &id,
+                        MicGroup::Preferred,
+                    );
+                    self.close_missing_mic();
+                    self.open_main_window(Some(MainTab::Microphones));
+                }
                 Some(MissingMicAction::Close) => self.close_missing_mic(),
                 None => {}
             }
@@ -1322,8 +1334,14 @@ impl App {
             }
             UiEvent::Effect(Effect::RepaintWidget) => ctx.request_repaint_of(widget_id()),
             UiEvent::Effect(Effect::OpenSettings { tab }) => self.open_main_window(Some(tab)),
-            UiEvent::Effect(Effect::ShowMissingMic { connected }) => {
-                self.missing_mic = Some(Dialog::new(connected));
+            UiEvent::Effect(Effect::ShowMissingMic {
+                connected,
+                same_name,
+            }) => {
+                self.missing_mic = Some(Dialog::new(MissingMic {
+                    connected,
+                    same_name,
+                }));
                 ctx.request_repaint();
             }
             UiEvent::Effect(Effect::FocusMissingMic) => {
