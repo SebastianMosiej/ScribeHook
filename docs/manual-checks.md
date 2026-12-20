@@ -263,6 +263,11 @@ Also check:
   queued; while it moves, press the shortcut a few times → nothing starts, then or after
   the move, each press shows a "Not recording" notice that the queue is moving, and the
   tray's Record item is greyed out; the next press after the move records normally.
+- **A recording that cannot be queued:** record a short note while another program holds
+  its `job.json` open without sharing (for example a PowerShell
+  `[IO.File]::Open(path, 'Open', 'Read', 'None')`) → after about 30 seconds a "Recording
+  not queued yet" notice; release the file → the note is queued within minutes, or at
+  the next start.
 - **Settings a newer version wrote:** close the app, set `"schema_version": 99` in
   `settings.json` → after a start, a notice says the settings come from a newer version,
   and Save shows that they are not overwritten; the file is unchanged. Put back `2`.

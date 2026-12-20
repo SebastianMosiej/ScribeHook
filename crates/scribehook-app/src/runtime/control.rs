@@ -63,6 +63,7 @@ struct Removal {
     /// When it is tried next.
     next: Instant,
 }
+
 /// The first wait before a recording whose completion failed (a save or repair error,
 /// such as a scanner holding `job.json`) is completed again; it doubles with each try,
 /// up to [`COMPLETE_RETRY_MAX`].
@@ -71,8 +72,9 @@ const COMPLETE_RETRY: Duration = Duration::from_secs(2);
 const COMPLETE_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 /// Tries before a recording is left to the next start (about an hour).
 const COMPLETE_TRIES: u32 = 20;
-/// Failed tries after which the user is told that a recording is not queued yet.
-const COMPLETE_TELL_AFTER: u32 = 3;
+/// Failed tries after which the user is told that a recording is not queued yet (about
+/// 30 seconds: a lock that clears sooner, such as a scanner's, says nothing).
+const COMPLETE_TELL_AFTER: u32 = 5;
 
 /// The wait after the `tries`th failed completion with an error of `kind`, or `None` to
 /// stop: an unreadable or too large recording (`InvalidData`, `InvalidInput`) cannot get
@@ -96,6 +98,7 @@ struct Completion {
     /// When it is tried next.
     next: Instant,
 }
+
 /// How often overdue failed jobs are counted again (they become overdue as time passes,
 /// with no queue change).
 const OVERDUE_EVERY: Duration = Duration::from_secs(60 * 60);

@@ -488,13 +488,13 @@ impl Catalog for En {
                 "Settings need attention",
                 "Nothing was recorded. The Status tab shows what to fix.".into(),
             ),
-            Notice::RecordingNotQueued => (
-                "Recording not queued yet",
-                "The recording is kept on disk but could not be added to the queue. It is queued at the next start at the latest.".into(),
-            ),
             Notice::QueueMoving => (
                 "Not recording",
                 "The queue is moving to the new working folder. Recording is possible again in a moment.".into(),
+            ),
+            Notice::RecordingNotQueued => (
+                "Recording not queued yet",
+                "The recording is kept on disk but could not be added to the queue. It is queued at the next start at the latest.".into(),
             ),
             Notice::SettingsRecovered => (
                 "Settings restored",
