@@ -214,12 +214,16 @@ Each check gives the expected result after the arrow.
   call. Before a start, create an empty folder `scribehook-test-check` in `%TEMP%` → it is
   gone after the start, and the log says "leftover test recordings deleted".
 - **D14** **Test** for each destination kind; switch the active destination with a note in
-  the queue → that note goes to the old destination.
+  the queue → that note goes to the old destination. For Discord, Slack and Microsoft
+  Teams: a note arrives as a channel message; on Discord a note longer than 2000
+  characters ends in "…", and a spoken "at everyone" pings nobody.
 - **D15** Network:
   - turn the network off, record a note → it waits in the queue; turn the network on →
     it is delivered without a restart;
   - restart the computer with a note in the queue and no network → it is delivered after
-    the start, once the network is back.
+    the start, once the network is back;
+  - set a proxy in Windows settings (or `HTTPS_PROXY`) that the network requires → the
+    ElevenLabs test and a delivery go through it.
 - **D16** ✅ Themes:
   - switch Windows between light and dark mode while the app runs, also with the main
     window hidden → the windows, widget and tray follow within about a second;
@@ -238,6 +242,21 @@ Also check:
   elsewhere, or another tab turns it back into Delete; a double-click on Delete leaves it
   open; Yes deletes the recording. The same for an archived note, Clear archive, Delete all
   failed, and Delete on the Webhooks tab (its question says how many queued recordings move).
+- **Wait for an answer:** point a webhook at one that answers only after 40 s, with the
+  wait at 30 s → the note fails with "may have arrived" and is retried after about 10
+  minutes; raise the wait to 60 s → the next note is delivered.
+- **Follow redirects:** a webhook that answers 302 to another host (a Google Apps Script
+  web app) → with the option off the note fails with the redirect hint and is not resent
+  on Save or a restart; with it on and **Retry**, it is delivered. A URL missing its
+  closing `/` or using `http://` (302 on the same host) still fails, with the same hint.
+- **Microphone names:** a device name in another script (rename one in Windows sound
+  settings to e.g. `마이크` or `マイク`) shows its characters, not boxes, in the
+  Microphones tab, the widget and the missing-microphone window. A long name is cut with
+  "…" and the level bars of all rows line up. Plug the preferred headset into another USB
+  port → it is still used and stays preferred.
+- **Folders behind a link:** a working folder on a `subst` drive or a junction that points
+  to a network share is refused like a share; a folder inside iCloud Drive, Box or another
+  sync client warns that it is synced; a folder named `Box` elsewhere does not.
 - **Moving the queue:** change the working folder to another disk with a few notes
   queued; while it moves, press the shortcut a few times → nothing starts, then or after
   the move; the next press after the move records normally.
