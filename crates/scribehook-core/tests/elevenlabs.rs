@@ -3,7 +3,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use scribehook_core::errors::{ErrorClass, Stage, StageError};
-use scribehook_core::jobs::{Transcript, UploadMode};
+use scribehook_core::jobs::Transcript;
 use scribehook_core::settings::Settings;
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use scribehook_core::transcribe::{AudioUpload, Transcriber};
@@ -32,10 +32,14 @@ fn client(server: &MockServer, language: &str) -> ElevenLabs {
     })
 }
 
-fn upload(path: PathBuf, mode: UploadMode) -> AudioUpload {
+/// The rate sent as bare samples, and one sent as the WAV file.
+const RAW_RATE: u32 = 16_000;
+const WAV_RATE: u32 = 48_000;
+
+fn upload(path: PathBuf, sample_rate: u32) -> AudioUpload {
     AudioUpload {
         path,
-        mode,
+        sample_rate,
         duration_ms: 1000,
     }
 }
@@ -77,7 +81,7 @@ async fn run_raw(server: &MockServer, language: &str) -> Result<Transcript, Stag
     let dir = tempfile::tempdir().unwrap();
     let wav = write_wav(dir.path(), 16_000);
     client(server, language)
-        .transcribe(&upload(wav, UploadMode::RawPcm16k))
+        .transcribe(&upload(wav, RAW_RATE))
         .await
 }
 
@@ -114,7 +118,7 @@ async fn wav_mode_sends_whole_file_with_other() {
     let wav = write_wav(dir.path(), 24_000);
     let whole = std::fs::read(&wav).unwrap();
     client(&server, "pl")
-        .transcribe(&upload(wav, UploadMode::WavFile))
+        .transcribe(&upload(wav, WAV_RATE))
         .await
         .unwrap();
     let reqs = server.received_requests().await.unwrap();
@@ -208,7 +212,7 @@ async fn empty_audio_is_content_without_network() {
     .finalize()
     .unwrap();
     let e = client(&server, "")
-        .transcribe(&upload(wav, UploadMode::RawPcm16k))
+        .transcribe(&upload(wav, RAW_RATE))
         .await
         .unwrap_err();
     assert_eq!(e.class, ErrorClass::Content);
@@ -221,7 +225,7 @@ async fn missing_file_is_content_without_network() {
     let server = MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let e = client(&server, "")
-        .transcribe(&upload(dir.path().join("missing.wav"), UploadMode::WavFile))
+        .transcribe(&upload(dir.path().join("missing.wav"), WAV_RATE))
         .await
         .unwrap_err();
     assert_eq!(e.class, ErrorClass::Content);
@@ -236,7 +240,7 @@ async fn non_wav_file_is_content() {
     let p = dir.path().join("audio.wav");
     std::fs::write(&p, b"this is not a wav file at all").unwrap();
     let e = client(&server, "")
-        .transcribe(&upload(p, UploadMode::RawPcm16k))
+        .transcribe(&upload(p, RAW_RATE))
         .await
         .unwrap_err();
     assert_eq!(e.class, ErrorClass::Content);
@@ -254,10 +258,7 @@ async fn connect_failure_is_retryable_without_url() {
         language: String::new(),
         tag_audio_events: false,
     });
-    let e = c
-        .transcribe(&upload(wav, UploadMode::RawPcm16k))
-        .await
-        .unwrap_err();
+    let e = c.transcribe(&upload(wav, RAW_RATE)).await.unwrap_err();
     assert_eq!(e.class, ErrorClass::Retryable);
     assert_eq!(e.http_status, None);
     assert!(!e.detail.contains("127.0.0.1"));

@@ -1,6 +1,5 @@
 mod common;
 
-use scribehook_core::jobs::UploadMode;
 use scribehook_core::logging::{default_filter, init_logging, init_logging_with, mask_url};
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use scribehook_core::transcribe::{AudioUpload, Transcriber};
@@ -61,7 +60,7 @@ async fn log_never_contains_secret() {
     let err = stt
         .transcribe(&AudioUpload {
             path: wav,
-            mode: UploadMode::WavFile,
+            sample_rate: 48_000,
             duration_ms: 10,
         })
         .await

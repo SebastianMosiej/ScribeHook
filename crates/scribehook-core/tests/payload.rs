@@ -1,6 +1,6 @@
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use scribehook_core::destination::{DestinationId, PayloadFormat};
-use scribehook_core::jobs::{Job, JobState, Transcript, UploadMode};
+use scribehook_core::jobs::{Job, JobState, Transcript};
 use scribehook_core::payload::{
     DISCORD_MAX_CHARS, Payload, TEST_TEXT, build_payload, encode, sign, test_payload,
 };
@@ -17,7 +17,6 @@ fn job(text: &str, duration_ms: u64, transcript: bool) -> Job {
         recorded_at_local: local("2026-12-18T10:00:00+01:00"),
         duration_ms,
         sample_rate: 16_000,
-        upload_mode: UploadMode::RawPcm16k,
         device_name: "mic".into(),
         attempts: 0,
         first_failure_at: None,

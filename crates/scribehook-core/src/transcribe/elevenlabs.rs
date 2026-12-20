@@ -19,7 +19,7 @@ use crate::errors::{
     ErrorClass, Stage, StageError, classify_io, classify_transport, retry_after, transport_kind,
 };
 use crate::http_client::HttpContext;
-use crate::jobs::{Transcript, UploadMode};
+use crate::jobs::Transcript;
 use crate::settings::Settings;
 
 /// The service's own address, used when the settings name none.
@@ -164,14 +164,16 @@ struct Response {
 #[async_trait]
 impl Transcriber for ElevenLabs {
     async fn transcribe(&self, a: &AudioUpload) -> Result<Transcript, StageError> {
-        let spec = match a.mode {
-            UploadMode::RawPcm16k => UploadSpec {
+        // 16 kHz is the one rate the service takes as bare samples (`pcm_s16le_16`),
+        // which skips its decoding; any other is sent as the WAV file.
+        let spec = match a.sample_rate {
+            16_000 => UploadSpec {
                 file_format: "pcm_s16le_16",
                 filename: "audio.pcm",
                 mime: None,
                 range: pcm_data_range(&a.path).map_err(|e| io_err(&e))?,
             },
-            UploadMode::WavFile => UploadSpec {
+            _ => UploadSpec {
                 file_format: "other",
                 filename: "audio.wav",
                 mime: Some("audio/wav"),

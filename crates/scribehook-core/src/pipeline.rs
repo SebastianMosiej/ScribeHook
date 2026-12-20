@@ -174,7 +174,7 @@ pub struct Worker {
 fn upload_for(store: &JobStore, job: &Job) -> AudioUpload {
     AudioUpload {
         path: store.audio_path(job.id),
-        mode: job.upload_mode,
+        sample_rate: job.sample_rate,
         duration_ms: job.duration_ms,
     }
 }

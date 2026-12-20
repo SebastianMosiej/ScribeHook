@@ -13,7 +13,6 @@ use crossbeam_channel::Sender;
 use scribehook_core::audio::AudioError;
 use scribehook_core::audio::recorder::{RecorderCommand, RecorderEvent};
 use scribehook_core::errors::{Stage, StageError};
-use scribehook_core::jobs::UploadMode;
 use scribehook_core::settings::Quality;
 use scribehook_core::transcribe::{AudioUpload, Transcriber};
 use tokio::sync::Notify;
@@ -195,7 +194,7 @@ impl TestRecording {
             .spawn(move || {
                 let upload = AudioUpload {
                     path,
-                    mode: UploadMode::for_quality(quality),
+                    sample_rate: quality.sample_rate(),
                     duration_ms,
                 };
                 let result = transcribe_or_cancel(&*transcriber, &upload, &cancelled);

@@ -1,6 +1,6 @@
 //! On-disk job store: `<root>\<id>\{job.json, audio.wav}`.
 
-use super::{AUDIO_FILE, JOB_FILE, Job, JobId, JobState, UploadMode};
+use super::{AUDIO_FILE, JOB_FILE, Job, JobId, JobState};
 use crate::destination::DestinationId;
 use crate::fs_atomic::write_atomic;
 use crate::fs_move::{move_dir, retire_source};
@@ -58,7 +58,6 @@ impl JobStore {
             recorded_at_local: local,
             duration_ms: 0,
             sample_rate: q.sample_rate(),
-            upload_mode: UploadMode::for_quality(q),
             device_name: device_name.to_owned(),
             attempts: 0,
             first_failure_at: None,

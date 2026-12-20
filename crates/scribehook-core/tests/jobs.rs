@@ -2,9 +2,7 @@ use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use scribehook_core::destination::DestinationId;
 use scribehook_core::errors::ErrorClass;
 use scribehook_core::jobs::store::JobStore;
-use scribehook_core::jobs::{
-    AUDIO_FILE, FailureClass, JOB_FILE, Job, JobState, Transcript, UploadMode,
-};
+use scribehook_core::jobs::{AUDIO_FILE, FailureClass, JOB_FILE, Job, JobState, Transcript};
 use scribehook_core::settings::Quality;
 
 fn t(secs: i64) -> DateTime<Utc> {
@@ -32,7 +30,6 @@ fn create_save_load_roundtrip() {
     let store = JobStore::open(dir.path()).unwrap();
     let mut j = make(&store, 0);
     assert_eq!(j.state, JobState::Recording);
-    assert_eq!(j.upload_mode, UploadMode::RawPcm16k);
     assert_eq!(j.sample_rate, 16_000);
     assert_eq!(j.attempts, 0);
     assert_eq!(j.destination_id, dest());
@@ -53,13 +50,12 @@ fn create_save_load_roundtrip() {
 }
 
 #[test]
-fn upload_mode_follows_quality() {
+fn sample_rate_follows_quality() {
     let dir = tempfile::tempdir().unwrap();
     let store = JobStore::open(dir.path()).unwrap();
     let j = store
         .create(t(0), local(t(0)), Quality::Khz48, "Mic", &dest())
         .unwrap();
-    assert_eq!(j.upload_mode, UploadMode::WavFile);
     assert_eq!(j.sample_rate, 48_000);
 }
 
@@ -221,13 +217,15 @@ fn simple_form_uuid_dir_is_ignored() {
 }
 
 #[test]
-fn upload_mode_for_quality() {
-    assert_eq!(
-        UploadMode::for_quality(Quality::Khz16),
-        UploadMode::RawPcm16k
-    );
-    assert_eq!(UploadMode::for_quality(Quality::Khz24), UploadMode::WavFile);
-    assert_eq!(UploadMode::for_quality(Quality::Khz48), UploadMode::WavFile);
+fn a_job_file_from_before_the_upload_mode_went_still_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = JobStore::open(dir.path()).unwrap();
+    let j = make(&store, 0);
+    let path = store.job_dir(j.id).join(JOB_FILE);
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    v["upload_mode"] = "raw_pcm16k".into();
+    std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+    assert_eq!(store.load_all().unwrap(), vec![j]);
 }
 
 #[cfg(windows)]

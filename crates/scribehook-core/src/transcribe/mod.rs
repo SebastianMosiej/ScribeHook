@@ -5,15 +5,16 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 
 use crate::errors::StageError;
-use crate::jobs::{Transcript, UploadMode};
+use crate::jobs::Transcript;
 
 pub mod elevenlabs;
 
-/// One recorded audio file to transcribe.
+/// One recorded audio file to transcribe: a mono 16-bit WAV file at `sample_rate`. How
+/// it is sent (the whole file, the bare samples) is the adapter's choice.
 #[derive(Debug, Clone)]
 pub struct AudioUpload {
     pub path: PathBuf,
-    pub mode: UploadMode,
+    pub sample_rate: u32,
     pub duration_ms: u64,
 }
 

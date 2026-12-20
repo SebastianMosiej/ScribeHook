@@ -7,7 +7,6 @@ pub use recording::complete_recording;
 
 use crate::destination::DestinationId;
 use crate::errors::{ErrorClass, StageError};
-use crate::settings::Quality;
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -52,25 +51,6 @@ impl FailureClass {
     }
 }
 
-/// How the audio is sent to the transcription service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UploadMode {
-    RawPcm16k,
-    WavFile,
-}
-
-impl UploadMode {
-    /// THE quality-to-upload-mode table.
-    pub fn for_quality(q: Quality) -> UploadMode {
-        match q {
-            Quality::Khz16 => UploadMode::RawPcm16k,
-            Quality::Khz24 => UploadMode::WavFile,
-            Quality::Khz48 => UploadMode::WavFile,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Transcript {
     pub text: String,
@@ -85,8 +65,10 @@ pub struct Job {
     pub created_at: DateTime<Utc>,
     pub recorded_at_local: DateTime<FixedOffset>,
     pub duration_ms: u64,
+    /// The rate of the job's audio, a mono 16-bit WAV file; each transcription adapter
+    /// picks its own upload format from it. (Older job files also hold an `upload_mode`,
+    /// which is ignored.)
     pub sample_rate: u32,
-    pub upload_mode: UploadMode,
     pub device_name: String,
     pub attempts: u32,
     /// The job's first failure in any stage; drives the Failed reminder.
