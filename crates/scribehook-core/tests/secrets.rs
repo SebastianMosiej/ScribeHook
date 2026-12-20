@@ -1,5 +1,6 @@
 use scribehook_core::destination::DestinationId;
 use scribehook_core::secrets::{KeyringStore, MemoryStore, SecretKey, SecretStore};
+use scribehook_core::settings::TranscriptionProvider;
 
 fn url_key() -> SecretKey {
     SecretKey::DestinationUrl(DestinationId::default_id())
@@ -35,7 +36,10 @@ fn empty_set_deletes() {
 
 #[test]
 fn account_names() {
-    assert_eq!(SecretKey::ElevenLabsApiKey.account(), "elevenlabs_api_key");
+    assert_eq!(
+        SecretKey::ApiKey(TranscriptionProvider::ElevenLabs).account(),
+        "elevenlabs_api_key"
+    );
     assert_eq!(url_key().account(), "destination:default:url");
     assert_eq!(secret_key().account(), "destination:default:secret");
 }
@@ -44,13 +48,21 @@ fn account_names() {
 fn set_through_dyn_trait_object() {
     let m = MemoryStore::new();
     let s: &dyn SecretStore = &m;
-    s.set(&SecretKey::ElevenLabsApiKey, "k").unwrap();
+    s.set(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs), "k")
+        .unwrap();
     assert_eq!(
-        s.get(&SecretKey::ElevenLabsApiKey).unwrap().as_deref(),
+        s.get(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs))
+            .unwrap()
+            .as_deref(),
         Some("k")
     );
-    s.set(&SecretKey::ElevenLabsApiKey, "").unwrap();
-    assert_eq!(s.get(&SecretKey::ElevenLabsApiKey).unwrap(), None);
+    s.set(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs), "")
+        .unwrap();
+    assert_eq!(
+        s.get(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs))
+            .unwrap(),
+        None
+    );
 }
 
 /// Touches the real Windows Credential Manager (service `ScribeHook-test`).

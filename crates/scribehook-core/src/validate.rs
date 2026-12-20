@@ -127,7 +127,7 @@ fn check_dir(fs: &dyn FsProbe, dir: &Path, codes: [Problem; 3], out: &mut Vec<Pr
 /// install has neither until the first recording and the first archived note).
 pub fn validate(s: &Settings, secrets: &dyn SecretStore, fs: &dyn FsProbe) -> Vec<Problem> {
     let mut out = Vec::new();
-    let api = read_secret(secrets, &SecretKey::ElevenLabsApiKey);
+    let api = read_secret(secrets, &SecretKey::ApiKey(s.transcription.provider));
     let active = s.destinations.iter().find(|d| d.id == s.active_destination);
     let url = active.map(|d| read_secret(secrets, &SecretKey::DestinationUrl(d.id.clone())));
     let token_secret = active
@@ -143,13 +143,13 @@ pub fn validate(s: &Settings, secrets: &dyn SecretStore, fs: &dyn FsProbe) -> Ve
     if matches!(api, Secret::Missing) {
         out.push(Problem::ApiKeyMissing);
     }
-    let language = s.transcription_language.trim();
+    let language = s.transcription.language.trim();
     let is_code =
         (2..=3).contains(&language.len()) && language.bytes().all(|b| b.is_ascii_lowercase());
     if !language.is_empty() && !is_code {
         out.push(Problem::TranscriptionLanguageInvalid);
     }
-    let base_url = s.transcription_base_url.trim();
+    let base_url = s.transcription.base_url.trim();
     let https =
         url::Url::parse(base_url).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some());
     if !base_url.is_empty() && !https {

@@ -1,7 +1,7 @@
 use scribehook_core::destination::{AuthMode, Destination, DestinationId, DestinationKind};
 use scribehook_core::paths::{FsProbe, default_archive_dir, default_work_dir};
 use scribehook_core::secrets::{MemoryStore, SecretError, SecretKey, SecretStore};
-use scribehook_core::settings::{BlockMode, MicEntry, MicGroup, Settings};
+use scribehook_core::settings::{BlockMode, MicEntry, MicGroup, Settings, TranscriptionProvider};
 use scribehook_core::validate::{Problem, Severity, has_errors, validate};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -50,7 +50,8 @@ fn url_key() -> SecretKey {
 
 fn store(url: &str) -> MemoryStore {
     let m = MemoryStore::new();
-    m.put(&SecretKey::ElevenLabsApiKey, "key").unwrap();
+    m.put(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs), "key")
+        .unwrap();
     m.put(&url_key(), url).unwrap();
     m
 }
@@ -97,7 +98,11 @@ fn complete_config_has_no_problems() {
 #[test]
 fn whitespace_only_secret_counts_as_missing() {
     let m = MemoryStore::new();
-    m.put(&SecretKey::ElevenLabsApiKey, "  \t").unwrap();
+    m.put(
+        &SecretKey::ApiKey(TranscriptionProvider::ElevenLabs),
+        "  \t",
+    )
+    .unwrap();
     m.put(&url_key(), " \n").unwrap();
     let p = validate(&good_settings(), &m, &FakeFs::default());
     assert_eq!(p, vec![Problem::ApiKeyMissing, Problem::WebhookUrlMissing]);
@@ -199,7 +204,7 @@ fn archive_both_limits_zero_warns() {
 fn a_transcription_address_must_be_https() {
     for bad in ["http://api.example.com", "api.example.com", "https://"] {
         let mut s = good_settings();
-        s.transcription_base_url = bad.into();
+        s.transcription.base_url = bad.into();
         let p = validate(&s, &store(HTTPS), &FakeFs::default());
         assert_eq!(p, vec![Problem::TranscriptionUrlInvalid], "{bad:?}");
     }
@@ -209,7 +214,7 @@ fn a_transcription_address_must_be_https() {
         " https://proxy.example.com/stt ",
     ] {
         let mut s = good_settings();
-        s.transcription_base_url = good.into();
+        s.transcription.base_url = good.into();
         assert!(
             validate(&s, &store(HTTPS), &FakeFs::default()).is_empty(),
             "{good:?}"
@@ -221,14 +226,14 @@ fn a_transcription_address_must_be_https() {
 fn a_transcription_language_that_is_not_a_code_is_an_error() {
     for bad in ["english", "PL", "p", "pl-PL", "p1"] {
         let mut s = good_settings();
-        s.transcription_language = bad.into();
+        s.transcription.language = bad.into();
         let p = validate(&s, &store(HTTPS), &FakeFs::default());
         assert_eq!(p, vec![Problem::TranscriptionLanguageInvalid], "{bad:?}");
     }
     // Empty detects the language; spaces around a code are trimmed before sending.
     for good in ["", "pl", "eng", " en "] {
         let mut s = good_settings();
-        s.transcription_language = good.into();
+        s.transcription.language = good.into();
         assert!(
             validate(&s, &store(HTTPS), &FakeFs::default()).is_empty(),
             "{good:?}"
@@ -328,7 +333,11 @@ fn problems_never_contain_secrets() {
         "http://user:hunter2@example.com/hook",
     ] {
         let m = store(url);
-        m.put(&SecretKey::ElevenLabsApiKey, "hunter2").unwrap();
+        m.put(
+            &SecretKey::ApiKey(TranscriptionProvider::ElevenLabs),
+            "hunter2",
+        )
+        .unwrap();
         let mut s = Settings::default();
         s.disk.warn_bytes = 1;
         let p = validate(&s, &m, &FakeFs::default());
@@ -412,7 +421,8 @@ fn with_dest(kind: DestinationKind, id: &str) -> Settings {
 
 fn store_for(id: &str, url: &str) -> MemoryStore {
     let m = MemoryStore::new();
-    m.put(&SecretKey::ElevenLabsApiKey, "key").unwrap();
+    m.put(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs), "key")
+        .unwrap();
     m.put(
         &SecretKey::DestinationUrl(DestinationId::new(id).unwrap()),
         url,

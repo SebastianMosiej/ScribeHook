@@ -4,12 +4,12 @@ use std::path::PathBuf;
 #[test]
 fn defaults_match_spec() {
     let s = Settings::default();
-    assert_eq!(s.schema_version, 1);
+    assert_eq!(s.schema_version, SCHEMA_VERSION);
     assert_eq!(s.hotkey, "Ctrl+Alt+R");
-    assert_eq!(s.transcription_language, "", "detected per note");
-    assert_eq!(s.model_id, "scribe_v1");
+    assert_eq!(s.transcription.language, "", "detected per note");
+    assert_eq!(s.transcription.model, "scribe_v1");
     assert_eq!(s.source, "windows-scribehook");
-    assert!(!s.tag_audio_events);
+    assert!(!s.transcription.tag_audio_events);
     assert_eq!(s.quality, Quality::Khz16);
     assert_eq!(s.max_recording_min, 30);
     assert!(s.archive.enabled);
@@ -337,4 +337,36 @@ fn the_give_up_window_is_held_to_its_range() {
     assert_eq!(hours(0), 1, "never at once");
     assert_eq!(hours(6), 6);
     assert_eq!(hours(100_000), 168, "never endless");
+}
+
+#[test]
+fn a_first_version_file_moves_its_transcription_settings_into_their_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(
+        &path,
+        r#"{"schema_version":1,"model_id":"scribe_x","transcription_language":"de","tag_audio_events":true,"hotkey":"F13"}"#,
+    )
+    .unwrap();
+    let loaded = read(&path).unwrap();
+    assert!(loaded.skipped.is_empty() && loaded.newer.is_none());
+    let s = loaded.settings;
+    assert_eq!(s.schema_version, 2);
+    assert_eq!(s.hotkey, "F13");
+    assert_eq!(
+        s.transcription,
+        TranscriptionSettings {
+            provider: TranscriptionProvider::ElevenLabs,
+            model: "scribe_x".into(),
+            language: "de".into(),
+            base_url: String::new(),
+            tag_audio_events: true,
+        }
+    );
+    let saved = serde_json::to_value(&s).unwrap();
+    assert_eq!(saved["transcription"]["provider"], "elevenlabs");
+    assert!(
+        saved.get("model_id").is_none(),
+        "nothing left at the top level"
+    );
 }

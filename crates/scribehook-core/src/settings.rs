@@ -113,6 +113,46 @@ impl ArchiveSettings {
     }
 }
 
+/// A speech-to-text service. A new one is a variant here, an arm in
+/// [`crate::transcribe::build_transcriber`] and its secret's names in
+/// [`crate::secrets::SecretKey`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TranscriptionProvider {
+    /// ElevenLabs Scribe.
+    #[default]
+    #[serde(rename = "elevenlabs")]
+    ElevenLabs,
+}
+
+/// The speech-to-text service and how to use it. The fields mean the same for every
+/// service; each adapter maps them to its own API.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(default)]
+pub struct TranscriptionSettings {
+    pub provider: TranscriptionProvider,
+    /// The service's model id.
+    pub model: String,
+    /// The language as a 2- or 3-letter code; empty: the service detects it per note.
+    pub language: String,
+    /// The service's address; empty: its own. Another one serves EU data residency or
+    /// a proxy.
+    pub base_url: String,
+    /// Tag non-speech audio such as laughter, where the service can.
+    pub tag_audio_events: bool,
+}
+
+impl Default for TranscriptionSettings {
+    fn default() -> Self {
+        Self {
+            provider: TranscriptionProvider::default(),
+            model: "scribe_v1".into(),
+            language: String::new(),
+            base_url: String::new(),
+            tag_audio_events: false,
+        }
+    }
+}
+
 /// The UI language: a BCP-47 tag (`"en"`, `"pl"`) or `"system"` (the Windows UI
 /// language). Any tag is kept as written, so a language a newer version added survives a
 /// downgrade and a save (shown in English meanwhile). Which tags have a translation is
@@ -258,13 +298,9 @@ pub struct Settings {
     pub schema_version: u32,
     pub hotkey: String,
     pub microphones: Vec<MicEntry>,
-    pub transcription_language: String,
-    pub model_id: String,
-    /// The transcription service's address; empty: the service's own
-    /// (`https://api.elevenlabs.io`). Another one serves EU data residency or a proxy.
-    pub transcription_base_url: String,
+    /// The speech-to-text service and how to use it.
+    pub transcription: TranscriptionSettings,
     pub source: String,
-    pub tag_audio_events: bool,
     pub quality: Quality,
     pub max_recording_min: u32,
     pub work_dir: Option<PathBuf>,
@@ -310,12 +346,8 @@ impl Default for Settings {
             schema_version: SCHEMA_VERSION,
             hotkey: "Ctrl+Alt+R".into(),
             microphones: Vec::new(),
-            // Empty: ElevenLabs detects the language of each note.
-            transcription_language: String::new(),
-            model_id: "scribe_v1".into(),
-            transcription_base_url: String::new(),
+            transcription: TranscriptionSettings::default(),
             source: "windows-scribehook".into(),
-            tag_audio_events: false,
             quality: Quality::default(),
             max_recording_min: 30,
             work_dir: None,
@@ -358,12 +390,41 @@ impl Settings {
 
 /// The settings schema this build writes. A file with a higher `schema_version` was
 /// written by a newer build: it is read as far as understood and never saved over.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
-/// Upgrades older settings documents to the current schema (v1 is the identity). A
-/// future schema change adds a step here, keyed on the document's `schema_version`.
-fn migrate(value: serde_json::Value) -> serde_json::Value {
+/// Upgrades older settings documents to the current schema, one step per version,
+/// keyed on the document's `schema_version`.
+fn migrate(mut value: serde_json::Value) -> serde_json::Value {
+    let version = value
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    if version < 2 {
+        transcription_into_its_block(&mut value);
+    }
     value
+}
+
+/// v1 to v2: the ElevenLabs fields at the top level move into `transcription`.
+fn transcription_into_its_block(value: &mut serde_json::Value) {
+    let Some(doc) = value.as_object_mut() else {
+        return;
+    };
+    let mut block = serde_json::Map::new();
+    for (old, new) in [
+        ("model_id", "model"),
+        ("transcription_language", "language"),
+        ("tag_audio_events", "tag_audio_events"),
+        ("transcription_base_url", "base_url"),
+    ] {
+        if let Some(v) = doc.remove(old) {
+            block.insert(new.to_owned(), v);
+        }
+    }
+    if !block.is_empty() && !doc.contains_key("transcription") {
+        doc.insert("transcription".to_owned(), block.into());
+    }
+    doc.insert("schema_version".to_owned(), 2.into());
 }
 
 /// What a settings file held, as far as this build understands it.

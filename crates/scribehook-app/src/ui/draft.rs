@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use scribehook_core::destination::DestinationId;
 use scribehook_core::secrets::{SecretError, SecretKey, SecretStore};
-use scribehook_core::settings::{self, Settings, SettingsError};
+use scribehook_core::settings::{self, Settings, SettingsError, TranscriptionProvider};
 use zeroize::Zeroizing;
 
 /// A pending change to one secret.
@@ -38,7 +38,7 @@ impl std::fmt::Debug for SecretField {
 /// Every secret edit of the draft.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SecretEdits {
-    /// The ElevenLabs API key.
+    /// The API key of the transcription service the draft names.
     pub api_key: SecretField,
     /// Webhook URLs, by destination.
     pub urls: BTreeMap<DestinationId, SecretField>,
@@ -49,21 +49,27 @@ pub struct SecretEdits {
 impl SecretEdits {
     /// No secret changes.
     pub fn is_empty(&self) -> bool {
-        self.changes().next().is_none()
+        // Whose key it is does not change whether it changed.
+        self.changes(TranscriptionProvider::default())
+            .next()
+            .is_none()
     }
 
     /// The pending change for `key`, if any.
     pub fn get(&self, key: &SecretKey) -> Option<&SecretField> {
         match key {
-            SecretKey::ElevenLabsApiKey => Some(&self.api_key),
+            SecretKey::ApiKey(_) => Some(&self.api_key),
             SecretKey::DestinationUrl(id) => self.urls.get(id),
             SecretKey::DestinationSecret(id) => self.auth.get(id),
         }
     }
 
-    /// Each changed secret with its store key.
-    fn changes(&self) -> impl Iterator<Item = (SecretKey, &SecretField)> {
-        let api = std::iter::once((SecretKey::ElevenLabsApiKey, &self.api_key));
+    /// Each changed secret with its store key; the API key is `provider`'s.
+    fn changes(
+        &self,
+        provider: TranscriptionProvider,
+    ) -> impl Iterator<Item = (SecretKey, &SecretField)> {
+        let api = std::iter::once((SecretKey::ApiKey(provider), &self.api_key));
         let urls = self
             .urls
             .iter()
@@ -206,13 +212,14 @@ pub fn apply(draft: &Draft, store: &dyn SecretStore, path: &Path) -> Result<Appl
         SecretField::Clear => true,
         SecretField::Unchanged => false,
     };
-    for (key, field) in draft.secrets.changes().filter(|(_, f)| !removes(f)) {
+    let provider = draft.settings.transcription.provider;
+    for (key, field) in draft.secrets.changes(provider).filter(|(_, f)| !removes(f)) {
         if let SecretField::Set(v) = field {
             store.put(&key, v).map_err(ApplyError::Secret)?;
         }
     }
     settings::save(path, &draft.settings).map_err(ApplyError::Settings)?;
-    for (key, _) in draft.secrets.changes().filter(|(_, f)| removes(f)) {
+    for (key, _) in draft.secrets.changes(provider).filter(|(_, f)| removes(f)) {
         store.delete(&key).map_err(ApplyError::Cleanup)?;
     }
     Ok(changes(draft))
@@ -222,17 +229,14 @@ pub fn apply(draft: &Draft, store: &dyn SecretStore, path: &Path) -> Result<Appl
 pub fn changes(draft: &Draft) -> Applied {
     let (old, new, secrets) = (&draft.base, &draft.settings, &draft.secrets);
     let destination_secrets = secrets
-        .changes()
-        .any(|(k, _)| k != SecretKey::ElevenLabsApiKey);
+        .changes(new.transcription.provider)
+        .any(|(k, _)| !matches!(k, SecretKey::ApiKey(_)));
     Applied {
         hotkey: old.hotkey != new.hotkey,
         language: old.ui_language != new.ui_language,
         microphones: old.microphones != new.microphones,
-        transcription: old.transcription_language != new.transcription_language
-            || old.model_id != new.model_id
-            || old.transcription_base_url != new.transcription_base_url
+        transcription: old.transcription != new.transcription
             || old.source != new.source
-            || old.tag_audio_events != new.tag_audio_events
             || secrets.api_key != SecretField::Unchanged,
         destinations: old.destinations != new.destinations
             || old.active_destination != new.active_destination
@@ -403,7 +407,10 @@ mod tests {
         d.secrets.auth.insert(id(), SecretField::Clear);
         apply(&d, &store, &path).unwrap();
         assert_eq!(
-            store.get(&SecretKey::ElevenLabsApiKey).unwrap().as_deref(),
+            store
+                .get(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs))
+                .unwrap()
+                .as_deref(),
             Some("key-1")
         );
         assert_eq!(
@@ -461,7 +468,7 @@ mod tests {
         let mut d = Draft::new(Settings::default());
         assert_eq!(changes(&d), Applied::default());
         d.settings.hotkey = "Ctrl+Alt+F9".into();
-        d.settings.model_id = "other".into();
+        d.settings.transcription.model = "other".into();
         d.settings.autostart = !d.settings.autostart;
         assert_eq!(
             changes(&d),
@@ -501,14 +508,21 @@ mod tests {
     #[test]
     fn draft_view_sees_unsaved_secrets() {
         let store = Arc::new(MemoryStore::new());
-        store.put(&SecretKey::ElevenLabsApiKey, "saved").unwrap();
+        store
+            .put(
+                &SecretKey::ApiKey(TranscriptionProvider::ElevenLabs),
+                "saved",
+            )
+            .unwrap();
         store.put(&SecretKey::DestinationSecret(id()), "s").unwrap();
         let mut edits = SecretEdits::default();
         edits.urls.insert(id(), set("https://example.invalid/hook"));
         edits.auth.insert(id(), SecretField::Clear);
         let view = DraftSecretView::new(store, edits);
         assert_eq!(
-            view.get(&SecretKey::ElevenLabsApiKey).unwrap().as_deref(),
+            view.get(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs))
+                .unwrap()
+                .as_deref(),
             Some("saved")
         );
         assert!(
@@ -518,7 +532,8 @@ mod tests {
         );
         assert_eq!(view.get(&SecretKey::DestinationSecret(id())).unwrap(), None);
         assert!(
-            view.put(&SecretKey::ElevenLabsApiKey, "x").is_err(),
+            view.put(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs), "x")
+                .is_err(),
             "read-only"
         );
     }
@@ -527,11 +542,18 @@ mod tests {
     fn empty_value_deletes_the_secret() {
         let dir = tempfile::tempdir().unwrap();
         let store = MemoryStore::new();
-        store.put(&SecretKey::ElevenLabsApiKey, "old").unwrap();
+        store
+            .put(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs), "old")
+            .unwrap();
         let mut d = Draft::new(Settings::default());
         d.secrets.api_key = set("");
         apply(&d, &store, &dir.path().join("settings.json")).unwrap();
-        assert_eq!(store.get(&SecretKey::ElevenLabsApiKey).unwrap(), None);
+        assert_eq!(
+            store
+                .get(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs))
+                .unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -554,7 +576,10 @@ mod tests {
             "the saved settings may still need it"
         );
         assert_eq!(
-            store.get(&SecretKey::ElevenLabsApiKey).unwrap().as_deref(),
+            store
+                .get(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs))
+                .unwrap()
+                .as_deref(),
             Some("new")
         );
     }

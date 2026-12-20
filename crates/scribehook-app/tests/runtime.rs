@@ -654,7 +654,7 @@ fn test_recording_deleted_when_elevenlabs_refuses_the_key() {
     });
     let config = ElevenLabsConfig {
         base_url: server.uri(),
-        ..ElevenLabsConfig::from_settings(&Settings::default(), "test-key".into())
+        ..ElevenLabsConfig::from_settings(&Settings::default().transcription, "test-key".into())
     };
     let mut rig = Rig::new();
     let t = FakeTranscriber::new(Answer::Via(Box::new(ElevenLabs::new(config))));

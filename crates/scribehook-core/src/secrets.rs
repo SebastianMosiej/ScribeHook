@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::destination::DestinationId;
+use crate::settings::TranscriptionProvider;
 use keyring_core::{CredentialStore, Entry, Error as KrError};
 
 /// Credential Manager service of the real app. Only the app (and a user who passes it
@@ -15,7 +16,7 @@ pub const SERVICE: &str = "ScribeHook";
 /// reads or overwrites the real secrets.
 pub const DEV_SERVICE: &str = "ScribeHook-dev";
 
-/// CLI name of [`SecretKey::ElevenLabsApiKey`].
+/// CLI name of [`SecretKey::ApiKey`] of ElevenLabs.
 const NAME_API_KEY: &str = "elevenlabs-api-key";
 /// CLI name of [`SecretKey::DestinationUrl`].
 const NAME_DESTINATION_URL: &str = "destination-url";
@@ -35,7 +36,8 @@ pub enum SecretNameError {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SecretKey {
-    ElevenLabsApiKey,
+    /// A transcription service's API key.
+    ApiKey(TranscriptionProvider),
     DestinationUrl(DestinationId),
     DestinationSecret(DestinationId),
 }
@@ -47,7 +49,8 @@ impl SecretKey {
     /// destination id into the key (`None` when the id does not fit the name).
     const NAMES: [(&'static str, KeyBuilder); 3] = [
         (NAME_API_KEY, |id| {
-            id.is_none().then_some(SecretKey::ElevenLabsApiKey)
+            id.is_none()
+                .then_some(SecretKey::ApiKey(TranscriptionProvider::ElevenLabs))
         }),
         (NAME_DESTINATION_URL, |id| {
             id.cloned().map(SecretKey::DestinationUrl)
@@ -79,7 +82,7 @@ impl SecretKey {
     /// The command-line name of this key (inverse of [`from_name`](Self::from_name)).
     pub fn name(&self) -> &'static str {
         match self {
-            SecretKey::ElevenLabsApiKey => NAME_API_KEY,
+            SecretKey::ApiKey(TranscriptionProvider::ElevenLabs) => NAME_API_KEY,
             SecretKey::DestinationUrl(_) => NAME_DESTINATION_URL,
             SecretKey::DestinationSecret(_) => NAME_DESTINATION_SECRET,
         }
@@ -88,7 +91,9 @@ impl SecretKey {
     /// Credential account name.
     pub fn account(&self) -> String {
         match self {
-            SecretKey::ElevenLabsApiKey => "elevenlabs_api_key".to_owned(),
+            // The name the key had before other services were possible: kept, so a
+            // stored key stays found.
+            SecretKey::ApiKey(TranscriptionProvider::ElevenLabs) => "elevenlabs_api_key".to_owned(),
             SecretKey::DestinationUrl(id) => format!("destination:{}:url", id.as_str()),
             SecretKey::DestinationSecret(id) => format!("destination:{}:secret", id.as_str()),
         }
@@ -270,11 +275,11 @@ mod tests {
     fn cli_names_round_trip() {
         let id = DestinationId::default_id();
         for k in [
-            SecretKey::ElevenLabsApiKey,
+            SecretKey::ApiKey(TranscriptionProvider::ElevenLabs),
             SecretKey::DestinationUrl(id.clone()),
             SecretKey::DestinationSecret(id.clone()),
         ] {
-            let arg = (!matches!(k, SecretKey::ElevenLabsApiKey)).then_some(&id);
+            let arg = (!matches!(k, SecretKey::ApiKey(_))).then_some(&id);
             assert_eq!(SecretKey::from_name(k.name(), arg), Ok(k));
         }
         assert_eq!(SecretKey::names().count(), 3);
@@ -295,7 +300,10 @@ mod tests {
     #[test]
     fn api_key_target_name_is_stable() {
         assert_eq!(
-            target_name(SERVICE, &SecretKey::ElevenLabsApiKey),
+            target_name(
+                SERVICE,
+                &SecretKey::ApiKey(TranscriptionProvider::ElevenLabs)
+            ),
             "ScribeHook:elevenlabs_api_key"
         );
     }

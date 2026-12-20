@@ -141,7 +141,7 @@ Principle: **only what reached its target, what the user discarded themselves, o
 - All rules live in one module (`retention`) – a single policy table, not scattered `if`s.
 
 ### 6.3 Transcription (ElevenLabs)
-- `reqwest` (rustls), multipart; `model_id` (default `scribe_v1`), `language_code` (empty = autodetect), `tag_audio_events=false`, `timestamps_granularity=none`.
+- `reqwest` (rustls), multipart; `model_id` (default `scribe_v1`), `language_code` (empty = autodetect), `tag_audio_events=false`, `timestamps_granularity=none`. In `settings.json` these sit in a provider-neutral `transcription` block (`provider` = `elevenlabs`, `model`, `language`, `base_url`, `tag_audio_events`; schema v2, a v1 file is migrated on load); jobs record only the WAV sample rate, and each adapter picks its upload format. Another service is a `TranscriptionProvider` variant, an arm in `transcribe::build_transcriber` and its API key (`SecretKey::ApiKey(provider)`).
 - Timeouts: connection 15 s, total depends on the recording length (min. 120 s).
 - Empty transcription → job `Failed` with the message "empty transcription" (audio kept).
 

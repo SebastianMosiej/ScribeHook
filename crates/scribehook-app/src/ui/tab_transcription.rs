@@ -9,6 +9,7 @@ use scribehook_core::errors::Stage;
 use scribehook_core::secrets::SecretKey;
 use scribehook_core::settings::{MainTab, Quality};
 use scribehook_core::transcribe::elevenlabs::DEFAULT_BASE_URL;
+use scribehook_core::transcribe::stored_api_key;
 use scribehook_core::validate::Problem;
 
 use crate::i18n::{self, Lang, T};
@@ -145,7 +146,7 @@ impl TranscriptionTab {
             .num_columns(2)
             .show(ui, |ui| {
                 ui.label(i18n::t(lang, T::ApiKeyLabel));
-                let has_key = stored.has(&SecretKey::ElevenLabsApiKey);
+                let has_key = stored.has(&SecretKey::ApiKey(draft.settings.transcription.provider));
                 secret_field(ui, "api_key", &mut draft.secrets.api_key, has_key, lang);
                 ui.end_row();
 
@@ -162,7 +163,7 @@ impl TranscriptionTab {
                 pick_or_type(
                     ui,
                     "transcription_language",
-                    &mut s.transcription_language,
+                    &mut s.transcription.language,
                     &languages,
                     &mut self.other_language,
                     lang,
@@ -175,7 +176,7 @@ impl TranscriptionTab {
                 pick_or_type(
                     ui,
                     "model_id",
-                    &mut s.model_id,
+                    &mut s.transcription.model,
                     &models,
                     &mut self.other_model,
                     lang,
@@ -184,7 +185,10 @@ impl TranscriptionTab {
                 ui.end_row();
                 // An empty label cell puts the checkbox under the fields.
                 ui.label("");
-                ui.checkbox(&mut s.tag_audio_events, i18n::t(lang, T::TagAudioEvents));
+                ui.checkbox(
+                    &mut s.transcription.tag_audio_events,
+                    i18n::t(lang, T::TagAudioEvents),
+                );
                 ui.end_row();
 
                 ui.label(i18n::t(lang, T::QualityLabel));
@@ -214,7 +218,7 @@ impl TranscriptionTab {
                 ui.horizontal(|ui| {
                     ui.label(i18n::t(lang, T::ServiceUrl));
                     ui.add(
-                        egui::TextEdit::singleline(&mut draft.settings.transcription_base_url)
+                        egui::TextEdit::singleline(&mut draft.settings.transcription.base_url)
                             .hint_text(DEFAULT_BASE_URL),
                     );
                 });
@@ -321,7 +325,7 @@ fn start_test(
     lang: Lang,
 ) -> TestState {
     let store = stored.store();
-    if crate::app::stored_api_key(&**store).is_none() {
+    if stored_api_key(&**store, draft.base().transcription.provider).is_none() {
         return TestState::Done(Err(i18n::problem(lang, &Problem::ApiKeyMissing)));
     }
     let saved = draft.base();

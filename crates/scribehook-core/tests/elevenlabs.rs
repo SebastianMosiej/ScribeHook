@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use scribehook_core::errors::{ErrorClass, Stage, StageError};
 use scribehook_core::jobs::Transcript;
-use scribehook_core::settings::Settings;
+use scribehook_core::settings::TranscriptionSettings;
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use scribehook_core::transcribe::{AudioUpload, Transcriber};
 use wiremock::matchers::{header, method, path};
@@ -309,11 +309,11 @@ async fn redirect_is_not_followed_and_key_not_forwarded() {
 
 #[test]
 fn from_settings_maps_fields_and_uses_default_url() {
-    let s = Settings {
-        transcription_language: "de".into(),
-        model_id: "scribe_x".into(),
+    let s = TranscriptionSettings {
+        language: "de".into(),
+        model: "scribe_x".into(),
         tag_audio_events: true,
-        ..Settings::default()
+        ..TranscriptionSettings::default()
     };
     let c = ElevenLabsConfig::from_settings(&s, "key".into());
     assert_eq!(c.language, "de");

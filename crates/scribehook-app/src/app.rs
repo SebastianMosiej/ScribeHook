@@ -26,14 +26,13 @@ use scribehook_core::jobs::store::JobStore;
 use scribehook_core::logging::init_logging;
 use scribehook_core::paths::{FsProbe, RealFsProbe, default_log_dir, default_work_dir};
 use scribehook_core::pipeline::{QueueSummary, WorkerDeps};
-use scribehook_core::secrets::{KeyringStore, SecretKey, SecretStore};
+use scribehook_core::secrets::{KeyringStore, SecretStore};
 use scribehook_core::settings::{
     MainTab, MicGroup, Settings, SettingsError, ThemeChoice, ThemeId, WIN_MAIN, WIN_MISSING_MIC,
     WIN_WIDGET, WindowPlacement, load_or_recover, settings_path,
 };
 use scribehook_core::sink::SecretSinkResolver;
-use scribehook_core::transcribe::Transcriber;
-use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
+use scribehook_core::transcribe::{Transcriber, build_transcriber};
 use scribehook_core::validate::{Problem, has_errors, validate};
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, TrayIconEvent};
@@ -203,14 +202,10 @@ fn dialog_builder(title: &str, size: [f32; 2]) -> egui::ViewportBuilder {
         .with_visible(false)
 }
 
-/// Builds the transcriber from the settings and the stored API key (an empty key fails
-/// every job with a configuration error, shown as a problem).
+/// The transcriber the settings describe ([`build_transcriber`]), on the app's shared
+/// HTTP clients.
 pub fn transcriber(s: &Settings, secrets: &dyn SecretStore) -> Arc<dyn Transcriber> {
-    let key = stored_api_key(secrets).unwrap_or_default();
-    Arc::new(ElevenLabs::with_http(
-        ElevenLabsConfig::from_settings(s, key),
-        http(),
-    ))
+    build_transcriber(&s.transcription, secrets, http())
 }
 
 /// The HTTP clients (one connection pool per redirect policy) and the clock every
@@ -218,15 +213,6 @@ pub fn transcriber(s: &Settings, secrets: &dyn SecretStore) -> Arc<dyn Transcrib
 pub fn http() -> &'static HttpContext {
     static HTTP: OnceLock<HttpContext> = OnceLock::new();
     HTTP.get_or_init(HttpContext::system)
-}
-
-/// The stored ElevenLabs API key, if one is stored and readable and not empty.
-pub fn stored_api_key(secrets: &dyn SecretStore) -> Option<String> {
-    secrets
-        .get(&SecretKey::ElevenLabsApiKey)
-        .ok()
-        .flatten()
-        .filter(|k| !k.is_empty())
 }
 
 /// Whether the queue may move to `to`: not a network drive, and writable. The check of

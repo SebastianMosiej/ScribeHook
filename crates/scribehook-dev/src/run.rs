@@ -11,7 +11,7 @@ use scribehook_core::jobs::store::JobStore;
 use scribehook_core::pipeline::{Worker, WorkerDeps, WorkerEvent};
 use scribehook_core::secrets::{SecretKey, SecretStore};
 use scribehook_core::sink::SecretSinkResolver;
-use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
+use scribehook_core::transcribe::build_transcriber;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -37,11 +37,11 @@ pub async fn run(ctx: &Ctx, retry_failed: bool) -> Result<ExitCode> {
     let s = ctx.effective(&ctx.load()?);
     let api_key = ctx
         .secrets
-        .get(&SecretKey::ElevenLabsApiKey)
+        .get(&SecretKey::ApiKey(s.transcription.provider))
         .map_err(secret_err)?
         .unwrap_or_default();
     if api_key.is_empty() {
-        println!("warning: no ElevenLabs API key stored; transcription will fail");
+        println!("warning: no transcription API key stored; transcription will fail");
     }
     let work_dir = s.effective_work_dir();
     let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -49,10 +49,7 @@ pub async fn run(ctx: &Ctx, retry_failed: bool) -> Result<ExitCode> {
     let http = HttpContext::new(clock.clone());
     let deps = WorkerDeps {
         store: JobStore::open(&work_dir)?,
-        transcriber: Arc::new(ElevenLabs::with_http(
-            ElevenLabsConfig::from_settings(&s, api_key),
-            &http,
-        )),
+        transcriber: build_transcriber(&s.transcription, ctx.secrets.as_ref(), &http),
         sinks: Arc::new(SecretSinkResolver::new(ctx.secrets.clone(), http)),
         settings: Arc::new(s.clone()),
         clock,

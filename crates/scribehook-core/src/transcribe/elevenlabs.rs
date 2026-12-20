@@ -20,7 +20,7 @@ use crate::errors::{
 };
 use crate::http_client::HttpContext;
 use crate::jobs::Transcript;
-use crate::settings::Settings;
+use crate::settings::TranscriptionSettings;
 
 /// The service's own address, used when the settings name none.
 pub const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
@@ -42,16 +42,16 @@ pub struct ElevenLabsConfig {
 }
 
 impl ElevenLabsConfig {
-    /// THE mapping from [`Settings`] (plus the secret key) to a config: `language` comes
-    /// from `transcription_language`, `base_url` from `transcription_base_url` (empty:
-    /// the default), `model_id` and `tag_audio_events` are copied.
-    pub fn from_settings(s: &Settings, api_key: String) -> Self {
+    /// THE mapping from the transcription settings (plus the secret key) to a config:
+    /// `model` is sent as `model_id`, an empty `base_url` means the default, the others
+    /// are copied.
+    pub fn from_settings(t: &TranscriptionSettings, api_key: String) -> Self {
         Self {
-            base_url: s.transcription_base_url.clone(),
+            base_url: t.base_url.clone(),
             api_key,
-            model_id: s.model_id.clone(),
-            language: s.transcription_language.clone(),
-            tag_audio_events: s.tag_audio_events,
+            model_id: t.model.clone(),
+            language: t.language.clone(),
+            tag_audio_events: t.tag_audio_events,
         }
     }
 }
