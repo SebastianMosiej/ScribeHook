@@ -193,9 +193,7 @@ impl Catalog for En {
             T::FailedReminder => "Remind about failed recordings after (days)",
             T::GiveUpAfter => "Stop retrying a note after (hours)",
             T::SourceLabel => "Source",
-            T::SourceHint => {
-                "Sent with every note as \"source\". A change takes effect after a restart."
-            }
+            T::SourceHint => "Sent with every note as \"source\".",
             T::Autostart => "Start with Windows",
             T::StartMinimized => "Start minimized to the tray",
             T::CloseToTray => "Closing the window keeps the app running in the tray",

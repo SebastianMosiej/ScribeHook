@@ -262,7 +262,7 @@ Also check:
   the move; the next press after the move records normally.
 - **Settings a newer version wrote:** close the app, set `"schema_version": 99` in
   `settings.json` → after a start, a notice says the settings come from a newer version,
-  and Save shows that they are not overwritten; the file is unchanged. Put back `1`.
+  and Save shows that they are not overwritten; the file is unchanged. Put back `2`.
 - **Settings partly understood:** close the app, set `"quality": "khz96"` in
   `settings.json` → after a start, a notice says some settings were not understood; the
   other settings are kept and a `settings.json.corrupt-…` copy sits next to the file.

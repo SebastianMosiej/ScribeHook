@@ -213,9 +213,7 @@ impl Catalog for Pl {
             T::FailedReminder => "Przypominaj o nagraniach z błędem po (dniach)",
             T::GiveUpAfter => "Przestań ponawiać notatkę po (godzinach)",
             T::SourceLabel => "Źródło",
-            T::SourceHint => {
-                "Wysyłane z każdą notatką jako \"source\". Zmiana działa po ponownym uruchomieniu."
-            }
+            T::SourceHint => "Wysyłane z każdą notatką jako \"source\".",
             T::Autostart => "Uruchamiaj z systemem Windows",
             T::StartMinimized => "Uruchamiaj w zasobniku, bez okna",
             T::CloseToTray => "Zamknięcie okna zostawia aplikację w zasobniku",

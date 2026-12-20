@@ -47,8 +47,7 @@ order:
    notice that it is running, which can be turned off) and stays in the tray when you close
    the window.
 
-Press **Save**. Settings take effect at once, without a restart; only a change to
-**Source** (the `source` field sent with every note) waits for the next start.
+Press **Save**. Settings take effect at once, without a restart.
 
 ## Using it
 
