@@ -2,8 +2,8 @@ use crossbeam_channel::RecvTimeoutError;
 use scribehook_core::audio::AudioError;
 use scribehook_core::audio::capture::{CaptureFormat, CaptureSource, ReadOutcome};
 use scribehook_core::audio::recorder::{
-    RecorderCommand, RecorderEvent, RecorderHandle, RecorderOptions, START_WATCHDOG,
-    spawn_recorder, spawn_recorder_with,
+    RecorderCommand, RecorderEvent, RecorderHandle, RecorderOptions, spawn_recorder,
+    spawn_recorder_with,
 };
 use scribehook_core::audio::wav::pcm_data_range;
 use scribehook_core::settings::Quality;
@@ -295,6 +295,35 @@ fn limit_reached_stops_automatically() {
     assert_eq!(wav_ms(&p), duration_ms);
 }
 
+/// The start watchdog of the watchdog tests, shorter than the real one so they run fast.
+const WATCHDOG: Duration = Duration::from_millis(500);
+
+fn short_watchdog() -> RecorderOptions {
+    RecorderOptions {
+        start_watchdog: WATCHDOG,
+        ..RecorderOptions::default()
+    }
+}
+
+#[test]
+fn a_bluetooth_like_slow_start_is_waited_for_without_a_reopen() {
+    let (_dir, p) = tmp_wav();
+    // No data for 1.5 s after the start, as a headset switching profiles.
+    let (src, opens) = FakeSource::new(FakeConfig {
+        empty_after_start: Some((1, 1500)),
+        ..FakeConfig::default()
+    });
+    let h = spawn_recorder(Box::new(src));
+    prepare(&h);
+    h.send(start_cmd(&p, LONG));
+    expect_live(&h);
+    assert_eq!(opens.load(Ordering::SeqCst), 1, "Prepare only, no re-open");
+    h.send(RecorderCommand::Stop);
+    let RecorderEvent::Stopped { .. } = recv(&h) else {
+        panic!("expected Stopped")
+    };
+}
+
 #[test]
 fn watchdog_reinitialises_when_first_start_gives_no_data() {
     let (_dir, p) = tmp_wav();
@@ -302,13 +331,13 @@ fn watchdog_reinitialises_when_first_start_gives_no_data() {
         empty_after_start: Some((1, 700)),
         ..FakeConfig::default()
     });
-    let h = spawn_recorder(Box::new(src));
+    let h = spawn_recorder_with(Box::new(src), short_watchdog());
     prepare(&h);
     let t0 = Instant::now();
     h.send(start_cmd(&p, LONG));
     expect_live(&h);
     assert!(
-        t0.elapsed() >= START_WATCHDOG,
+        t0.elapsed() >= WATCHDOG,
         "Live only after the watchdog re-open"
     );
     assert_eq!(opens.load(Ordering::SeqCst), 2, "Prepare + one re-open");
@@ -326,7 +355,7 @@ fn watchdog_gives_up_with_mic_not_responding() {
         never_data: true,
         ..FakeConfig::default()
     });
-    let h = spawn_recorder(Box::new(src));
+    let h = spawn_recorder_with(Box::new(src), short_watchdog());
     prepare(&h);
     let t0 = Instant::now();
     h.send(start_cmd(&p, LONG));
@@ -352,6 +381,7 @@ fn disk_guard_stops_and_keeps_wav() {
         RecorderOptions {
             free_bytes: guard_free,
             disk_check_interval: Duration::from_millis(20),
+            ..RecorderOptions::default()
         },
     );
     prepare(&h);
@@ -382,6 +412,7 @@ fn a_raised_block_stops_the_recording_at_once() {
             free_bytes: plenty_free,
             // Only the check the new threshold asks for can stop it in time.
             disk_check_interval: Duration::from_secs(60),
+            ..RecorderOptions::default()
         },
     );
     prepare(&h);
@@ -412,6 +443,7 @@ fn disk_probe_error_does_not_stop() {
         RecorderOptions {
             free_bytes: failing_free,
             disk_check_interval: Duration::from_millis(20),
+            ..RecorderOptions::default()
         },
     );
     prepare(&h);
@@ -570,7 +602,7 @@ fn watchdog_reopen_failure_reports_error_and_deletes_wav() {
         fail_open_from: Some(2),
         ..FakeConfig::default()
     });
-    let h = spawn_recorder(Box::new(src));
+    let h = spawn_recorder_with(Box::new(src), short_watchdog());
     prepare(&h);
     h.send(start_cmd(&p, LONG));
     assert_eq!(recv(&h), RecorderEvent::Error(AudioError::DeviceNotFound));

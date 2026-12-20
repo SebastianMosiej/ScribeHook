@@ -17,8 +17,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Time allowed for the first non-empty buffer after a start before the device is
-/// re-opened once (and, after a second such wait, given up).
-pub const START_WATCHDOG: Duration = Duration::from_millis(500);
+/// re-opened once (and, after a second such wait, given up). A Bluetooth headset
+/// switches to its hands-free profile when capture starts, which often takes one to
+/// three seconds: a shorter wait re-opened it mid-switch, restarting the switch, and
+/// the note failed as "microphone not responding" with the headset fine.
+pub const START_WATCHDOG: Duration = Duration::from_millis(3000);
 /// How often free disk space is probed while recording.
 pub const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -95,6 +98,8 @@ pub struct RecorderOptions {
     pub free_bytes: fn(&Path) -> io::Result<u64>,
     /// How often `free_bytes` is probed while recording.
     pub disk_check_interval: Duration,
+    /// Each wait for the first data of a start ([`START_WATCHDOG`]).
+    pub start_watchdog: Duration,
 }
 
 impl Default for RecorderOptions {
@@ -102,6 +107,7 @@ impl Default for RecorderOptions {
         Self {
             free_bytes: crate::disk::free_bytes,
             disk_check_interval: DISK_CHECK_INTERVAL,
+            start_watchdog: START_WATCHDOG,
         }
     }
 }
@@ -449,7 +455,7 @@ impl Recorder {
         if a.written >= a.max_samples {
             return self.finish(End::LimitReached);
         }
-        if !a.live && a.watchdog_since.elapsed() >= START_WATCHDOG {
+        if !a.live && a.watchdog_since.elapsed() >= self.opts.start_watchdog {
             return self.watchdog();
         }
         let now = Instant::now();
