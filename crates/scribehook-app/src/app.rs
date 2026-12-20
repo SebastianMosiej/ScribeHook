@@ -1218,7 +1218,8 @@ impl App {
             Ok(s) => (
                 s.phase.clone(),
                 s.queue,
-                s.testing,
+                // Either holds what Record needs: the microphone or the queue.
+                s.testing || s.moving,
                 s.disk,
                 s.overdue_failed,
             ),

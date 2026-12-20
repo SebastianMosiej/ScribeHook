@@ -122,6 +122,8 @@ pub struct UiSnapshot {
     pub devices: Vec<DeviceInfo>,
     /// A transcription test is recording (the microphone is in use; Record is disabled).
     pub testing: bool,
+    /// The job queue is moving to a new working folder (Record is disabled).
+    pub moving: bool,
     /// Free space on the volumes of the queue and the archive (not one on a share), as
     /// last checked.
     pub disk: DiskStatus,

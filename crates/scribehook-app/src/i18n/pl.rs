@@ -525,6 +525,10 @@ impl Catalog for Pl {
                 "Ustawienia wymagają uwagi",
                 "Nic nie zostało nagrane. Zakładka Stan pokazuje, co poprawić.".into(),
             ),
+            Notice::QueueMoving => (
+                "Nie nagrywam",
+                "Kolejka przenosi się do nowego folderu roboczego. Nagrywanie będzie możliwe za chwilę.".into(),
+            ),
             Notice::SettingsRecovered => (
                 "Przywrócono ustawienia",
                 "Plik ustawień był uszkodzony; użyto ostatniej kopii zapasowej. Sprawdź ustawienia.".into(),

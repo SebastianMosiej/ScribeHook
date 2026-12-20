@@ -838,11 +838,15 @@ fn a_test_that_lost_the_mic_prepares_it_again() {
 }
 
 #[test]
-fn the_hotkey_is_ignored_while_the_queue_moves() {
+fn the_hotkey_only_says_the_queue_moves_while_it_does() {
     let t = Instant::now();
     let mut c = ctl();
     c.handle(t, Input::MoveStarted);
-    assert_eq!(c.handle(t, Input::Hotkey), vec![]);
+    assert!(c.is_moving());
+    assert_eq!(
+        c.handle(t, Input::Hotkey),
+        vec![Effect::Notify(Notice::QueueMoving)]
+    );
     assert!(c.phase().is_idle_or_saved());
     assert_eq!(c.test_refusal(), Some(TestRefusal::Busy));
     c.handle(t, Input::MoveEnded);

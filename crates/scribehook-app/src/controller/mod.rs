@@ -92,6 +92,8 @@ pub enum Notice {
     /// `n` failed jobs have waited longer than the reminder days (from the periodic
     /// check, at most once a day).
     FailedOverdue { n: usize },
+    /// The hotkey was pressed while the job queue moves; nothing was recorded.
+    QueueMoving,
 }
 
 /// Something the runtime must do.
@@ -204,6 +206,11 @@ impl Controller {
         self.testing
     }
 
+    /// The job queue is moving to a new working folder: nothing can be recorded.
+    pub fn is_moving(&self) -> bool {
+        self.moving
+    }
+
     /// Idle with the recorder free: device changes can be acted on now.
     fn recorder_free(&self) -> bool {
         self.phase == RecPhase::Idle && !self.testing
@@ -296,8 +303,9 @@ impl Controller {
         }
         if self.moving {
             // Dropped, not kept for later: presses during a long move must not turn into
-            // a recording, or a stop, once it ends. The settings window shows the move.
+            // a recording, or a stop, once it ends. Said, so nobody speaks into nothing.
             tracing::info!("hotkey ignored while the job queue moves");
+            out.push(Effect::Notify(Notice::QueueMoving));
             return;
         }
         if !self.phase.is_idle_or_saved() {

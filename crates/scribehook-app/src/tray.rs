@@ -128,13 +128,13 @@ pub enum MenuItemModel {
 }
 
 /// The tray menu in `lang`: Record or Stop, the "Queue (N pending, M errors)" submenu
-/// (Retry all, Open folder), Settings, Open log, Reset widget position, Quit. `testing`: a
-/// transcription test holds the microphone, so Record is disabled.
+/// (Retry all, Open folder), Settings, Open log, Reset widget position, Quit. `busy`: a
+/// transcription test holds the microphone or the queue is moving, so Record is disabled.
 pub fn menu_model(
     lang: Lang,
     phase: &RecPhaseView,
     q: &QueueSummary,
-    testing: bool,
+    busy: bool,
 ) -> Vec<MenuItemModel> {
     let item = |id, key, enabled| MenuItemModel::Item {
         id,
@@ -148,7 +148,7 @@ pub fn menu_model(
         item(
             MenuId::RecordStop,
             T::TrayRecord,
-            *phase != RecPhaseView::Finishing && !testing,
+            *phase != RecPhaseView::Finishing && !busy,
         )
     };
     vec![

@@ -672,6 +672,7 @@ impl ControlLoop {
         if let Ok(mut s) = self.deps.snapshot.write() {
             s.phase = RecPhaseView::from(self.controller.phase());
             s.testing = self.controller.is_testing();
+            s.moving = self.controller.is_moving();
         }
         (self.deps.repaint)();
     }

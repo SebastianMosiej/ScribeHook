@@ -488,6 +488,10 @@ impl Catalog for En {
                 "Settings need attention",
                 "Nothing was recorded. The Status tab shows what to fix.".into(),
             ),
+            Notice::QueueMoving => (
+                "Not recording",
+                "The queue is moving to the new working folder. Recording is possible again in a moment.".into(),
+            ),
             Notice::SettingsRecovered => (
                 "Settings restored",
                 "The settings file was damaged; the last backup was used. Check your settings.".into(),

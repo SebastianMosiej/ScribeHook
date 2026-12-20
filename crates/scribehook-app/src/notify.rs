@@ -46,6 +46,8 @@ pub enum Notice {
     RecordingFailed(AudioError),
     /// The hotkey was pressed but the settings have errors (the Status tab opens).
     ConfigIncomplete,
+    /// The hotkey was pressed while the job queue moves; nothing was recorded.
+    QueueMoving,
     /// The settings file was damaged and a backup was used.
     SettingsRecovered,
     /// Some settings were not understood: they keep their defaults, and a copy of the
@@ -75,6 +77,7 @@ impl From<controller::Notice> for Notice {
             C::RecordingInterrupted(e) => Notice::RecordingInterrupted(e),
             C::RecordingFailed(e) => Notice::RecordingFailed(e),
             C::FailedOverdue { n } => Notice::FailedOverdue { n },
+            C::QueueMoving => Notice::QueueMoving,
         }
     }
 }
@@ -94,6 +97,7 @@ impl Notice {
             Notice::RecordingInterrupted(_) => "RecordingInterrupted",
             Notice::RecordingFailed(_) => "RecordingFailed",
             Notice::ConfigIncomplete => "ConfigIncomplete",
+            Notice::QueueMoving => "QueueMoving",
             Notice::SettingsRecovered => "SettingsRecovered",
             Notice::SettingsPartlyRead => "SettingsPartlyRead",
             Notice::SettingsNewer => "SettingsNewer",
@@ -250,6 +254,7 @@ mod tests {
             Notice::RecordingInterrupted(AudioError::MicNotResponding),
             Notice::RecordingFailed(AudioError::DeviceNotFound),
             Notice::ConfigIncomplete,
+            Notice::QueueMoving,
             Notice::SettingsRecovered,
             Notice::SettingsPartlyRead,
             Notice::SettingsNewer,
@@ -272,6 +277,7 @@ mod tests {
                 | Notice::RecordingInterrupted(_)
                 | Notice::RecordingFailed(_)
                 | Notice::ConfigIncomplete
+                | Notice::QueueMoving
                 | Notice::SettingsRecovered
                 | Notice::SettingsPartlyRead
                 | Notice::SettingsNewer
