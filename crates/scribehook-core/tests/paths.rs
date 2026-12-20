@@ -213,3 +213,13 @@ fn a_local_folder_is_neither_on_the_network_nor_synced() {
     assert!(!p.is_network(&dir.path().join("not-yet")));
     assert!(!p.is_cloud_synced(&dir.path().join("not-yet")));
 }
+#[test]
+fn the_start_probe_takes_a_share_as_writable_without_asking_it() {
+    let share = Path::new(r"\\scribehook-test.invalid\share\archive");
+    let started = std::time::Instant::now();
+    assert!(LocalOnlyProbe.is_writable(share));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert!(LocalOnlyProbe.is_network(share));
+    let dir = tempfile::tempdir().unwrap();
+    assert!(LocalOnlyProbe.is_writable(dir.path()));
+}

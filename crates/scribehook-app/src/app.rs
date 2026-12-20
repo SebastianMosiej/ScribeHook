@@ -24,7 +24,9 @@ use scribehook_core::disk::{self, DiskStatus};
 use scribehook_core::http_client::HttpContext;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::logging::init_logging;
-use scribehook_core::paths::{FsProbe, RealFsProbe, default_log_dir, default_work_dir};
+use scribehook_core::paths::{
+    FsProbe, LocalOnlyProbe, RealFsProbe, default_log_dir, default_work_dir,
+};
 use scribehook_core::pipeline::{QueueSummary, WorkerDeps};
 use scribehook_core::secrets::{KeyringStore, SecretStore};
 use scribehook_core::settings::{
@@ -326,7 +328,9 @@ pub fn run() -> i32 {
     // Told once the notifier runs.
     let mut notices: Vec<Notice> = notice.into_iter().collect();
     let secrets: Arc<dyn SecretStore> = Arc::new(KeyringStore::new());
-    let problems = validate(&settings, secrets.as_ref(), &RealFsProbe);
+    // A share is not asked here (an offline one would hold the start for its timeouts);
+    // the full check runs on its own thread at once.
+    let problems = validate(&settings, secrets.as_ref(), &LocalOnlyProbe);
     // One store for the pipeline, one for the controller's new jobs, on the same root.
     // An unusable configured folder falls back to the default one; `validate` already
     // lists the problem, so the window opens and shows it.
@@ -627,7 +631,7 @@ impl App {
             placements: placement::Tracker::default(),
             root_placed: false,
             last_tab: main_tab,
-            revalidate: Revalidator::new(Instant::now(), VALIDATE_EVERY),
+            revalidate: Revalidator::due_now(Instant::now(), VALIDATE_EVERY),
             theme_id,
             next_theme_poll: Instant::now() + THEME_POLL,
         };

@@ -256,6 +256,15 @@ impl<H> Revalidator<H> {
         }
     }
 
+    /// The first check is due at `now`, then every `every`.
+    pub fn due_now(now: Instant, every: Duration) -> Self {
+        Self {
+            running: None,
+            next: now,
+            every,
+        }
+    }
+
     /// Whether a check should start now: none runs, and one is `wanted` or due.
     pub fn should_start(&self, now: Instant, wanted: bool) -> bool {
         self.running.is_none() && (wanted || now >= self.next)

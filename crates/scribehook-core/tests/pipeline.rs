@@ -786,7 +786,7 @@ async fn transcription_retryable_error_backs_off() {
 }
 
 #[tokio::test]
-async fn delivered_but_archive_failed_is_retried_on_resume() {
+async fn delivered_but_archive_failed_is_retried_after_resume() {
     let env = Env::new().await;
     hook_status(&env, 200).await;
     let job = env.recorded(0, "a");
@@ -802,6 +802,9 @@ async fn delivered_but_archive_failed_is_retried_on_resume() {
     std::fs::remove_file(&env.archive).unwrap();
     let (mut w2, _rx) = env.worker(true);
     assert_eq!(w2.resume().unwrap(), 0);
+    // Resuming leaves the archive alone (it may be an offline share).
+    assert_eq!(env.load(job.id).unwrap().state, JobState::Delivered);
+    assert_eq!(w2.retry_archives(), 1);
     assert!(env.load(job.id).is_none());
     assert_eq!(archive_entries(&env.archive).len(), 1);
     assert_eq!(env.hook.received_requests().await.unwrap().len(), 1);

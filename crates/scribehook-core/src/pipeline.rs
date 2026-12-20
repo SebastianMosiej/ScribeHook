@@ -46,7 +46,7 @@ pub enum WorkerEvent {
     /// the number of Failed jobs.
     QueueChanged { pending: usize, failed: usize },
     /// The note was delivered, but archiving (or removing) the job failed. The job stays
-    /// `Delivered` and is retried by [`Worker::retry_archives`] and [`Worker::resume`].
+    /// `Delivered` and is retried by [`Worker::retry_archives`].
     ArchiveError { id: JobId },
 }
 
@@ -420,7 +420,9 @@ impl Worker {
     }
 
     /// Startup recovery; call once, before any recording starts. Returns the number of
-    /// queued jobs (Recorded + Transcribed).
+    /// queued jobs (Recorded + Transcribed). Delivered jobs that still wait for the
+    /// archive are not touched: call [`retry_archives`](Self::retry_archives) when an
+    /// archive on a share that is offline may hold the caller.
     pub fn resume(&mut self) -> io::Result<usize> {
         sweep_leftovers(self.deps.store.root());
         let loaded = self.deps.store.load_all()?;
@@ -433,7 +435,6 @@ impl Worker {
                 _ => self.jobs.push(job),
             }
         }
-        self.retry_archives();
         self.emit_queue_changed();
         Ok(self.queued_count())
     }

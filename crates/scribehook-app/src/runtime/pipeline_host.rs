@@ -2,8 +2,9 @@
 //! runtime, driven by [`PipelineCommand`]s. It reports a [`PipelineStatus`] after every
 //! change; the controller runtime turns that into the UI snapshot and notifications.
 //!
-//! Loop: resume once, requeue configuration failures (once each), clean the archive, report (all
-//! before [`PipelineHost::spawn`] returns). Then repeat: apply pending commands; run one
+//! Loop: resume once, requeue configuration failures (once each) and report, all before
+//! [`PipelineHost::spawn`] returns; then archive the delivered jobs still waiting and clean
+//! the archive, which may wait for an offline share. Then repeat: apply pending commands; run one
 //! due job (commands arriving meanwhile are queued, while `Shutdown` and `Relocate` abort
 //! it: its job stays queued on disk and is redone, so a delivery may repeat); clean the
 //! archive after a delivery; if nothing was due, sleep until a command, the next due job,
@@ -191,9 +192,12 @@ async fn run(
     if let Err(e) = host.worker.requeue_config_failures_at_start() {
         tracing::warn!(kind = ?e.kind(), "could not requeue configuration failures");
     }
-    host.cleanup_archive();
     host.report();
     let _ = ready.send(());
+    // The archive may be a share that is offline: the app's start does not wait for it.
+    host.worker.retry_archives();
+    host.cleanup_archive();
+    host.report();
 
     let mut backlog: VecDeque<PipelineCommand> = VecDeque::new();
     loop {

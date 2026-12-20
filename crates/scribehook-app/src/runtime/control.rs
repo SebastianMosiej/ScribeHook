@@ -17,6 +17,7 @@ use scribehook_core::clock::Clock;
 use scribehook_core::disk::{DiskStatus, block_threshold};
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::jobs::{Job, JobId, JobState, complete_recording};
+use scribehook_core::paths::{FsProbe, RealFsProbe};
 use scribehook_core::pipeline::{ConfigFix, WorkerEvent};
 use scribehook_core::settings::Settings;
 use scribehook_core::transcribe::Transcriber;
@@ -420,13 +421,19 @@ impl ControlLoop {
 
     /// Checks the volumes of the queue and the archive against the live settings. The
     /// result goes to the snapshot (the tray); the low-space reminder at most once a day.
+    /// An archive on a share is not asked: an offline one would hold this thread (the
+    /// shortcut and Stop) for its network timeouts.
     /// Never through the controller: it only acts on free space before a recording. A
     /// block while recording is only shown: the recorder ends the recording itself.
     fn check_disk(&mut self, now: Instant) {
         self.disk_schedule.checked(now);
         let s = self.controller.settings();
         let block = block_threshold(&s.disk.block, s.quality, s.max_recording_min);
-        let archive = s.archive.enabled.then(|| s.archive.effective_dir());
+        let archive = s
+            .archive
+            .enabled
+            .then(|| s.archive.effective_dir())
+            .filter(|a| !RealFsProbe.is_network(a));
         let mut paths = vec![self.deps.store.root()];
         paths.extend(archive.as_deref());
         let (status, free) =
