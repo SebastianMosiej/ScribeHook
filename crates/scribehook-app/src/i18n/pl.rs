@@ -399,7 +399,7 @@ impl Catalog for Pl {
 
     fn same_name_offer(&self, name: &str) -> String {
         format!(
-            "„{name}” ma nazwę Twojego preferowanego mikrofonu. Jeśli to to samo urządzenie, ustaw je jako preferowane; tę nazwę często mają też inne urządzenia."
+            "„{name}” ma nazwę Twojego preferowanego mikrofonu. Jeśli to ten sam mikrofon, ustaw go jako preferowany; tę nazwę często mają też inne urządzenia."
         )
     }
 

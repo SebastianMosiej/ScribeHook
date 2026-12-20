@@ -12,7 +12,10 @@ use crate::ui::mic_list;
 use crate::ui::widgets::SECTION_GAP;
 
 /// Logical size of the window.
-pub const SIZE: [f32; 2] = [440.0, 280.0];
+pub const SIZE: [f32; 2] = [460.0, 340.0];
+
+/// The most height the list of microphones takes before it scrolls.
+const LIST_HEIGHT: f32 = 110.0;
 
 /// What the window shows: the connected microphones with their groups, and one that
 /// has the name of a preferred microphone, offered.
@@ -27,9 +30,9 @@ pub struct MissingMic {
 pub enum MissingMicAction {
     /// Open the Microphones tab (and close this window).
     OpenSettings,
-    /// The offered device is the preferred microphone: make the endpoint with this id
-    /// Preferred in the settings draft and open the Microphones tab to save it.
-    MakePreferred(String),
+    /// The offered device is the preferred microphone: make it Preferred in the settings
+    /// draft and open the Microphones tab to save it.
+    MakePreferred(DeviceInfo),
     /// Close the window (Close, Esc or the title bar).
     Close,
 }
@@ -52,7 +55,7 @@ pub fn draw(
                 mic_list::display_name(&d.name, short_names),
             ));
             if ui.button(i18n::t(lang, T::MakePreferred)).clicked() {
-                action = Some(MissingMicAction::MakePreferred(d.id.clone()));
+                action = Some(MissingMicAction::MakePreferred(d.clone()));
             }
             ui.add_space(SECTION_GAP);
         }
@@ -61,13 +64,18 @@ pub fn draw(
         if connected.is_empty() {
             ui.label(egui::RichText::new(i18n::t(lang, T::NoMicrophones)).color(theme.muted_text));
         }
-        for (device, group) in connected {
-            ui.label(format!(
-                "{} ({})",
-                mic_list::display_name(&device.name, short_names),
-                i18n::mic_group(lang, *group)
-            ));
-        }
+        // Scrolls, so the buttons below stay in the fixed-size window.
+        egui::ScrollArea::vertical()
+            .max_height(LIST_HEIGHT)
+            .show(ui, |ui| {
+                for (device, group) in connected {
+                    ui.label(format!(
+                        "{} ({})",
+                        mic_list::display_name(&device.name, short_names),
+                        i18n::mic_group(lang, *group)
+                    ));
+                }
+            });
         ui.add_space(SECTION_GAP);
         ui.horizontal(|ui| {
             if ui.button(i18n::t(lang, T::MicrophoneSettings)).clicked() {

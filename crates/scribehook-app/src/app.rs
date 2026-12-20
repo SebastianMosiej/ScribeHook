@@ -30,8 +30,8 @@ use scribehook_core::paths::{
 use scribehook_core::pipeline::{QueueSummary, WorkerDeps};
 use scribehook_core::secrets::{KeyringStore, SecretStore};
 use scribehook_core::settings::{
-    MainTab, MicGroup, Settings, SettingsError, ThemeChoice, ThemeId, WIN_MAIN, WIN_MISSING_MIC,
-    WIN_WIDGET, WindowPlacement, load_or_recover, settings_path,
+    MainTab, Settings, SettingsError, ThemeChoice, ThemeId, WIN_MAIN, WIN_MISSING_MIC, WIN_WIDGET,
+    WindowPlacement, load_or_recover, settings_path,
 };
 use scribehook_core::sink::SecretSinkResolver;
 use scribehook_core::transcribe::{Transcriber, build_transcriber};
@@ -990,14 +990,10 @@ impl App {
                     self.close_missing_mic();
                     self.open_main_window(Some(MainTab::Microphones));
                 }
-                Some(MissingMicAction::MakePreferred(id)) => {
+                Some(MissingMicAction::MakePreferred(d)) => {
                     // Not saved here: the Microphones tab shows the change unsaved, and
                     // the user confirms it with Save.
-                    mic_list::set_group(
-                        &mut self.main.draft.settings.microphones,
-                        &id,
-                        MicGroup::Preferred,
-                    );
+                    mic_list::make_preferred(&mut self.main.draft, &d);
                     self.close_missing_mic();
                     self.open_main_window(Some(MainTab::Microphones));
                 }

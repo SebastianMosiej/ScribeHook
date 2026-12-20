@@ -7,6 +7,8 @@ use scribehook_core::audio::DeviceInfo;
 use scribehook_core::audio::merge_known;
 use scribehook_core::settings::{MicEntry, MicGroup};
 
+use crate::ui::draft::Draft;
+
 /// One row of the Microphones tab.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MicRow {
@@ -90,6 +92,18 @@ pub fn move_down(mics: &mut Vec<MicEntry>, id: &str) {
     shift(mics, id, 1);
 }
 
+/// The user confirmed that `d` is their microphone (the missing-microphone window's
+/// offer): it is listed (a device new to the app is not yet, as a seen device it goes
+/// into the saved settings too) and made Preferred in the edited settings only, so the
+/// Microphones tab shows the change until Save.
+pub fn make_preferred(draft: &mut Draft, d: &DeviceInfo) {
+    let seen = std::slice::from_ref(d);
+    if !draft.base().microphones.iter().any(|m| m.id == d.id) {
+        draft.rebase(|s| merge_known(&mut s.microphones, seen));
+    }
+    set_group(&mut draft.settings.microphones, &d.id, MicGroup::Preferred);
+}
+
 /// Puts `id` into group `g`. Becoming Preferred puts it last in the priority order.
 pub fn set_group(mics: &mut Vec<MicEntry>, id: &str, g: MicGroup) {
     drop_repeats(mics);
@@ -128,6 +142,31 @@ pub fn display_name(name: &str, short: bool) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_new_to_the_app_is_listed_and_made_preferred_unsaved() {
+        let saved = scribehook_core::settings::Settings {
+            microphones: vec![MicEntry {
+                id: "a".into(),
+                last_name: "Headset".into(),
+                group: MicGroup::Preferred,
+            }],
+            ..Default::default()
+        };
+        let mut draft = Draft::new(saved);
+        let back = DeviceInfo {
+            id: "a2".into(),
+            name: "Headset".into(),
+        };
+        make_preferred(&mut draft, &back);
+        let group = |mics: &[MicEntry]| mics.iter().find(|m| m.id == "a2").map(|m| m.group);
+        assert_eq!(group(&draft.base().microphones), Some(MicGroup::Neutral));
+        assert_eq!(
+            group(&draft.settings.microphones),
+            Some(MicGroup::Preferred)
+        );
+        assert!(draft.is_dirty(), "the change waits for Save");
+    }
 
     #[test]
     fn short_names_keep_the_device_part() {

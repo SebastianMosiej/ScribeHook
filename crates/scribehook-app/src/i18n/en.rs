@@ -378,7 +378,7 @@ impl Catalog for En {
 
     fn same_name_offer(&self, name: &str) -> String {
         format!(
-            "“{name}” has the name of your preferred microphone. If it is the same device, make it preferred; other devices often share this name."
+            "“{name}” has the name of your preferred microphone. If it is the same microphone, make it preferred; other devices often share this name."
         )
     }
 
