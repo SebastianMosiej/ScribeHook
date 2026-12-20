@@ -397,6 +397,12 @@ impl Catalog for Pl {
         format!("Kolejka (oczekujące: {pending}, błędy: {failed})")
     }
 
+    fn hotkey_types(&self, c: char) -> String {
+        format!(
+            "Na Twojej klawiaturze ten skrót wpisuje „{c}”: gdy ScribeHook działa, żaden program nie dostanie tego znaku. Wybierz inny klawisz albo dodaj Win."
+        )
+    }
+
     fn same_name_offer(&self, name: &str) -> String {
         format!(
             "„{name}” ma nazwę Twojego preferowanego mikrofonu. Jeśli to ten sam mikrofon, ustaw go jako preferowany; tę nazwę często mają też inne urządzenia."

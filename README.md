@@ -42,7 +42,9 @@ order:
    (it defaults to GET, which answers 404). n8n's Test URL (`/webhook-test/`) takes one
    request after **Listen for test event**; notes need the Production URL (`/webhook/`)
    with the workflow active.
-4. **General:** the shortcut (default **Ctrl+Alt+R**), the UI language (English, Polski or
+4. **General:** the shortcut (default **Ctrl+Alt+R**; a Ctrl+Alt shortcut that types a
+   character on your keyboard, such as Ctrl+Alt+S for "ś" on a Polish one, is flagged,
+   since no program would get that character while the app runs), the UI language (English, Polski or
    System), the theme, and whether the app starts with Windows, starts in the tray (with a
    notice that it is running, which can be turned off) and stays in the tray when you close
    the window.

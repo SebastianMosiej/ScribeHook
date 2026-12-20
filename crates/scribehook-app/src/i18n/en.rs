@@ -376,6 +376,12 @@ impl Catalog for En {
         format!("Queue ({pending} pending, {failed} {noun})")
     }
 
+    fn hotkey_types(&self, c: char) -> String {
+        format!(
+            "On your keyboard this shortcut types “{c}”: while ScribeHook runs, no program gets that character. Choose another key, or add Win."
+        )
+    }
+
     fn same_name_offer(&self, name: &str) -> String {
         format!(
             "“{name}” has the name of your preferred microphone. If it is the same microphone, make it preferred; other devices often share this name."

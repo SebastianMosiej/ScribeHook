@@ -200,6 +200,8 @@ pub trait Catalog {
     fn unreadable_jobs(&self, n: usize) -> String;
     /// The offer of `name`, a connected device with a preferred microphone's name.
     fn same_name_offer(&self, name: &str) -> String;
+    /// The shortcut types `c` on this keyboard (see [`hotkey_types`]).
+    fn hotkey_types(&self, c: char) -> String;
     /// Decimal separator for [`format_bytes`].
     fn decimal_separator(&self) -> char;
     /// The question asked before `action`, counts filled in.
@@ -395,6 +397,12 @@ pub fn disk_blocked(lang: Lang, free: u64, block: u64) -> String {
 /// "Queue (N pending, M errors)".
 pub fn queue_summary(lang: Lang, pending: usize, failed: usize) -> String {
     catalog(lang).queue_summary(pending, failed)
+}
+
+/// The warning that the shortcut types `c` with the keyboard layout in use (Ctrl+Alt is
+/// AltGr), so other programs would not get it.
+pub fn hotkey_types(lang: Lang, c: char) -> String {
+    catalog(lang).hotkey_types(c)
 }
 
 /// The missing-microphone window's offer of `name`, a device with a preferred

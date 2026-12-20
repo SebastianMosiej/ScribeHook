@@ -104,6 +104,56 @@ fn is_standalone(key: Code) -> bool {
         .is_some_and(|n| (13..=24).contains(&n))
 }
 
+/// The character `h` types in the keyboard layout of this thread, if it types one:
+/// Windows takes Ctrl+Alt for AltGr, so on many layouts a Ctrl+Alt shortcut is a
+/// character (Polish Ctrl+Alt+S is "ś", German Ctrl+Alt+Q is "@"), which the registered
+/// shortcut would take away from every program. `None` with Win (AltGr never holds it),
+/// without both Ctrl and Alt, for function keys, and for a key that types nothing.
+pub fn altgr_char(h: &HotKey) -> Option<char> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardLayout, MAPVK_VK_TO_VSC, MapVirtualKeyExW, ToUnicodeEx, VK_CONTROL, VK_MENU,
+        VK_SHIFT,
+    };
+    /// `ToUnicodeEx` leaves the keyboard state (a dead key in progress) unchanged.
+    const KEEP_KEYBOARD_STATE: u32 = 0x4;
+    const DOWN: u8 = 0x80;
+    let altgr = Modifiers::CONTROL | Modifiers::ALT;
+    if !h.mods.contains(altgr) || h.mods.contains(Modifiers::META) {
+        return None;
+    }
+    // A letter's or a digit's virtual key is its upper-case ASCII code.
+    let vk = match key_name(h.key).as_bytes() {
+        [c @ (b'A'..=b'Z' | b'0'..=b'9')] => u32::from(*c),
+        _ => return None,
+    };
+    let mut state = [0u8; 256];
+    state[usize::from(VK_CONTROL.0)] = DOWN;
+    state[usize::from(VK_MENU.0)] = DOWN;
+    if h.mods.contains(Modifiers::SHIFT) {
+        state[usize::from(VK_SHIFT.0)] = DOWN;
+    }
+    let mut out = [0u16; 8];
+    // SAFETY: plain calls with buffers that live across them; they read the layout only.
+    let n = unsafe {
+        let layout = GetKeyboardLayout(0);
+        let scan = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, Some(layout));
+        ToUnicodeEx(
+            vk,
+            scan,
+            &state,
+            &mut out,
+            KEEP_KEYBOARD_STATE,
+            Some(layout),
+        )
+    };
+    // Negative: a dead key, which types its accent with the next key.
+    let len = usize::try_from(n.unsigned_abs()).ok()?.min(out.len());
+    char::decode_utf16(out[..len].iter().copied())
+        .next()?
+        .ok()
+        .filter(|c| !c.is_control())
+}
+
 /// The registered shortcut. Create and use it on the thread that runs the window message
 /// loop (the UI thread): Windows delivers the hotkey there.
 pub struct HotkeyBinding {
@@ -168,6 +218,25 @@ impl HotkeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_ctrl_alt_letter_or_digit_without_win_can_type_a_character() {
+        // Whatever the layout of the machine running the tests, these never type one.
+        for s in [
+            "Ctrl+R",
+            "Alt+R",
+            "Ctrl+Shift+R",
+            "Ctrl+Alt+Win+S",
+            "Ctrl+Alt+F5",
+            "F13",
+        ] {
+            assert_eq!(altgr_char(&parse(s).unwrap()), None, "{s}");
+        }
+        // These ask the layout; the answer depends on it, and nothing may break.
+        for s in ["Ctrl+Alt+R", "Ctrl+Alt+S", "Ctrl+Alt+Shift+A", "Ctrl+Alt+7"] {
+            let _ = altgr_char(&parse(s).unwrap());
+        }
+    }
 
     #[test]
     fn parse_format_roundtrip() {

@@ -118,9 +118,17 @@ impl GeneralTab {
                         if let Some(captured) = self.capture(ui) {
                             s.hotkey = captured;
                         }
-                    } else if hotkey::parse(&s.hotkey).is_err() {
-                        let issue = hotkey::HotkeyIssue::Unparsable;
-                        ui.colored_label(theme.error, i18n::hotkey_issue(lang, issue));
+                    } else {
+                        match hotkey::parse(&s.hotkey) {
+                            Err(issue) => {
+                                ui.colored_label(theme.error, i18n::hotkey_issue(lang, issue));
+                            }
+                            Ok(h) => {
+                                if let Some(c) = hotkey::altgr_char(&h) {
+                                    ui.colored_label(theme.warning, i18n::hotkey_types(lang, c));
+                                }
+                            }
+                        }
                     }
                     ui.label(
                         egui::RichText::new(i18n::t(lang, T::HotkeyHint)).color(theme.muted_text),
