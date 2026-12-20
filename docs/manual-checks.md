@@ -291,7 +291,7 @@ Also check:
   restart; with a read-only `settings.json` no position is written (the log says so). A
   move within half a second before the process is killed is lost by design.
 - **Job files a newer version wrote:** close the app with two notes queued; in one
-  `job.json` set `"state": "maybe_sent"`, in the other write `{ broken` → after a start
+  `job.json` set `"state": "maybe_delivered"`, in the other write `{ broken` → after a start
   the first shows as failed (Retry and Delete work) and the Status tab says that 1
   recording could not be read; both folders are still there.
 - **Grouped failure notices:** with a few notes failed, set a wrong API key and

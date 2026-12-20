@@ -392,10 +392,10 @@ impl Catalog for Pl {
 
     fn unreadable_jobs(&self, n: usize) -> String {
         if n == 1 {
-            "Nie udało się odczytać 1 nagrania z folderu roboczego, być może zapisała je nowsza wersja. Zostaje tam; nic nie zostało usunięte.".into()
+            "Nie udało się odczytać 1 nagrania z folderu roboczego; mogła je zapisać nowsza wersja. Zostaje tam; nic nie zostało usunięte.".into()
         } else {
             format!(
-                "Nie udało się odczytać nagrań z folderu roboczego: {n}. Być może zapisała je nowsza wersja. Zostają tam; nic nie zostało usunięte."
+                "Nie udało się odczytać nagrań z folderu roboczego: {n}. Mogła je zapisać nowsza wersja. Zostają tam; nic nie zostało usunięte."
             )
         }
     }

@@ -71,6 +71,10 @@ pub async fn run(ctx: &Ctx, retry_failed: bool) -> Result<ExitCode> {
 
     let queued = worker.resume()?;
     println!("resumed: {queued} queued");
+    let unreadable = worker.summary().unreadable;
+    if unreadable > 0 {
+        println!("{unreadable} job folders could not be read; left on disk");
+    }
     worker.retry_archives(true);
     // A settings fix (key, URL) is the usual reason for a Config failure: try those again,
     // once each (`--retry-failed` retries every failed job).

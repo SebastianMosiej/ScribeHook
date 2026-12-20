@@ -371,10 +371,10 @@ impl Catalog for En {
 
     fn unreadable_jobs(&self, n: usize) -> String {
         if n == 1 {
-            "1 recording in the working folder could not be read, maybe written by a newer version. It stays there; nothing was deleted.".into()
+            "1 recording in the working folder could not be read, possibly written by a newer version. It stays there; nothing was deleted.".into()
         } else {
             format!(
-                "{n} recordings in the working folder could not be read, maybe written by a newer version. They stay there; nothing was deleted."
+                "{n} recordings in the working folder could not be read, possibly written by a newer version. They stay there; nothing was deleted."
             )
         }
     }

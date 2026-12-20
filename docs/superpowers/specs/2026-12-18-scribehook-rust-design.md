@@ -112,7 +112,7 @@ The `Transcriber` and `Sink` traits are extension points for future features (lo
 ### 6.2 Queue and retries (the heart of stability)
 - Directory `%LOCALAPPDATA%\ScribeHook\jobs\<id>\` per recording: `audio.wav`, `job.json` (state, attempts, last error, transcription).
 - `id` = UUID v7 (time-sortable).
-- States: `Recording → Recorded → Transcribed → Delivered` (+ `Failed` after retries are exhausted, + `Discarded`). `job.json` is written atomically (write to a temporary file + rename).
+- States: `Recording → Recorded → Transcribed → Delivered` (+ `Failed` after retries are exhausted, + `Discarded`). `job.json` is written atomically (write to a temporary file + rename). A `job.json` from a newer build is read as far as understood: an unknown state as `Failed` (the user can retry or delete it), an unknown failure class or error left out. A job folder whose `job.json` still cannot be read stays on disk untouched and is counted on the Status tab.
 - **The transcription is stored in the job** – retrying the webhook does not call ElevenLabs again (cost).
 - Retried: network errors, timeouts, HTTP 408/429/5xx. Backoff: 10 s, 30 s, 2 min, 10 min, 30 min, then every 1 h; max 24 h per stage by default (settable in General, 1–168 h; transcription, delivery) counted from that stage's first failure, then `Failed` after 3 more failed attempts (a PC that slept through the 24 h gets its retries when it wakes). 4xx (other than 408/429) → `Failed` immediately (bad key/URL – retrying will not help).
 - After application start: resume all unfinished jobs; `Recording` with no recording in progress → `Recorded` (whatever was saved).
