@@ -106,26 +106,39 @@ impl JobStore {
 
     /// All readable jobs sorted by id. Anything else is skipped, logged and left on disk.
     pub fn load_all(&self) -> io::Result<Vec<Job>> {
+        self.load_all_counted().map(|(jobs, _)| jobs)
+    }
+
+    /// Like [`load_all`](Self::load_all), with the number of job directories skipped
+    /// (their `job.json` missing, unreadable or not understood): notes on disk that the
+    /// queue does not show.
+    pub fn load_all_counted(&self) -> io::Result<(Vec<Job>, usize)> {
         let mut jobs = Vec::new();
+        let mut skipped = 0;
         for (id, dir) in job_dirs(&self.root)? {
             let name = dir_name(&dir);
             let bytes = match std::fs::read(self.job_file(id)) {
                 Ok(b) => b,
                 Err(e) => {
                     tracing::warn!(dir = %name, kind = ?e.kind(), "skipping job dir without readable job.json");
+                    skipped += 1;
                     continue;
                 }
             };
             match serde_json::from_slice::<Job>(&bytes) {
                 Ok(job) if job.id == id => jobs.push(job),
-                Ok(_) => tracing::warn!(dir = %name, "skipping job dir whose job.json id differs"),
+                Ok(_) => {
+                    tracing::warn!(dir = %name, "skipping job dir whose job.json id differs");
+                    skipped += 1;
+                }
                 Err(e) => {
                     tracing::warn!(dir = %name, kind = ?e.classify(), "skipping unparsable job.json");
+                    skipped += 1;
                 }
             }
         }
         jobs.sort_by_key(|j| j.id);
-        Ok(jobs)
+        Ok((jobs, skipped))
     }
 
     /// Deletes the whole job directory (not via the Recycle Bin). Idempotent.

@@ -83,6 +83,9 @@ pub struct QueueSummary {
     pub retrying: usize,
     /// The earliest `first_failure_at` among Failed jobs (drives the reminder).
     pub oldest_failed_at: Option<DateTime<Utc>>,
+    /// Job directories whose `job.json` could not be read at the start: notes left on
+    /// disk that the queue does not hold.
+    pub unreadable: usize,
 }
 
 /// Everything the worker needs from the outside.
@@ -193,6 +196,8 @@ pub struct Worker {
     jobs: Vec<Job>,
     /// Jobs whose latest state could not be saved yet.
     dirty: HashSet<JobId>,
+    /// Job directories the start could not read (see [`QueueSummary::unreadable`]).
+    unreadable: usize,
 }
 
 /// The upload description of a job's audio.
@@ -321,6 +326,7 @@ impl Worker {
             deps,
             jobs: Vec::new(),
             dirty: HashSet::new(),
+            unreadable: 0,
         }
     }
 
@@ -331,7 +337,10 @@ impl Worker {
 
     /// The queue counts; the one place that counts job states.
     pub fn summary(&self) -> QueueSummary {
-        let mut s = QueueSummary::default();
+        let mut s = QueueSummary {
+            unreadable: self.unreadable,
+            ..QueueSummary::default()
+        };
         for j in &self.jobs {
             if is_queued(j) {
                 s.pending += 1;
@@ -424,7 +433,8 @@ impl Worker {
     /// are left to [`Worker::retry_archives`].
     pub fn resume(&mut self) -> io::Result<usize> {
         sweep_leftovers(self.deps.store.root());
-        let loaded = self.deps.store.load_all()?;
+        let (loaded, unreadable) = self.deps.store.load_all_counted()?;
+        self.unreadable = unreadable;
         self.jobs.clear();
         self.dirty.clear();
         for job in loaded {

@@ -390,6 +390,16 @@ impl Catalog for Pl {
         format!("Kolejka (oczekujące: {pending}, błędy: {failed})")
     }
 
+    fn unreadable_jobs(&self, n: usize) -> String {
+        if n == 1 {
+            "Nie udało się odczytać 1 nagrania z folderu roboczego, być może zapisała je nowsza wersja. Zostaje tam; nic nie zostało usunięte.".into()
+        } else {
+            format!(
+                "Nie udało się odczytać nagrań z folderu roboczego: {n}. Być może zapisała je nowsza wersja. Zostają tam; nic nie zostało usunięte."
+            )
+        }
+    }
+
     fn jobs_of_deleted_destination(&self, n: usize) -> String {
         match plural(n) {
             Plural::One => "1 nagranie w kolejce jest kierowane do niego i zakończy się błędem; usuń je na karcie Stan."

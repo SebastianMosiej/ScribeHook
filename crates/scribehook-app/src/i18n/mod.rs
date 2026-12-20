@@ -194,6 +194,8 @@ pub trait Catalog {
     fn queue_summary(&self, pending: usize, failed: usize) -> String;
     /// `n` (> 0) queued recordings are addressed to a destination about to be deleted.
     fn jobs_of_deleted_destination(&self, n: usize) -> String;
+    /// `n` (> 0) job folders could not be read: their notes stay on disk.
+    fn unreadable_jobs(&self, n: usize) -> String;
     /// Decimal separator for [`format_bytes`].
     fn decimal_separator(&self) -> char;
     /// The question asked before `action`, counts filled in.
@@ -389,6 +391,11 @@ pub fn disk_blocked(lang: Lang, free: u64, block: u64) -> String {
 /// "Queue (N pending, M errors)".
 pub fn queue_summary(lang: Lang, pending: usize, failed: usize) -> String {
     catalog(lang).queue_summary(pending, failed)
+}
+
+/// `n` (> 0) job folders in the working folder could not be read.
+pub fn unreadable_jobs(lang: Lang, n: usize) -> String {
+    catalog(lang).unreadable_jobs(n)
 }
 
 /// A size in decimal units (1 GB = 10^9 bytes, as in the spec): one decimal for GB, whole

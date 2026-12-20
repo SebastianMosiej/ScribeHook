@@ -26,8 +26,23 @@ pub enum JobState {
     Recorded,
     Transcribed,
     Delivered,
-    Failed,
     Discarded,
+    /// Also any state this build does not know (a newer build wrote it): the note shows
+    /// up as failed, so the user can retry or delete it. (Last: serde asks it of the
+    /// catch-all.)
+    #[serde(other)]
+    Failed,
+}
+
+/// An optional value a newer build may have written in a form this build does not know:
+/// read as `None` instead of making the whole `job.json` unreadable.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// Why a job ended in [`JobState::Failed`].
@@ -91,9 +106,9 @@ pub struct Job {
     pub late_failures: u32,
     #[serde(default)]
     pub next_attempt_at: Option<DateTime<Utc>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub failure: Option<FailureClass>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub last_error: Option<StageError>,
     #[serde(default)]
     pub transcript: Option<Transcript>,

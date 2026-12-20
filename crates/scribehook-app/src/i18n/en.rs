@@ -369,6 +369,16 @@ impl Catalog for En {
         format!("Queue ({pending} pending, {failed} {noun})")
     }
 
+    fn unreadable_jobs(&self, n: usize) -> String {
+        if n == 1 {
+            "1 recording in the working folder could not be read, maybe written by a newer version. It stays there; nothing was deleted.".into()
+        } else {
+            format!(
+                "{n} recordings in the working folder could not be read, maybe written by a newer version. They stay there; nothing was deleted."
+            )
+        }
+    }
+
     fn jobs_of_deleted_destination(&self, n: usize) -> String {
         if n == 1 {
             "1 queued recording is addressed to it and will fail; delete it on the Status tab."

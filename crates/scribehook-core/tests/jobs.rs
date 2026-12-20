@@ -100,8 +100,30 @@ fn corrupt_job_json_is_skipped_not_deleted() {
     let bad = make(&store, 1);
     let path = store.job_dir(bad.id).join(JOB_FILE);
     std::fs::write(&path, "{ not json").unwrap();
-    assert_eq!(store.load_all().unwrap(), vec![good]);
+    assert_eq!(store.load_all().unwrap(), vec![good.clone()]);
+    assert_eq!(store.load_all_counted().unwrap(), (vec![good], 1));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+}
+
+#[test]
+fn values_a_newer_build_wrote_are_read_as_a_failed_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = JobStore::open(dir.path()).unwrap();
+    let j = make(&store, 0);
+    let path = store.job_dir(j.id).join(JOB_FILE);
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    v["state"] = "maybe_delivered".into();
+    v["failure"] = "possibly_sent".into();
+    v["last_error"] = serde_json::json!({ "stage": "archive", "class": "unknown" });
+    std::fs::write(&path, v.to_string()).unwrap();
+    let (jobs, skipped) = store.load_all_counted().unwrap();
+    assert_eq!(skipped, 0);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].state, JobState::Failed);
+    assert_eq!(jobs[0].failure, None);
+    assert_eq!(jobs[0].last_error, None);
+    assert_eq!(jobs[0].device_name, j.device_name);
 }
 
 #[test]

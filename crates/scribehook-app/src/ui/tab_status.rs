@@ -183,6 +183,9 @@ impl StatusTab {
             view.queue.pending,
             view.queue.failed,
         ));
+        if view.queue.unreadable > 0 {
+            ui.label(i18n::unreadable_jobs(lang, view.queue.unreadable));
+        }
         let failed = view
             .jobs
             .iter()
