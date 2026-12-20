@@ -94,6 +94,9 @@ pub enum Notice {
     FailedOverdue { n: usize },
     /// The hotkey was pressed while the job queue moves; nothing was recorded.
     QueueMoving,
+    /// A recording could not be added to the queue yet (its completion keeps failing);
+    /// it is kept on disk and queued at the latest by the next start.
+    RecordingNotQueued,
 }
 
 /// Something the runtime must do.

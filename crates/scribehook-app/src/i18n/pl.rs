@@ -525,6 +525,10 @@ impl Catalog for Pl {
                 "Ustawienia wymagają uwagi",
                 "Nic nie zostało nagrane. Zakładka Stan pokazuje, co poprawić.".into(),
             ),
+            Notice::RecordingNotQueued => (
+                "Nagranie jeszcze nie w kolejce",
+                "Nagranie jest zapisane na dysku, ale nie udało się dodać go do kolejki. Trafi do niej najpóźniej przy następnym uruchomieniu.".into(),
+            ),
             Notice::QueueMoving => (
                 "Nagrywanie niedostępne",
                 "Kolejka przenosi się do nowego folderu roboczego. Nagrywanie będzie możliwe za chwilę.".into(),

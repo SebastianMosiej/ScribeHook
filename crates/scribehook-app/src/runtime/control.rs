@@ -42,14 +42,17 @@ const REMOVE_RETRY_MAX: Duration = Duration::from_secs(60);
 /// minutes).
 const REMOVE_TRIES: u32 = 30;
 
+/// `first` doubled for each failed try after the first, at most `max`.
+fn doubling_delay(first: Duration, max: Duration, tries: u32) -> Duration {
+    first
+        .saturating_mul(1u32 << tries.saturating_sub(1).min(16))
+        .min(max)
+}
+
 /// The wait after the `tries`th failed removal of a discarded job, or `None` to stop:
 /// the job is marked `Discarded`, so the next start deletes it.
 fn removal_delay(tries: u32) -> Option<Duration> {
-    (tries < REMOVE_TRIES).then(|| {
-        REMOVE_RETRY
-            .saturating_mul(1u32 << tries.saturating_sub(1).min(16))
-            .min(REMOVE_RETRY_MAX)
-    })
+    (tries < REMOVE_TRIES).then(|| doubling_delay(REMOVE_RETRY, REMOVE_RETRY_MAX, tries))
 }
 
 /// A discarded job whose folder could not be removed yet.
@@ -60,9 +63,39 @@ struct Removal {
     /// When it is tried next.
     next: Instant,
 }
-/// How often a recording whose completion failed (a save or repair error, such as a
-/// scanner holding `job.json`) is completed again.
+/// The first wait before a recording whose completion failed (a save or repair error,
+/// such as a scanner holding `job.json`) is completed again; it doubles with each try,
+/// up to [`COMPLETE_RETRY_MAX`].
 const COMPLETE_RETRY: Duration = Duration::from_secs(2);
+/// The longest wait between two tries to complete a recording.
+const COMPLETE_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+/// Tries before a recording is left to the next start (about an hour).
+const COMPLETE_TRIES: u32 = 20;
+/// Failed tries after which the user is told that a recording is not queued yet.
+const COMPLETE_TELL_AFTER: u32 = 3;
+
+/// The wait after the `tries`th failed completion with an error of `kind`, or `None` to
+/// stop: an unreadable or too large recording (`InvalidData`, `InvalidInput`) cannot get
+/// better, and after [`COMPLETE_TRIES`] the next start takes over. The job stays
+/// `Recording` on disk either way, so the next start recovers it.
+fn completion_delay(tries: u32, kind: io::ErrorKind) -> Option<Duration> {
+    let hopeless = matches!(
+        kind,
+        io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput
+    );
+    (!hopeless && tries < COMPLETE_TRIES)
+        .then(|| doubling_delay(COMPLETE_RETRY, COMPLETE_RETRY_MAX, tries))
+}
+
+/// A recording whose completion failed, with its ending.
+struct Completion {
+    job: Job,
+    ended: RecorderEvent,
+    /// Failed tries so far.
+    tries: u32,
+    /// When it is tried next.
+    next: Instant,
+}
 /// How often overdue failed jobs are counted again (they become overdue as time passes,
 /// with no queue change).
 const OVERDUE_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -209,12 +242,9 @@ struct ControlLoop {
     /// Discarded jobs whose directory could not be removed yet (the recorder may still
     /// hold the WAV open); retried with a growing wait (see [`removal_delay`]).
     to_remove: Vec<Removal>,
-    /// Recordings whose completion failed, with their ending: retried every
-    /// [`COMPLETE_RETRY`] until they are queued (or, if the app ends first, recovered by
-    /// the next start).
-    to_complete: Vec<(Job, RecorderEvent)>,
-    /// When `to_complete` is tried next.
-    next_complete: Instant,
+    /// Recordings whose completion failed: retried with a growing wait (see
+    /// [`completion_delay`]) until they are queued, or left to the next start.
+    to_complete: Vec<Completion>,
     /// The transcription test whose recording runs.
     test: Option<TestRecording>,
     /// Cancels the transcription test's upload, once its recording has ended.
@@ -258,7 +288,6 @@ impl ControlLoop {
             job: None,
             to_remove: Vec::new(),
             to_complete: Vec::new(),
-            next_complete: Instant::now(),
             test: None,
             test_cancel: None,
             exited: false,
@@ -284,7 +313,9 @@ impl ControlLoop {
             let retry = (!paused)
                 .then(|| self.to_remove.iter().map(|r| r.next).min())
                 .flatten();
-            let complete = (!paused && !self.to_complete.is_empty()).then_some(self.next_complete);
+            let complete = (!paused)
+                .then(|| self.to_complete.iter().map(|c| c.next).min())
+                .flatten();
             let deadline = [
                 self.controller.next_deadline(),
                 self.debouncer.deadline(),
@@ -356,7 +387,7 @@ impl ControlLoop {
                 self.retry_removals(Instant::now());
             }
             let now = Instant::now();
-            if self.moving.is_none() && !self.to_complete.is_empty() && now >= self.next_complete {
+            if self.moving.is_none() {
                 self.retry_completions(now);
             }
             if self.debouncer.due(now) {
@@ -814,8 +845,37 @@ impl ControlLoop {
         };
         if let Err(e) = self.try_complete(job.clone(), ended) {
             tracing::warn!(job = %job.id, kind = ?e.kind(), "recording not completed; retrying");
-            self.to_complete.push((job, ended.clone()));
-            self.next_complete = Instant::now() + COMPLETE_RETRY;
+            self.completion_failed(
+                Completion {
+                    job,
+                    ended: ended.clone(),
+                    tries: 0,
+                    next: Instant::now(),
+                },
+                e.kind(),
+            );
+        }
+    }
+
+    /// Counts a failed completion: plans the next try, or leaves the recording to the next
+    /// start. The user hears of it once, after a few tries or when it is left.
+    fn completion_failed(&mut self, mut c: Completion, kind: io::ErrorKind) {
+        c.tries += 1;
+        let delay = completion_delay(c.tries, kind);
+        if c.tries == COMPLETE_TELL_AFTER || (delay.is_none() && c.tries < COMPLETE_TELL_AFTER) {
+            self.execute(Effect::Notify(Notice::RecordingNotQueued));
+        }
+        match delay {
+            Some(d) => {
+                c.next = Instant::now() + d;
+                self.to_complete.push(c);
+            }
+            None => tracing::warn!(
+                job = %c.job.id,
+                ?kind,
+                tries = c.tries,
+                "recording not completed; the next start recovers it"
+            ),
         }
     }
 
@@ -836,22 +896,42 @@ impl ControlLoop {
         Ok(())
     }
 
-    /// Completes again the recordings whose completion failed; only failures stay.
+    /// Completes again the recordings whose completion failed and whose try is due.
     fn retry_completions(&mut self, now: Instant) {
-        let pending = std::mem::take(&mut self.to_complete);
-        for (job, ended) in pending {
-            match self.try_complete(job.clone(), &ended) {
-                Ok(()) => tracing::info!(job = %job.id, "recording completed on a retry"),
-                Err(_) => self.to_complete.push((job, ended)),
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.to_complete)
+            .into_iter()
+            .partition(|c| c.next <= now);
+        self.to_complete = later;
+        for c in due {
+            match self.try_complete(c.job.clone(), &c.ended) {
+                Ok(()) => tracing::info!(job = %c.job.id, "recording completed on a retry"),
+                Err(e) => self.completion_failed(c, e.kind()),
             }
         }
-        self.next_complete = now + COMPLETE_RETRY;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recording_that_cannot_be_completed_is_tried_less_often_then_left_to_the_next_start() {
+        use io::ErrorKind::{InvalidData, InvalidInput, PermissionDenied};
+        assert_eq!(completion_delay(1, PermissionDenied), Some(COMPLETE_RETRY));
+        assert_eq!(
+            completion_delay(2, PermissionDenied),
+            Some(COMPLETE_RETRY * 2)
+        );
+        assert_eq!(
+            completion_delay(12, PermissionDenied),
+            Some(COMPLETE_RETRY_MAX)
+        );
+        assert_eq!(completion_delay(COMPLETE_TRIES, PermissionDenied), None);
+        // A damaged or too large file cannot get better: left to the next start at once.
+        assert_eq!(completion_delay(1, InvalidData), None);
+        assert_eq!(completion_delay(1, InvalidInput), None);
+    }
 
     #[test]
     fn an_undeletable_discarded_job_is_tried_less_often_then_left_to_the_next_start() {
