@@ -58,6 +58,14 @@ pub struct TranscriptionTab {
 }
 
 impl TranscriptionTab {
+    /// The last test's transcript, if it gave one.
+    pub fn transcript(&self) -> Option<&str> {
+        match &self.test {
+            Some(TestState::Done(Ok(text))) => Some(text),
+            _ => None,
+        }
+    }
+
     /// Draws the tab; edits go to `draft`; `stored` says whether the key is saved.
     pub fn draw(
         &mut self,

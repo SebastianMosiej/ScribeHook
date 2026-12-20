@@ -3,6 +3,7 @@
 pub mod destination_list;
 pub mod disk_blocked;
 pub mod draft;
+pub mod fonts;
 pub mod main_window;
 pub mod mic_list;
 pub mod missing_mic;

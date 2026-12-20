@@ -52,6 +52,7 @@ use crate::theme::{self, Theme};
 use crate::tray::{self, MenuId, Tray};
 use crate::ui::disk_blocked::{self, DiskBlockedAction};
 use crate::ui::draft::{self, ApplyError};
+use crate::ui::fonts::Fallbacks;
 use crate::ui::main_window::{MainWindow, MoveState, WindowAction, WindowView};
 use crate::ui::missing_mic::{self, MissingMicAction};
 use crate::ui::quit::{self, QuitAsk};
@@ -489,6 +490,8 @@ struct App {
     root_shown: bool,
     /// The main window (drawn in the root viewport).
     main: MainWindow,
+    /// Fonts loaded for the scripts the shown names and transcripts use.
+    fonts: Fallbacks,
     secrets: Arc<dyn SecretStore>,
     settings_path: PathBuf,
     /// Why saving over the settings file is not safe (see `ReadSettings::save_refusal`).
@@ -634,6 +637,7 @@ impl App {
             root_hwnd: None,
             root_shown: false,
             main,
+            fonts: Fallbacks::default(),
             secrets: s.secrets,
             settings_path: s.settings_path,
             save_refusal: s.save_refusal,
@@ -1514,6 +1518,24 @@ fn effect_name(e: &Effect) -> &'static str {
     }
 }
 
+impl App {
+    /// Loads a font for any script the device names (the widget, the dialogs, the
+    /// Microphones tab) or the main window's texts need. Here, not in `ui`: the widget
+    /// shows a device name while the main window is hidden and `ui` does not run.
+    fn cover_scripts(&mut self, ctx: &egui::Context) {
+        let devices = self
+            .snapshot
+            .read()
+            .map(|s| s.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let texts = devices
+            .iter()
+            .map(String::as_str)
+            .chain(self.main.shown_texts());
+        self.fonts.cover(ctx, texts);
+    }
+}
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.declare_widget(ctx);
@@ -1551,6 +1573,7 @@ impl eframe::App for App {
             self.on_tray_action(id);
         }
         self.sync_tray();
+        self.cover_scripts(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

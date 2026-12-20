@@ -317,6 +317,17 @@ impl MainWindow {
             .then_some(self.problems.as_slice())
     }
 
+    /// Text from outside the app it shows: names typed in, last known microphone names
+    /// and the test transcript (for [`crate::ui::fonts::Fallbacks`]).
+    pub fn shown_texts(&self) -> impl Iterator<Item = &str> {
+        let s = &self.draft.settings;
+        s.destinations
+            .iter()
+            .map(|d| d.name.as_str())
+            .chain(s.microphones.iter().map(|m| m.last_name.as_str()))
+            .chain(self.transcription.transcript())
+    }
+
     /// The window was hidden: stop what only runs while it is seen (level meters).
     pub fn on_hide(&mut self) {
         self.mics.stop();
