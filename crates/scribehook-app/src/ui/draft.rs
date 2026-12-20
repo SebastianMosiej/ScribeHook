@@ -54,9 +54,16 @@ impl SecretEdits {
         self.changes().next().is_none()
     }
 
-    /// The edit of `provider`'s API key, for its field.
+    /// The edit of `provider`'s API key, for its field. Call [`Self::drop_unchanged`]
+    /// after the field, so an untouched one leaves no entry behind.
     pub fn api_key_mut(&mut self, provider: TranscriptionProvider) -> &mut SecretField {
         self.api_keys.entry(provider).or_default()
+    }
+
+    /// Forgets API key entries left `Unchanged`: edits equal to no edits compare equal, so
+    /// drawing the field does not look like a change to the window.
+    pub fn drop_unchanged(&mut self) {
+        self.api_keys.retain(|_, f| *f != SecretField::Unchanged);
     }
 
     /// The pending change for `key`, if any.
@@ -231,18 +238,16 @@ pub fn apply(draft: &Draft, store: &dyn SecretStore, path: &Path) -> Result<Appl
 /// What the draft would change compared with what is saved.
 pub fn changes(draft: &Draft) -> Applied {
     let (old, new, secrets) = (&draft.base, &draft.settings, &draft.secrets);
-    let (api_keys, destination_secrets) =
-        secrets.changes().fold((false, false), |(a, d), (k, _)| {
-            let key = matches!(k, SecretKey::ApiKey(_));
-            (a || key, d || !key)
-        });
+    let is_api_key = |k: &SecretKey| matches!(k, SecretKey::ApiKey(_));
+    let api_key_changed = secrets.changes().any(|(k, _)| is_api_key(&k));
+    let destination_secrets = secrets.changes().any(|(k, _)| !is_api_key(&k));
     Applied {
         hotkey: old.hotkey != new.hotkey,
         language: old.ui_language != new.ui_language,
         microphones: old.microphones != new.microphones,
         transcription: old.transcription != new.transcription
             || old.source != new.source
-            || api_keys,
+            || api_key_changed,
         destinations: old.destinations != new.destinations
             || old.active_destination != new.active_destination
             || destination_secrets,
@@ -311,6 +316,17 @@ impl SecretStore for DraftSecretView {
 mod tests {
     use super::*;
     use scribehook_core::secrets::MemoryStore;
+
+    #[test]
+    fn an_api_key_field_drawn_but_untouched_leaves_no_edit() {
+        let mut edits = SecretEdits::default();
+        let _ = edits.api_key_mut(TranscriptionProvider::ElevenLabs);
+        edits.drop_unchanged();
+        assert_eq!(edits, SecretEdits::default());
+        *edits.api_key_mut(TranscriptionProvider::ElevenLabs) = SecretField::Clear;
+        edits.drop_unchanged();
+        assert_ne!(edits, SecretEdits::default(), "a real edit stays");
+    }
 
     fn set(v: &str) -> SecretField {
         SecretField::Set(Zeroizing::new(v.to_string()))

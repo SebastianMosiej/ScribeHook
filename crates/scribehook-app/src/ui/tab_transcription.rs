@@ -149,6 +149,7 @@ impl TranscriptionTab {
                 let has_key = stored.has(&SecretKey::ApiKey(provider));
                 let field = draft.secrets.api_key_mut(provider);
                 secret_field(ui, "api_key", field, has_key, lang);
+                draft.secrets.drop_unchanged();
                 ui.end_row();
 
                 let s = &mut draft.settings;

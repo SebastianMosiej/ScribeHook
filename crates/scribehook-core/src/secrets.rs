@@ -16,7 +16,6 @@ pub const SERVICE: &str = "ScribeHook";
 /// reads or overwrites the real secrets.
 pub const DEV_SERVICE: &str = "ScribeHook-dev";
 
-/// CLI name of [`SecretKey::ApiKey`] of ElevenLabs.
 /// CLI name of [`SecretKey::DestinationUrl`].
 const NAME_DESTINATION_URL: &str = "destination-url";
 /// CLI name of [`SecretKey::DestinationSecret`].
@@ -64,7 +63,7 @@ impl SecretKey {
         keys.chain(Self::NAMES.iter().map(|(n, _)| *n))
     }
 
-    /// The key for a command-line `name`; destination secrets need `id`, the API key
+    /// The key for a command-line `name`; destination secrets need `id`, an API key
     /// takes none.
     pub fn from_name(name: &str, id: Option<&DestinationId>) -> Result<Self, SecretNameError> {
         if let Some(p) = TranscriptionProvider::ALL
