@@ -48,7 +48,8 @@ pub async fn run(ctx: &Ctx, retry_failed: bool) -> Result<ExitCode> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let http = HttpContext::new(clock.clone());
     let deps = WorkerDeps {
-        store: JobStore::open(&work_dir)?,
+        // Refused while the app (or another run) uses the folder.
+        store: JobStore::open_locked(&work_dir)?,
         transcriber: build_transcriber(&s.transcription, ctx.secrets.as_ref(), &http),
         sinks: Arc::new(SecretSinkResolver::new(ctx.secrets.clone(), http)),
         settings: Arc::new(s.clone()),

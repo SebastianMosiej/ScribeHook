@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use scribehook_core::destination::DestinationId;
 use scribehook_core::errors::ErrorClass;
-use scribehook_core::jobs::store::JobStore;
+use scribehook_core::jobs::store::{JobStore, LOCK_FILE, is_work_dir_in_use};
 use scribehook_core::jobs::{AUDIO_FILE, FailureClass, JOB_FILE, Job, JobState, Transcript};
 use scribehook_core::settings::Quality;
 
@@ -90,6 +90,24 @@ fn save_is_atomic() {
         .collect();
     assert_eq!(names, vec![JOB_FILE.to_string()]);
     assert_eq!(store.load_all().unwrap()[0].attempts, 3);
+}
+
+#[test]
+fn a_working_folder_is_used_by_one_locked_store_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = JobStore::open_locked(dir.path()).unwrap();
+    let err = JobStore::open_locked(dir.path()).unwrap_err();
+    assert!(is_work_dir_in_use(&err), "{err}");
+    // A store without the lock (the pipeline's, in the same process) still opens.
+    JobStore::open(dir.path()).unwrap();
+    // The lock file is not a job.
+    assert!(first.load_all().unwrap().is_empty());
+    drop(first);
+    assert!(
+        !dir.path().join(LOCK_FILE).exists(),
+        "removed with the lock"
+    );
+    JobStore::open_locked(dir.path()).unwrap();
 }
 
 #[test]

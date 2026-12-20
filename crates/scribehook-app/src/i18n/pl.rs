@@ -196,6 +196,9 @@ impl Catalog for Pl {
             T::MoveFailed => {
                 "Nie udało się przenieść kolejki; folder roboczy nie został zmieniony."
             }
+            T::WorkDirInUse => {
+                "Tego folderu używa inny ScribeHook (na innym koncie Windows albo narzędzie deweloperskie); wybierz inny."
+            }
             T::WorkDirRejected => {
                 "Ten folder nie może przechowywać kolejki: nie ma do niego prawa zapisu albo jest na dysku sieciowym."
             }
@@ -582,6 +585,10 @@ impl Catalog for Pl {
             Notice::SettingsNewer => (
                 "Ustawienia z nowszej wersji",
                 "ScribeHook używa tego, co z nich rozumie, i nie zmienia pliku. Ustawienia zmieniaj w nowszej wersji.".into(),
+            ),
+            Notice::WorkDirInUse => (
+                "Folder roboczy w użyciu",
+                "Wybranego folderu roboczego używa inny ScribeHook (na innym koncie Windows albo narzędzie deweloperskie), więc na razie używany jest domyślny. Nic nie zostało przeniesione.".into(),
             ),
             Notice::WorkDirFallback => (
                 "Folder roboczy niedostępny",

@@ -179,6 +179,9 @@ impl Catalog for En {
             T::WorkDirRejected => {
                 "This folder cannot hold the queue: it is not writable or it is on a network drive."
             }
+            T::WorkDirInUse => {
+                "Another ScribeHook (in another Windows account, or the developer tool) uses this folder; choose another one."
+            }
             T::UiLanguageLabel => "Language",
             T::ThemeLabel => "Theme",
             T::ThemeFollowSystem => "Follow Windows",
@@ -532,6 +535,10 @@ impl Catalog for En {
             Notice::SettingsNewer => (
                 "Settings from a newer version",
                 "ScribeHook uses what it understands of them and does not change the file. Use the newer version to change settings.".into(),
+            ),
+            Notice::WorkDirInUse => (
+                "Working folder in use",
+                "Another ScribeHook (in another Windows account, or the developer tool) uses the chosen working folder, so the default one is used for now. Nothing was moved.".into(),
             ),
             Notice::WorkDirFallback => (
                 "Working folder unavailable",

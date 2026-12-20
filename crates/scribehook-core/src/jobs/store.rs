@@ -24,11 +24,81 @@ fn new_job_id(now: DateTime<Utc>) -> JobId {
     ))
 }
 
+/// The lock file in a working folder: held open, unshared, by the one process that uses
+/// the folder. Hidden, as the folder may be one of the user's own.
+pub const LOCK_FILE: &str = ".scribehook.lock";
+
+/// The working folder is used by another ScribeHook process (another Windows account,
+/// or the dev tool): two would send the same notes, and one would "recover" the other's
+/// recording in progress.
+#[derive(Debug)]
+pub struct WorkDirInUse;
+
+impl std::fmt::Display for WorkDirInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the working folder is used by another ScribeHook process")
+    }
+}
+
+impl std::error::Error for WorkDirInUse {}
+
+/// `e` says that the working folder is used by another process ([`WorkDirInUse`]).
+pub fn is_work_dir_in_use(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<WorkDirInUse>())
+}
+
+/// [`LOCK_FILE`] held open while this lives; closed and removed (when nobody else has
+/// it open) when dropped.
+#[derive(Debug)]
+struct WorkDirLock {
+    file: Option<std::fs::File>,
+    path: PathBuf,
+}
+
+impl WorkDirLock {
+    /// Takes the lock of `root`, or [`WorkDirInUse`] when another process holds it. A
+    /// lock file left by a process that ended is free.
+    fn acquire(root: &Path) -> io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let path = root.join(LOCK_FILE);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .attributes(FILE_ATTRIBUTE_HIDDEN)
+            .open(&path);
+        match file {
+            Ok(file) => Ok(Self {
+                file: Some(file),
+                path,
+            }),
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+                Err(io::Error::other(WorkDirInUse))
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl Drop for WorkDirLock {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// Root convention: `root` is the directory that directly holds the `<id>\` dirs, so
 /// callers pass `paths::default_work_dir()` and do not append "jobs".
 #[derive(Debug)]
 pub struct JobStore {
     root: PathBuf,
+    /// Held by the store opened with [`JobStore::open_locked`]; it stays on the folder
+    /// it was opened on (a [`relocate`](Self::relocate) does not move it).
+    lock: Option<WorkDirLock>,
 }
 
 impl JobStore {
@@ -37,7 +107,19 @@ impl JobStore {
         std::fs::create_dir_all(root)?;
         Ok(Self {
             root: root.to_owned(),
+            lock: None,
         })
+    }
+
+    /// Like [`open`](Self::open), and holds the folder's lock for as long as the store
+    /// lives: one store of each process that uses the folder opens it so.
+    ///
+    /// # Errors
+    /// [`WorkDirInUse`] (see [`is_work_dir_in_use`]) when another process holds it.
+    pub fn open_locked(root: &Path) -> io::Result<Self> {
+        let mut store = Self::open(root)?;
+        store.lock = Some(WorkDirLock::acquire(root)?);
+        Ok(store)
     }
 
     /// Creates `<root>\<id>\` (state `Recording`) and saves `job.json` before returning.

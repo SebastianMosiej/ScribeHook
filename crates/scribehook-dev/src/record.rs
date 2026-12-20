@@ -64,7 +64,8 @@ pub fn record(ctx: &Ctx, seconds: u64) -> Result<ExitCode> {
         }
     }
 
-    let store = JobStore::open(&work_dir)?;
+    // Refused while the app (or a run) uses the folder.
+    let store = JobStore::open_locked(&work_dir)?;
     let job = store.create(
         chrono::Utc::now(),
         chrono::Local::now().fixed_offset(),

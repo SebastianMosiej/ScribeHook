@@ -290,6 +290,11 @@ Also check:
   **Reset widget position** moves the widget to the corner, and it stays there after a
   restart; with a read-only `settings.json` no position is written (the log says so). A
   move within half a second before the process is killed is lost by design.
+- **A working folder in use:** with the app running, `scribehook-dev run --data-root`
+  pointing at the app's data folder → refused, the folder is used by another ScribeHook
+  process; the app keeps working. With `scribehook-dev run` holding another folder,
+  choosing that folder as the working folder → "Another ScribeHook … uses this folder",
+  nothing moves.
 - **Job files a newer version wrote:** close the app with two notes queued; in one
   `job.json` set `"state": "maybe_delivered"`, in the other write `{ broken` → after a start
   the first shows as failed (Retry and Delete work) and the Status tab says that 1

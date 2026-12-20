@@ -640,7 +640,14 @@ impl ControlLoop {
             )));
             return;
         }
-        let store = match JobStore::open(to) {
+        if scribehook_core::paths::same_dir(to, self.deps.store.root()) {
+            // Nothing to move, and this process holds the folder's lock already.
+            let _ = reply.send(Ok(()));
+            return;
+        }
+        // The new folder's lock is taken first: one another process uses is refused
+        // before anything moves.
+        let store = match JobStore::open_locked(to) {
             Ok(s) => s,
             Err(e) => {
                 let _ = reply.send(Err(e));

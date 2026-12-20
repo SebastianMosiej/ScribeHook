@@ -22,7 +22,7 @@ use scribehook_core::audio::{DeviceInfo, list_input_devices};
 use scribehook_core::clock::SystemClock;
 use scribehook_core::disk::{self, DiskStatus};
 use scribehook_core::http_client::HttpContext;
-use scribehook_core::jobs::store::JobStore;
+use scribehook_core::jobs::store::{JobStore, is_work_dir_in_use};
 use scribehook_core::logging::init_logging;
 use scribehook_core::paths::{
     FsProbe, LocalOnlyProbe, RealFsProbe, default_log_dir, default_work_dir,
@@ -333,20 +333,30 @@ pub fn run() -> i32 {
     // A share is not asked here (an offline one would hold the start for its timeouts);
     // the full check runs on its own thread at once.
     let problems = validate(&settings, secrets.as_ref(), &LocalOnlyProbe);
-    // One store for the pipeline, one for the controller's new jobs, on the same root.
-    // An unusable configured folder falls back to the default one; `validate` already
-    // lists the problem, so the window opens and shows it.
+    // One store for the pipeline, one for the controller's new jobs, on the same root;
+    // the controller's holds the folder's lock. An unusable configured folder falls
+    // back to the default one; `validate` already lists the problem, so the window opens
+    // and shows it. One that another process uses is told as such.
     let open_both =
-        |dir: &Path| Ok::<_, std::io::Error>((JobStore::open(dir)?, JobStore::open(dir)?));
+        |dir: &Path| Ok::<_, std::io::Error>((JobStore::open(dir)?, JobStore::open_locked(dir)?));
     let stores = open_both(&settings.effective_work_dir()).or_else(|e| {
-        tracing::error!(kind = ?e.kind(), "working folder unusable; trying the default one");
-        notices.push(Notice::WorkDirFallback);
+        if is_work_dir_in_use(&e) {
+            tracing::error!("working folder used by another process; trying the default one");
+            notices.push(Notice::WorkDirInUse);
+        } else {
+            tracing::error!(kind = ?e.kind(), "working folder unusable; trying the default one");
+            notices.push(Notice::WorkDirFallback);
+        }
         open_both(&default_work_dir())
     });
     let (store, store_again) = match stores {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!(kind = ?e.kind(), "default working folder unusable");
+            tracing::error!(
+                kind = ?e.kind(),
+                in_use = is_work_dir_in_use(&e),
+                "default working folder unusable"
+            );
             return 1;
         }
     };

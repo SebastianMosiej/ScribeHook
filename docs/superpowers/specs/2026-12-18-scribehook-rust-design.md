@@ -210,7 +210,7 @@ The user wants to try other automation platforms later (Zapier, Make, n8n, other
 ### 6.8a Storage and free disk space (user requirement)
 
 **Locations**
-- **Working folder** (the queue: recording in progress, pending jobs and `Failed`) – by default `%LOCALAPPDATA%\ScribeHook\jobs`, changeable in settings.
+- **Working folder** (the queue: recording in progress, pending jobs and `Failed`) – by default `%LOCALAPPDATA%\ScribeHook\jobs`, changeable in settings. One process uses it at a time: it holds a hidden `.scribehook.lock` open, unshared. A folder another process uses (another Windows account, the dev tool) is refused when chosen, and at the start the default one is used instead, with a notice.
 - **Archive (user requirement)** – after successful delivery the job goes to the archive instead of being deleted.
   - Entry = directory `<archive folder>\YYYY-MM\<YYYY-MM-DD_HH-mm-ss>_<id>\` containing `audio.wav`, `transcript.txt` (UTF-8) and `meta.json` (the sent payload + delivery date + quality).
   - Default: **enabled**, folder `%LOCALAPPDATA%\ScribeHook\archive`, changeable (the same validation rules as the working folder, except the network-drive ban – for the archive only a warning).

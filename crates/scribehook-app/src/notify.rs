@@ -63,6 +63,8 @@ pub enum Notice {
     SettingsNewer,
     /// The working folder could not be used; the default one is used until it is fixed.
     WorkDirFallback,
+    /// Another process uses the chosen working folder; the default one is used.
+    WorkDirInUse,
     /// A thread panicked (the app may stop working); recordings on disk are kept.
     Panic,
     /// The app started in the tray (no window) and `hotkey` records.
@@ -109,6 +111,7 @@ impl Notice {
             Notice::SettingsPartlyRead { .. } => "SettingsPartlyRead",
             Notice::SettingsNewer => "SettingsNewer",
             Notice::WorkDirFallback => "WorkDirFallback",
+            Notice::WorkDirInUse => "WorkDirInUse",
             Notice::Panic => "Panic",
             Notice::Started { .. } => "Started",
         }
@@ -436,6 +439,7 @@ mod tests {
             Notice::SettingsPartlyRead { copied: false },
             Notice::SettingsNewer,
             Notice::WorkDirFallback,
+            Notice::WorkDirInUse,
             Notice::Panic,
             Notice::Started {
                 hotkey: "Ctrl+Alt+R".into(),
@@ -460,6 +464,7 @@ mod tests {
                 | Notice::SettingsPartlyRead { .. }
                 | Notice::SettingsNewer
                 | Notice::WorkDirFallback
+                | Notice::WorkDirInUse
                 | Notice::Panic
                 | Notice::Started { .. } => {}
             }

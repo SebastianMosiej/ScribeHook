@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use scribehook_core::jobs::store::is_work_dir_in_use;
+
 use crate::i18n::T;
 use crate::ui::main_window::MoveState;
 
@@ -167,6 +169,10 @@ impl<C, M> SaveFlow<C, M> {
                 let next_try = now + MOVE_RETRY;
                 self.pending = Some((to, Stage::AfterRecording { next_try }));
                 Step::PollAfter(MOVE_RETRY)
+            }
+            (Stage::Moving(_), Some(Answer::Moved(Err(e)))) if is_work_dir_in_use(&e) => {
+                tracing::warn!("queue not moved: the folder is used by another process");
+                Step::Refuse(T::WorkDirInUse)
             }
             (Stage::Moving(_), Some(Answer::Moved(Err(e)))) => {
                 tracing::warn!(kind = ?e.kind(), "queue not moved; settings not saved");
@@ -409,6 +415,18 @@ mod tests {
         f.on(Some(Answer::Moved(Err(busy))), true, now, |_| false);
         f.cancel();
         assert!(f.state().is_none());
+    }
+
+    #[test]
+    fn a_folder_another_process_uses_is_refused_as_such() {
+        let now = Instant::now();
+        let mut f = moving(now);
+        let in_use = std::io::Error::other(scribehook_core::jobs::store::WorkDirInUse);
+        assert_eq!(
+            f.on(Some(Answer::Moved(Err(in_use))), true, now, |_| false),
+            Step::Refuse(T::WorkDirInUse)
+        );
+        assert!(!f.unsaved_move());
     }
 
     #[test]
