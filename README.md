@@ -134,6 +134,8 @@ A workflow that answers only when it has finished (n8n's "When last node finishe
 Make webhook response after a long step) can take longer than the 30 seconds a webhook
 gets by default: raise **Wait for an answer** on the **Webhooks** tab. With no answer in
 time the note is sent again only 10 minutes later.
+A Google Apps Script web app answers with a redirect after it has run: turn on **Follow
+redirects** for that webhook.
 
 ## Uninstalling
 

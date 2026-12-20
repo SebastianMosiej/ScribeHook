@@ -14,6 +14,53 @@ use crate::errors::{Stage, StageError, classify_transport, retry_after, transpor
 use crate::payload::{Payload, encode, sign};
 
 const DESTINATION_SERVICE: &str = "destination";
+/// Redirects followed for one delivery at most.
+const MAX_REDIRECTS: usize = 5;
+
+/// How a delivery talks to its webhook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpOptions {
+    /// How long to wait for the answer.
+    pub timeout: Duration,
+    /// Follow a redirect ([`redirect_policy`] says which).
+    pub follow_redirects: bool,
+}
+
+impl Default for HttpOptions {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+            follow_redirects: false,
+        }
+    }
+}
+
+/// Which redirects a delivery follows: none unless `follow`. Then up to
+/// [`MAX_REDIRECTS`], never from https to http, and to another host only when the
+/// request carries no secret header (`secret_header`: a token header) and a 307 or 308,
+/// which would send the note's body again, does not point there.
+fn redirect_policy(follow: bool, secret_header: bool) -> reqwest::redirect::Policy {
+    if !follow {
+        return reqwest::redirect::Policy::none();
+    }
+    reqwest::redirect::Policy::custom(move |attempt| {
+        let from = attempt.previous().last().cloned();
+        let to = attempt.url();
+        let downgrade = from
+            .as_ref()
+            .is_some_and(|f| f.scheme() == "https" && to.scheme() != "https");
+        let other_host = from.as_ref().is_some_and(|f| f.host_str() != to.host_str());
+        let resends_body = matches!(attempt.status().as_u16(), 307 | 308);
+        let refused = attempt.previous().len() > MAX_REDIRECTS
+            || downgrade
+            || (other_host && (secret_header || resends_body));
+        if refused {
+            attempt.stop()
+        } else {
+            attempt.follow()
+        }
+    })
+}
 
 const IDEMPOTENCY_KEY: &str = "idempotency-key";
 const TIMESTAMP_HEADER: &str = "x-scribehook-timestamp";
@@ -96,29 +143,25 @@ impl HttpSink {
     /// secret. The client has a 15 s connect timeout, waits [`DEFAULT_TIMEOUT_SECS`] for
     /// the answer and never follows redirects.
     pub fn new(url: String, format: PayloadFormat, auth: AuthMode, secret: Option<String>) -> Self {
-        Self::with_timeout(
-            url,
-            format,
-            auth,
-            secret,
-            Duration::from_secs(DEFAULT_TIMEOUT_SECS),
-        )
+        Self::with_options(url, format, auth, secret, HttpOptions::default())
     }
 
-    /// [`HttpSink::new`] waiting `timeout` for the answer.
-    pub fn with_timeout(
+    /// [`HttpSink::new`] with `options`.
+    pub fn with_options(
         url: String,
         format: PayloadFormat,
         auth: AuthMode,
         secret: Option<String>,
-        timeout: Duration,
+        options: HttpOptions,
     ) -> Self {
+        let secret_header = matches!(auth, AuthMode::HeaderToken { .. });
+        let redirects = redirect_policy(options.follow_redirects, secret_header);
         Self {
             url: Url::parse(&url).ok(),
             format,
             auth,
             secret,
-            client: crate::http_client::build(Some(timeout), "destination"),
+            client: crate::http_client::build(Some(options.timeout), redirects, "destination"),
         }
     }
 

@@ -80,6 +80,10 @@ impl Catalog for En {
             T::DestKind => "Type",
             T::WebhookUrl => "Webhook URL",
             T::DestTimeout => "Wait for an answer",
+            T::FollowRedirects => "Follow redirects",
+            T::FollowRedirectsHint => {
+                "For a webhook that answers with a redirect after it has taken the note, such as a Google Apps Script web app. The note itself is never sent again to another address, and a token header never leaves the webhook's host."
+            }
             T::DestTimeoutHint => {
                 "How long a delivery waits for the webhook to answer. A workflow that answers only when it finishes may need minutes; with no answer in time the note is sent again 10 minutes later."
             }
@@ -112,7 +116,7 @@ impl Catalog for En {
                 "The service refused the request. Check the destination's secret or token here and the authentication set on the receiving side."
             }
             T::HintWebhookRedirect => {
-                "The address redirects elsewhere. Use the final URL (often https:// instead of http://)."
+                "The address redirects elsewhere. Use the final URL (often https:// instead of http://), or turn on Follow redirects for this webhook; then Retry the notes it shows."
             }
             T::ApiKeyLabel => "ElevenLabs API key",
             T::TranscriptionLanguage => "Transcription language",

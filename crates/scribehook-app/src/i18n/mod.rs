@@ -90,7 +90,7 @@ keys! {
     MicsHint, MicPrefer, MicMakeNeutral, MicBlock, MicUnblock, MoveUp, MoveDown, MicDisconnected,
     // Destinations tab
     KindGeneric, UnnamedDestination, DestActive, DestNewName, DestName, DestKind, WebhookUrl, AuthModeLabel,
-    DestTimeout, DestTimeoutHint, MayHaveArrived,
+    DestTimeout, DestTimeoutHint, MayHaveArrived, FollowRedirects, FollowRedirectsHint,
     AuthNone, AuthHmac, AuthHeaderToken, AuthHeaderName, SigningSecret, AuthToken, SetActive,
     ConfirmDeleteDestination, DeleteActiveRefused, SaveBeforeTest, TestSending, TestDelivered,
     HintN8nNotFound, HintWebhookNotFound, HintWebhookMethod, HintWebhookRefused, HintWebhookRedirect,

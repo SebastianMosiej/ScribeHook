@@ -352,6 +352,19 @@ async fn a_shorter_wait_than_the_schedule_is_not_used() {
 }
 
 #[tokio::test]
+async fn a_note_the_webhook_redirected_is_not_sent_again_by_itself() {
+    let env = Env::new().await;
+    hook_status(&env, 302).await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
+    assert_eq!(w.requeue_config_failures(&[dest("a")]).unwrap(), 0);
+    assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
+}
+
+#[tokio::test]
 async fn job_due_after_sleep_runs_immediately() {
     let env = Env::new().await;
     hook_status(&env, 503).await;

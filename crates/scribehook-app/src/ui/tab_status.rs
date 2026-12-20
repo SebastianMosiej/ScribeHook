@@ -12,6 +12,7 @@ use chrono::{DateTime, Local, Utc};
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui;
 use scribehook_core::archive;
+use scribehook_core::destination::DestinationKind;
 use scribehook_core::jobs::{JobId, JobState};
 use scribehook_core::pipeline::QueueSummary;
 use scribehook_core::retention::ArchiveEntry;
@@ -480,7 +481,15 @@ fn local_time(t: DateTime<Utc>) -> String {
 
 /// Why a job failed or what its last attempt hit (codes translated, never a URL).
 fn problem_text(lang: Lang, job: &JobRow) -> String {
-    let error = job.last_error.as_ref().map(|e| i18n::stage_error(lang, e));
+    let error = job.last_error.as_ref().map(|e| {
+        let said = i18n::stage_error(lang, e);
+        // A redirect has one clear fix, whatever the platform.
+        let redirected = e.http_status.is_some_and(|s| (300..400).contains(&s));
+        match i18n::delivery_hint(lang, e, DestinationKind::Generic).filter(|_| redirected) {
+            Some(hint) => format!("{said}. {hint}"),
+            None => said,
+        }
+    });
     let failure = job
         .failure
         .filter(|_| job.state == JobState::Failed)

@@ -505,11 +505,18 @@ impl Worker {
 
     /// Failed/Config jobs whose destination is among `destinations` (the ones the settings
     /// hold) go back into the queue, after a settings fix. Those of a deleted destination
-    /// stay failed: retrying them could only fail again. The count includes jobs whose new
-    /// state could not be saved yet.
+    /// stay failed: retrying them could only fail again. A delivery the webhook answered
+    /// with a redirect stays failed too: the webhook may have run it already (a Google
+    /// Apps Script web app redirects after it has), so only a manual Retry sends it
+    /// again. The count includes jobs whose new state could not be saved yet.
     pub fn requeue_config_failures(&mut self, destinations: &[DestinationId]) -> io::Result<usize> {
         Ok(self.requeue(|j| {
-            j.failure == Some(FailureClass::Config) && destinations.contains(&j.destination_id)
+            let redirected = j.last_error.as_ref().is_some_and(|e| {
+                e.stage == Stage::Delivery && e.http_status.is_some_and(|s| (300..400).contains(&s))
+            });
+            j.failure == Some(FailureClass::Config)
+                && !redirected
+                && destinations.contains(&j.destination_id)
         }))
     }
 

@@ -15,19 +15,24 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 /// Unanswered probes before the connection counts as dead.
 const KEEPALIVE_RETRIES: u32 = 6;
 
-/// Builds a client with a connect timeout and redirects disabled (a POST is never turned
-/// into a GET and credentials never follow a redirect). `total` adds an overall request
+/// Builds a client with a connect timeout and the `redirects` policy
+/// ([`reqwest::redirect::Policy::none`] unless a destination asks to follow them, so
+/// credentials never follow a redirect by default). `total` adds an overall request
 /// timeout. TCP keepalive ends a dead connection (a captive portal, a dropped VPN) about
 /// two minutes after it goes quiet, however long the total allows, without cutting a
 /// slow upload or a long wait for a server that still answers the probes. On failure
 /// logs `what` and returns `None`; callers report a Config error.
-pub(crate) fn build(total: Option<Duration>, what: &'static str) -> Option<Client> {
+pub(crate) fn build(
+    total: Option<Duration>,
+    redirects: reqwest::redirect::Policy,
+    what: &'static str,
+) -> Option<Client> {
     let mut b = Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .tcp_keepalive(KEEPALIVE_IDLE)
         .tcp_keepalive_interval(KEEPALIVE_INTERVAL)
         .tcp_keepalive_retries(KEEPALIVE_RETRIES)
-        .redirect(reqwest::redirect::Policy::none());
+        .redirect(redirects);
     if let Some(t) = total {
         b = b.timeout(t);
     }

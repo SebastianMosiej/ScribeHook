@@ -169,12 +169,12 @@ fn destination_serde_is_stable() {
     let mut d = Destination::from_preset(id("make-1"), DestinationKind::Make, "Make");
     assert_eq!(
         serde_json::to_string(&d).unwrap(),
-        r#"{"id":"make-1","kind":"make","name":"Make","payload_format":"scribehook_v1","auth":"none","timeout_secs":30}"#
+        r#"{"id":"make-1","kind":"make","name":"Make","payload_format":"scribehook_v1","auth":"none","timeout_secs":30,"follow_redirects":false}"#
     );
     d.auth = AuthMode::HeaderToken {
         header: "x-make-apikey".into(),
     };
-    let json = r#"{"id":"make-1","kind":"make","name":"Make","payload_format":"scribehook_v1","auth":{"header_token":{"header":"x-make-apikey"}},"timeout_secs":30}"#;
+    let json = r#"{"id":"make-1","kind":"make","name":"Make","payload_format":"scribehook_v1","auth":{"header_token":{"header":"x-make-apikey"}},"timeout_secs":30,"follow_redirects":false}"#;
     assert_eq!(serde_json::to_string(&d).unwrap(), json);
     assert_eq!(serde_json::from_str::<Destination>(json).unwrap(), d);
     assert_eq!(serde_json::to_string(&AuthMode::Hmac).unwrap(), "\"hmac\"");

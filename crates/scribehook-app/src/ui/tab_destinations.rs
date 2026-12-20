@@ -235,6 +235,11 @@ impl DestinationsTab {
                 )
                 .on_hover_text(i18n::t(lang, T::DestTimeoutHint));
                 ui.end_row();
+                // An empty label cell puts the checkbox under the fields.
+                ui.label("");
+                ui.checkbox(&mut d.follow_redirects, i18n::t(lang, T::FollowRedirects))
+                    .on_hover_text(i18n::t(lang, T::FollowRedirectsHint));
+                ui.end_row();
                 ui.label(i18n::t(lang, T::AuthModeLabel));
                 draw_auth_mode(ui, &mut d.auth, lang);
                 ui.end_row();

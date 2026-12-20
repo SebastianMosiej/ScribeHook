@@ -98,6 +98,10 @@ impl Catalog for Pl {
             T::DestKind => "Typ",
             T::WebhookUrl => "Adres URL webhooka",
             T::DestTimeout => "Czekaj na odpowiedź",
+            T::FollowRedirects => "Podążaj za przekierowaniami",
+            T::FollowRedirectsHint => {
+                "Dla webhooka, który po przyjęciu notatki odpowiada przekierowaniem, np. aplikacji internetowej Google Apps Script. Sama notatka nigdy nie jest wysyłana ponownie pod inny adres, a nagłówek z tokenem nie opuszcza hosta webhooka."
+            }
             T::DestTimeoutHint => {
                 "Jak długo wysyłka czeka na odpowiedź webhooka. Przepływ, który odpowiada dopiero po zakończeniu, może potrzebować kilku minut; bez odpowiedzi na czas notatka zostanie wysłana ponownie po 10 minutach."
             }
@@ -130,7 +134,7 @@ impl Catalog for Pl {
                 "Usługa odrzuciła żądanie. Sprawdź sekret lub token celu tutaj oraz uwierzytelnianie ustawione po stronie odbiorcy."
             }
             T::HintWebhookRedirect => {
-                "Adres przekierowuje gdzie indziej. Użyj docelowego URL (często https:// zamiast http://)."
+                "Adres przekierowuje gdzie indziej. Użyj docelowego URL (często https:// zamiast http://) albo włącz Podążaj za przekierowaniami dla tego webhooka; potem ponów notatki, które pokazuje."
             }
             T::ApiKeyLabel => "Klucz API ElevenLabs",
             T::TranscriptionLanguage => "Język transkrypcji",

@@ -5,11 +5,13 @@ use chrono::DateTime;
 use scribehook_core::destination::{
     AuthMode, Destination, DestinationId, DestinationKind, PayloadFormat,
 };
-use scribehook_core::errors::{ErrorClass, NO_ANSWER_WAIT, Stage};
+use scribehook_core::errors::{ErrorClass, NO_ANSWER_WAIT, Stage, StageError};
 use scribehook_core::payload::{Payload, encode, sign, test_payload};
 use scribehook_core::secrets::{MemoryStore, SecretError, SecretKey, SecretStore};
 use scribehook_core::settings::{self, Settings};
-use scribehook_core::sink::{HttpSink, SettingsSinkResolver, Sink, SinkResolver, build_sink};
+use scribehook_core::sink::{
+    HttpOptions, HttpSink, SettingsSinkResolver, Sink, SinkResolver, build_sink,
+};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -220,12 +222,15 @@ async fn a_delivery_with_no_answer_in_time_may_have_arrived_and_waits_long() {
         .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(5)))
         .mount(&srv)
         .await;
-    let sink = HttpSink::with_timeout(
+    let sink = HttpSink::with_options(
         srv.uri(),
         PayloadFormat::ScribeHookV1,
         AuthMode::None,
         None,
-        std::time::Duration::from_millis(300),
+        HttpOptions {
+            timeout: std::time::Duration::from_millis(300),
+            follow_redirects: false,
+        },
     );
     let e = sink.deliver(&payload()).await.unwrap_err();
     assert_eq!(e.class, ErrorClass::Retryable);
@@ -245,6 +250,77 @@ async fn a_delivery_that_cannot_connect_has_not_arrived() {
     let sink = build_sink(&d, &store(&d, "http://127.0.0.1:9/", None)).unwrap();
     let e = sink.deliver(&payload()).await.unwrap_err();
     assert!(!e.may_have_arrived());
+}
+
+/// A webhook at `srv` that redirects (`status`) to `to`.
+async fn redirecting(status: u16, to: &str) -> MockServer {
+    let srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(status).insert_header("location", to))
+        .mount(&srv)
+        .await;
+    srv
+}
+
+/// A destination at `url` that follows redirects.
+async fn deliver_following(
+    auth: AuthMode,
+    url: &str,
+    secret: Option<&str>,
+) -> Result<(), StageError> {
+    let mut d = dest("t", DestinationKind::Generic, auth);
+    d.follow_redirects = true;
+    let sink = build_sink(&d, &store(&d, url, secret)).unwrap();
+    sink.deliver(&payload()).await
+}
+
+#[tokio::test]
+async fn a_destination_that_follows_redirects_is_delivered_after_one() {
+    let target = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&target)
+        .await;
+    // The answer of a Google Apps Script web app: 302 to another host.
+    let other_host = target.uri().replace("127.0.0.1", "localhost");
+    let srv = redirecting(302, &other_host).await;
+    deliver_following(AuthMode::None, &srv.uri(), None)
+        .await
+        .unwrap();
+    let got = target.received_requests().await.unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        got[0].method.as_str(),
+        "GET",
+        "the note is not posted again"
+    );
+}
+
+#[tokio::test]
+async fn a_token_never_follows_a_redirect_to_another_host() {
+    let target = ok_server().await;
+    let other_host = target.uri().replace("127.0.0.1", "localhost");
+    let srv = redirecting(302, &other_host).await;
+    let token = AuthMode::HeaderToken {
+        header: "x-token".into(),
+    };
+    let e = deliver_following(token, &srv.uri(), Some("tok"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.class, ErrorClass::Config);
+    assert_eq!(target.received_requests().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn the_note_is_never_posted_again_to_another_host() {
+    let target = ok_server().await;
+    let other_host = target.uri().replace("127.0.0.1", "localhost");
+    let srv = redirecting(307, &other_host).await;
+    let e = deliver_following(AuthMode::None, &srv.uri(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.http_status, Some(307));
+    assert_eq!(target.received_requests().await.unwrap().len(), 0);
 }
 
 #[tokio::test]

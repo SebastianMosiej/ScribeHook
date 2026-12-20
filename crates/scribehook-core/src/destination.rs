@@ -121,6 +121,10 @@ pub struct Destination {
     /// Seconds to wait for the webhook's answer (kept in [`TIMEOUT_SECS_RANGE`] when used).
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
+    /// Follow a redirect the webhook answers with (a Google Apps Script web app runs the
+    /// note, then redirects to its answer). Off: a redirect is a settings problem.
+    #[serde(default)]
+    pub follow_redirects: bool,
 }
 
 /// Defaults for a [`DestinationKind`]. `expected_hosts` are bare domains that also
@@ -202,6 +206,7 @@ impl Destination {
             payload_format: preset.payload_format,
             auth: preset.auth,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
+            follow_redirects: false,
         }
     }
 

@@ -15,7 +15,7 @@ use crate::settings;
 
 mod http;
 
-pub use http::HttpSink;
+pub use http::{HttpOptions, HttpSink};
 use http::{config_err, validate_auth};
 
 /// A place a finished transcript is delivered to. Errors are classified for the retry
@@ -64,12 +64,15 @@ pub fn build_sink(d: &Destination, secrets: &dyn SecretStore) -> Result<Arc<dyn 
         DestinationKind::Generic
         | DestinationKind::Make
         | DestinationKind::Zapier
-        | DestinationKind::N8n => Ok(Arc::new(HttpSink::with_timeout(
+        | DestinationKind::N8n => Ok(Arc::new(HttpSink::with_options(
             url,
             d.payload_format,
             d.auth.clone(),
             secret,
-            d.timeout(),
+            HttpOptions {
+                timeout: d.timeout(),
+                follow_redirects: d.follow_redirects,
+            },
         ))),
     }
 }

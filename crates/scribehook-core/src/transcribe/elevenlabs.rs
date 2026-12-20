@@ -87,7 +87,8 @@ impl ElevenLabs {
     /// Builds the HTTP client (15 s connect timeout, redirects disabled so the API key is
     /// never forwarded to another host).
     pub fn new(cfg: ElevenLabsConfig) -> Self {
-        let client = crate::http_client::build(None, "ElevenLabs");
+        let client =
+            crate::http_client::build(None, reqwest::redirect::Policy::none(), "ElevenLabs");
         Self { cfg, client }
     }
 
