@@ -1,5 +1,6 @@
-//! The Transcription tab (§6.1, §6.6): the ElevenLabs API key, language, model, audio
-//! event tags, recording quality and length, and "Test ElevenLabs".
+//! The Transcription tab (§6.1, §6.6): the service's API key, language and model (pick
+//! lists with Other), audio event tags, recording quality and length, "Test
+//! ElevenLabs", and under Advanced the service's address.
 
 use std::time::Duration;
 

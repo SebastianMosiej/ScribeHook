@@ -770,7 +770,7 @@ impl App {
     }
 
     /// Saves the main window's draft. A new working folder is moved to first (the save
-    /// completes in [`Self::poll_relocation`]); the network-drive ban and a folder that
+    /// completes in [`Self::poll_save`]); the network-drive ban and a folder that
     /// cannot be written stop it before anything moves.
     fn save_settings(&mut self, ctx: &egui::Context) {
         let to = self.main.draft.settings.effective_work_dir();
@@ -818,7 +818,7 @@ impl App {
 
     /// Follows a running save: takes the answer of the folder check or the move, and
     /// does what the save asks for next.
-    fn poll_relocation(&mut self, ctx: &egui::Context) {
+    fn poll_save(&mut self, ctx: &egui::Context) {
         let answer = match self.save.waiting() {
             None => return,
             Some(Waiting::Check(rx)) => match rx.try_recv() {
@@ -1491,7 +1491,7 @@ impl eframe::App for App {
         self.save_placements(false);
         self.follow_system_theme(ctx);
         self.poll_validation();
-        self.poll_relocation(ctx);
+        self.poll_save(ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.on_close();
