@@ -83,16 +83,6 @@ fn unknown_device_reported_neutral() {
 }
 
 #[test]
-fn matching_is_by_id_not_name() {
-    let mics = [mic("A", "Same Name", MicGroup::Preferred)];
-    let connected = [dev("OTHER", "Same Name")];
-    assert!(matches!(
-        select_device(&mics, &connected),
-        Selection::NoPreferred { .. }
-    ));
-}
-
-#[test]
 fn duplicate_entry_first_wins() {
     let mics = [
         mic("A", "a", MicGroup::Blocked),
@@ -159,6 +149,87 @@ fn merge_appends_new_device_with_empty_name() {
     let mut mics = Vec::new();
     merge_known(&mut mics, &[dev("A", "")]);
     assert_eq!(mics, vec![mic("A", "", MicGroup::Neutral)]);
+}
+
+#[test]
+fn a_preferred_headset_back_under_a_new_id_is_used() {
+    let mics = [
+        mic("A", "Headset", MicGroup::Preferred),
+        mic("B", "Webcam", MicGroup::Neutral),
+    ];
+    let connected = [dev("B", "Webcam"), dev("A2", "Headset")];
+    assert_eq!(
+        select_device(&mics, &connected),
+        Selection::Use(dev("A2", "Headset"))
+    );
+}
+
+#[test]
+fn a_connected_preferred_id_beats_a_name_match() {
+    let mics = [
+        mic("A", "Headset", MicGroup::Preferred),
+        mic("B", "Desk", MicGroup::Preferred),
+    ];
+    let connected = [dev("A2", "Headset"), dev("B", "Desk")];
+    assert_eq!(
+        select_device(&mics, &connected),
+        Selection::Use(dev("B", "Desk"))
+    );
+}
+
+#[test]
+fn a_name_shared_by_two_devices_matches_nothing() {
+    let mics = [mic("A", "Headset", MicGroup::Preferred)];
+    let two = [dev("A2", "Headset"), dev("A3", "Headset")];
+    assert!(matches!(
+        select_device(&mics, &two),
+        Selection::NoPreferred { .. }
+    ));
+    // Nor when two entries carry the name.
+    let mics = [
+        mic("A", "Headset", MicGroup::Preferred),
+        mic("Z", "Headset", MicGroup::Neutral),
+    ];
+    let one = [dev("A2", "Headset")];
+    assert!(matches!(
+        select_device(&mics, &one),
+        Selection::NoPreferred { .. }
+    ));
+}
+
+#[test]
+fn a_device_known_under_its_own_id_keeps_its_group() {
+    let mics = [
+        mic("A", "Headset", MicGroup::Preferred),
+        mic("A2", "Other", MicGroup::Blocked),
+    ];
+    // A2 now reports the same name, but it is known: it stays Blocked.
+    let connected = [dev("A2", "Headset")];
+    assert!(matches!(
+        select_device(&mics, &connected),
+        Selection::NoPreferred { .. }
+    ));
+}
+
+#[test]
+fn merge_puts_a_device_back_under_a_new_id_next_to_its_entry() {
+    let mut mics = vec![
+        mic("A", "Headset", MicGroup::Preferred),
+        mic("B", "Desk", MicGroup::Preferred),
+    ];
+    merge_known(
+        &mut mics,
+        &[dev("B", "Desk"), dev("A2", "Headset"), dev("C", "c")],
+    );
+    assert_eq!(
+        mics,
+        vec![
+            mic("A", "Headset", MicGroup::Preferred),
+            mic("A2", "Headset", MicGroup::Preferred),
+            mic("B", "Desk", MicGroup::Preferred),
+            mic("C", "c", MicGroup::Neutral),
+        ]
+    );
 }
 
 #[test]
