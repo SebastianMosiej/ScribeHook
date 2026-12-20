@@ -13,14 +13,14 @@ const WORK_DIR_NAME: &str = "jobs";
 const ARCHIVE_DIR_NAME: &str = "archive";
 const LOG_DIR_NAME: &str = "logs";
 const CLOUD_ENV_VARS: [&str; 3] = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"];
-/// Folder names of sync clients, for those that are not Windows cloud-files providers.
-const CLOUD_FOLDER_NAMES: [&str; 8] = [
+/// Folder names of sync clients, for those that are not Windows cloud-files providers
+/// (Box Drive is one, found by its sync root: "Box" alone names too many other folders).
+const CLOUD_FOLDER_NAMES: [&str; 7] = [
     "dropbox",
     "google drive",
     "my drive",
     "iclouddrive",
     "icloud drive",
-    "box",
     "nextcloud",
     "pcloud drive",
 ];
@@ -56,7 +56,11 @@ pub fn log_dir_in(root: &Path) -> PathBuf {
 }
 
 pub trait FsProbe: Send + Sync {
+    /// On a share or a network drive as written. No file access: safe on the UI thread.
     fn is_network(&self, p: &Path) -> bool;
+    /// Local as written, but a `subst` drive, a junction or a link leads it to a share.
+    /// Touches the disk (and may wait for the share): never on the UI thread.
+    fn leads_to_network(&self, p: &Path) -> bool;
     fn is_cloud_synced(&self, p: &Path) -> bool;
     fn is_writable(&self, p: &Path) -> bool;
 }
@@ -64,19 +68,24 @@ pub trait FsProbe: Send + Sync {
 pub struct RealFsProbe;
 
 impl FsProbe for RealFsProbe {
-    /// On a share or a network drive as written, or once resolved: a `subst` drive, a
-    /// junction or a link that leads to one. The path as written is checked first, so a
-    /// network path is never touched.
     fn is_network(&self, p: &Path) -> bool {
-        is_network_as_spelled(p) || resolved(p).is_some_and(|r| is_network_as_spelled(&r))
+        is_network_as_spelled(p)
     }
 
-    /// In a Windows cloud-files sync root (OneDrive, iCloud, Dropbox, Box and other
-    /// providers register one), under a OneDrive folder from the environment, or in a
-    /// folder named after a sync client.
+    fn leads_to_network(&self, p: &Path) -> bool {
+        !is_network_as_spelled(p) && resolved(p).is_some_and(|r| is_network_as_spelled(&r))
+    }
+
+    /// Under a OneDrive folder from the environment or in a folder named after a sync
+    /// client, as written; for a local path also once resolved, and in a Windows
+    /// cloud-files sync root (OneDrive, iCloud, Dropbox, Box and other providers register
+    /// one). A path on a share is not resolved: that could wait for the network.
     fn is_cloud_synced(&self, p: &Path) -> bool {
-        is_cloud_path(p, &|k| std::env::var(k).ok())
-            || resolved(p).is_some_and(|r| in_sync_root(&r) || is_cloud_path(&r, &|_| None))
+        if is_cloud_path(p, &|k| std::env::var(k).ok()) {
+            return true;
+        }
+        !is_network_as_spelled(p)
+            && resolved(p).is_some_and(|r| in_sync_root(&r) || is_cloud_path(&r, &|_| None))
     }
 
     /// An existing folder is writable when a file can be created in it. A missing one is
@@ -168,7 +177,9 @@ fn in_sync_root(p: &Path) -> bool {
     let Some(existing) = p.ancestors().find(|a| a.exists()) else {
         return false;
     };
-    let wide: Vec<u16> = existing
+    // In its plain form: the cloud-files API is not known to take a `\\?\` path.
+    let plain = plain_form(existing);
+    let wide: Vec<u16> = plain
         .as_os_str()
         .to_string_lossy()
         .encode_utf16()
@@ -233,9 +244,21 @@ fn lower_components(p: &Path) -> Vec<String> {
         .collect()
 }
 
+/// `p` without a verbatim prefix: `\\?\C:\x` as `C:\x`, `\\?\UNC\s\h` as `\\s\h`.
+fn plain_form(p: &Path) -> PathBuf {
+    let s = p.as_os_str().to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p.to_path_buf()
+    }
+}
+
 /// Pure cloud-folder detection: the path is under a OneDrive root from the
-/// environment (component-wise, case-insensitive) or contains a component named
-/// Dropbox / Google Drive / My Drive.
+/// environment (component-wise, case-insensitive) or contains a component named after a
+/// sync client ([`CLOUD_FOLDER_NAMES`], `OneDrive` or `OneDrive - …`).
 pub fn is_cloud_path(p: &Path, env: &dyn Fn(&str) -> Option<String>) -> bool {
     let comps = lower_components(p);
     let named = p.components().any(|c| match c {
@@ -256,4 +279,26 @@ fn is_cloud_folder_name(n: &OsStr) -> bool {
     let n = n.to_string_lossy().to_lowercase();
     let onedrive = n == ONEDRIVE_PREFIX || n.starts_with(&format!("{ONEDRIVE_PREFIX} - "));
     onedrive || CLOUD_FOLDER_NAMES.contains(&n.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_folder_is_not_in_a_sync_root() {
+        // A positive case needs a running cloud-files provider (OneDrive with Files
+        // On-Demand, iCloud, ...), which a test machine may not have.
+        assert!(!in_sync_root(&std::env::temp_dir()));
+    }
+
+    #[test]
+    fn a_verbatim_path_is_given_in_its_plain_form() {
+        assert_eq!(plain_form(Path::new(r"\\?\C:\x")), PathBuf::from(r"C:\x"));
+        assert_eq!(
+            plain_form(Path::new(r"\\?\UNC\s\h\x")),
+            PathBuf::from(r"\\s\h\x")
+        );
+        assert_eq!(plain_form(Path::new(r"C:\x")), PathBuf::from(r"C:\x"));
+    }
 }

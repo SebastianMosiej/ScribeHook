@@ -107,7 +107,7 @@ fn check_dir(fs: &dyn FsProbe, dir: &Path, codes: [Problem; 3], out: &mut Vec<Pr
     if !fs.is_writable(dir) {
         out.push(not_writable);
     }
-    if fs.is_network(dir) {
+    if fs.is_network(dir) || fs.leads_to_network(dir) {
         out.push(network);
     }
     if fs.is_cloud_synced(dir) {

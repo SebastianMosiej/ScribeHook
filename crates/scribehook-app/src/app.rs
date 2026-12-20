@@ -201,9 +201,10 @@ pub fn stored_api_key(secrets: &dyn SecretStore) -> Option<String> {
         .filter(|k| !k.is_empty())
 }
 
-/// Whether the queue may move to `to`: not a network drive, and writable. The network
-/// check runs here (no file access); the writability probe, which can block for a
-/// network timeout, on a thread of its own. The answer comes on the returned channel.
+/// Whether the queue may move to `to`: not a network drive, and writable. The check of
+/// the path as written runs here (no file access); following it through a `subst`
+/// drive or a junction and the writability probe, which can block for a network
+/// timeout, on a thread of its own. The answer comes on the returned channel.
 fn check_queue_folder(to: PathBuf, fs: Arc<dyn FsProbe + Send + Sync>) -> Receiver<bool> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     if fs.is_network(&to) {
@@ -213,7 +214,7 @@ fn check_queue_folder(to: PathBuf, fs: Arc<dyn FsProbe + Send + Sync>) -> Receiv
     let spawned = std::thread::Builder::new()
         .name("folder-check".into())
         .spawn(move || {
-            let _ = tx.send(fs.is_writable(&to));
+            let _ = tx.send(!fs.leads_to_network(&to) && fs.is_writable(&to));
         });
     if let Err(e) = spawned {
         // The sender went with the closure: the channel reads as disconnected, which
@@ -1675,6 +1676,9 @@ mod tests {
     impl FsProbe for Probe {
         fn is_network(&self, _: &Path) -> bool {
             self.network
+        }
+        fn leads_to_network(&self, _: &Path) -> bool {
+            false
         }
         fn is_cloud_synced(&self, _: &Path) -> bool {
             false

@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 #[derive(Default)]
 struct FakeFs {
     network: HashSet<PathBuf>,
+    /// Local as written, on a share once resolved.
+    behind_link: HashSet<PathBuf>,
     cloud: HashSet<PathBuf>,
     unwritable: HashSet<PathBuf>,
 }
@@ -16,6 +18,9 @@ struct FakeFs {
 impl FsProbe for FakeFs {
     fn is_network(&self, p: &Path) -> bool {
         self.network.contains(p)
+    }
+    fn leads_to_network(&self, p: &Path) -> bool {
+        self.behind_link.contains(p)
     }
     fn is_cloud_synced(&self, p: &Path) -> bool {
         self.cloud.contains(p)
@@ -136,6 +141,14 @@ fn network_work_dir_is_error_network_archive_is_warning() {
     assert_eq!(p, vec![Problem::WorkDirNetwork, Problem::ArchiveDirNetwork]);
     assert_eq!(p[0].severity(), Severity::Error);
     assert_eq!(p[1].severity(), Severity::Warning);
+}
+
+#[test]
+fn a_work_dir_that_a_link_leads_to_a_share_is_a_network_error() {
+    let mut fs = FakeFs::default();
+    fs.behind_link.insert(default_work_dir());
+    let p = validate(&good_settings(), &store(HTTPS), &fs);
+    assert_eq!(p, vec![Problem::WorkDirNetwork]);
 }
 
 #[test]

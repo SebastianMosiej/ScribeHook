@@ -43,12 +43,12 @@ fn more_sync_clients_are_recognised_by_their_folder_names() {
         r"C:\Users\u\OneDrive - Contoso\notes",
         r"C:\Users\u\OneDrive\notes",
         r"C:\Users\u\iCloudDrive\notes",
-        r"C:\Users\u\Box\notes",
         r"C:\Users\u\Nextcloud\notes",
     ] {
         assert!(is_cloud_path(Path::new(p), &env), "{p}");
     }
-    for p in [r"C:\Users\u\OneDriveBackup\x", r"C:\Users\u\Boxes\x"] {
+    // "Box" names too many folders: Box Drive is found by its sync root instead.
+    for p in [r"C:\Users\u\OneDriveBackup\x", r"D:\Projects\Box\x"] {
         assert!(!is_cloud_path(Path::new(p), &env), "{p}");
     }
 }
