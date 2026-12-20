@@ -16,7 +16,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
 
 jobs:
   check:
@@ -24,16 +23,27 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
       # Installs the toolchain pinned in rust-toolchain.toml, with clippy and rustfmt.
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
 
       - name: Format
         run: cargo fmt --all -- --check
+
+      # Colours come only from the theme module (TRANSPARENT is not a colour).
+      - name: Colours only in the theme
+        shell: pwsh
+        run: |
+          $hits = git grep -nE 'Color32::(from_|[A-Z]{3,})' -- crates/scribehook-app/src ':!crates/scribehook-app/src/theme/' |
+            Where-Object { $_ -notmatch 'Color32::TRANSPARENT' }
+          if ($hits) { $hits; throw 'Colours outside crates/scribehook-app/src/theme/' }
+          exit 0
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
