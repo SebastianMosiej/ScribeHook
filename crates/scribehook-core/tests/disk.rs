@@ -64,7 +64,7 @@ fn free_bytes_of_temp_is_positive() {
 }
 
 #[test]
-fn free_bytes_of_a_folder_past_the_old_path_limit_is_positive() {
+fn free_bytes_of_deep_folder_is_positive() {
     let dir = tempfile::tempdir().unwrap();
     let mut deep = dir.path().to_path_buf();
     while deep.as_os_str().len() < 300 {

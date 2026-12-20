@@ -292,6 +292,10 @@ Also check:
   **Reset widget position** moves the widget to the corner, and it stays there after a
   restart; with a read-only `settings.json` no position is written (the log says so). A
   move within half a second before the process is killed is lost by design.
+- **A work folder past 260 characters:** set the work folder to a folder nested deeper
+  than 260 characters (made with nested folders) and set the block threshold above the
+  free space → the icon turns red and the shortcut is refused, as with a short path; on a
+  path inside OneDrive, the cloud-folder warning still shows.
 - **A Bluetooth headset after a quiet period:** leave a paired Bluetooth headset idle for a
   few minutes (no audio playing), make it the preferred microphone, press the shortcut and
   speak → the recording starts (the widget may wait a second or two for it) and the note

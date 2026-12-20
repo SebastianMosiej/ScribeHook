@@ -255,7 +255,7 @@ Proposal: `winit` + `egui` (via `eframe` or manual integration) + `tray-icon` + 
 
 ## 8. Repository and distribution
 - Git repo in `<repo>` (not a repository today – to be initialized). The AHK prototype moved to `prototype/` as a reference.
-- `cargo build --release`, `windows_subsystem = "windows"`, icon and manifest (DPI-aware, `asInvoker`).
+- `cargo build --release`, `windows_subsystem = "windows"`, icon and manifest (DPI-aware, long-path aware, `asInvoker`).
 - Output: a single `scribehook.exe`. Installation = copying + enabling autostart in settings.
 
 ### 8a. Versioning and releases (user requirement 2026-12-18)
