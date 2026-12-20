@@ -14,7 +14,7 @@ use tokio_util::io::ReaderStream;
 use super::{AudioUpload, Transcriber};
 use crate::audio::wav::pcm_data_range;
 use crate::errors::{
-    ErrorClass, Stage, StageError, classify_io, classify_transport, transport_kind,
+    ErrorClass, Stage, StageError, classify_io, classify_transport, retry_after, transport_kind,
 };
 use crate::jobs::{Transcript, UploadMode};
 use crate::settings::Settings;
@@ -225,11 +225,11 @@ impl Transcriber for ElevenLabs {
 
         let status = resp.status();
         if !status.is_success() {
-            return Err(StageError::http(
-                Stage::Transcription,
-                status.as_u16(),
-                "ElevenLabs",
-            ));
+            let wait = retry_after(resp.headers(), chrono::Utc::now());
+            return Err(
+                StageError::http(Stage::Transcription, status.as_u16(), "ElevenLabs")
+                    .with_retry_after(wait),
+            );
         }
         let bytes = resp
             .bytes()

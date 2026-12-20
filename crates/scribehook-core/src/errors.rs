@@ -1,8 +1,14 @@
 //! Error classification: the single table mapping HTTP, transport and local file
 //! failures to an [`ErrorClass`].
 
+use chrono::{DateTime, Utc};
+use reqwest::header::{HeaderMap, RETRY_AFTER};
 use serde::{Deserialize, Serialize};
 use std::io;
+use std::time::Duration;
+
+/// The longest server-asked wait honoured: the longest step of the retry schedule.
+pub const MAX_RETRY_AFTER: Duration = crate::retry::TAIL;
 
 /// How a failure should be handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +38,10 @@ pub struct StageError {
     pub http_status: Option<u16>,
     /// Short description. Never secrets, URLs with credentials, or transcript text.
     pub detail: String,
+    /// The wait the server asked for (`Retry-After`), in seconds; the retry waits at least
+    /// this long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
 }
 
 impl StageError {
@@ -46,7 +56,19 @@ impl StageError {
             class,
             http_status,
             detail: detail.into(),
+            retry_after_secs: None,
         }
+    }
+
+    /// The same error with the wait the server asked for.
+    pub fn with_retry_after(mut self, wait: Option<Duration>) -> Self {
+        self.retry_after_secs = wait.map(|w| w.as_secs());
+        self
+    }
+
+    /// The wait the server asked for.
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.retry_after_secs.map(Duration::from_secs)
     }
 
     /// A configuration problem the user must fix; `detail` is fixed text without secrets.
@@ -82,6 +104,20 @@ pub fn classify_http(status: u16) -> ErrorClass {
         300..=399 => ErrorClass::Config,
         _ => ErrorClass::Content,
     }
+}
+
+/// The wait a response's `Retry-After` header asks for: seconds, or an HTTP date after
+/// `now`. At most [`MAX_RETRY_AFTER`]; `None` without a usable header.
+pub fn retry_after(headers: &HeaderMap, now: DateTime<Utc>) -> Option<Duration> {
+    let value = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    let wait = match value.parse::<u64>() {
+        Ok(secs) => Duration::from_secs(secs),
+        Err(_) => {
+            let at = DateTime::parse_from_rfc2822(value).ok()?;
+            (at.with_timezone(&Utc) - now).to_std().ok()?
+        }
+    };
+    Some(wait.min(MAX_RETRY_AFTER))
 }
 
 /// Classify a transport-level failure. Status errors reuse [`classify_http`].
@@ -133,6 +169,41 @@ pub fn transport_kind(e: &reqwest::Error) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reqwest::header::HeaderValue;
+
+    fn asking(value: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(RETRY_AFTER, HeaderValue::from_str(value).unwrap());
+        h
+    }
+
+    #[test]
+    fn retry_after_reads_seconds_and_dates_and_is_capped() {
+        let now = DateTime::parse_from_rfc3339("2026-01-02T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let secs = |v| retry_after(&asking(v), now).map(|d| d.as_secs());
+        assert_eq!(secs("120"), Some(120));
+        assert_eq!(secs(" 0 "), Some(0));
+        assert_eq!(secs("Fri, 02 Jan 2026 10:05:00 GMT"), Some(300));
+        assert_eq!(secs("999999"), Some(MAX_RETRY_AFTER.as_secs()));
+        assert_eq!(secs("Fri, 02 Jan 2026 09:00:00 GMT"), None, "in the past");
+        assert_eq!(secs("soon"), None);
+        assert_eq!(retry_after(&HeaderMap::new(), now), None);
+    }
+
+    #[test]
+    fn a_stage_error_without_a_wait_is_saved_as_before() {
+        let e = StageError::http(Stage::Delivery, 503, "destination");
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(!json.contains("retry_after"), "{json}");
+        let back: StageError = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.retry_after(), None);
+        let waiting = e.with_retry_after(Some(Duration::from_secs(90)));
+        let back: StageError =
+            serde_json::from_str(&serde_json::to_string(&waiting).unwrap()).unwrap();
+        assert_eq!(back.retry_after(), Some(Duration::from_secs(90)));
+    }
 
     #[test]
     fn stage_error_http_classifies_and_hides_body() {

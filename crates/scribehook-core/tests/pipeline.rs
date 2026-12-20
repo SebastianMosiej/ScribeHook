@@ -319,6 +319,39 @@ async fn retry_schedule_applied() {
 }
 
 #[tokio::test]
+async fn a_retry_waits_as_long_as_the_server_asks() {
+    let env = Env::new().await;
+    env.hook.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "300"))
+        .mount(&env.hook)
+        .await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    let j = env.load(job.id).unwrap();
+    assert_eq!(j.next_attempt_at, Some(t0() + Duration::seconds(300)));
+    assert_eq!(j.last_error.unwrap().retry_after_secs, Some(300));
+}
+
+#[tokio::test]
+async fn a_shorter_wait_than_the_schedule_is_not_used() {
+    let env = Env::new().await;
+    env.hook.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503).insert_header("retry-after", "1"))
+        .mount(&env.hook)
+        .await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    w.resume().unwrap();
+    w.run_once().await;
+    let j = env.load(job.id).unwrap();
+    assert_eq!(j.next_attempt_at, Some(t0() + Duration::seconds(10)));
+}
+
+#[tokio::test]
 async fn job_due_after_sleep_runs_immediately() {
     let env = Env::new().await;
     hook_status(&env, 503).await;

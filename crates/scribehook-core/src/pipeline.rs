@@ -239,7 +239,9 @@ fn apply_failure(job: &mut Job, err: StageError, now: DateTime<Utc>) -> WorkerEv
                     class: FailureClass::Exhausted,
                 }
             } else {
-                let at = after(now, next_delay(job.attempts));
+                // A server that asked for a longer wait gets it.
+                let wait = next_delay(job.attempts).max(err.retry_after().unwrap_or_default());
+                let at = after(now, wait);
                 job.next_attempt_at = Some(at);
                 WorkerEvent::Retrying { id, at }
             }

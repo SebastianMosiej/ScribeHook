@@ -200,6 +200,20 @@ async fn status_mapping() {
 }
 
 #[tokio::test]
+async fn a_wait_the_destination_asks_for_is_kept() {
+    let srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "300"))
+        .mount(&srv)
+        .await;
+    let d = dest("t", DestinationKind::Generic, AuthMode::None);
+    let sink = build_sink(&d, &store(&d, &srv.uri(), None)).unwrap();
+    let e = sink.deliver(&payload()).await.unwrap_err();
+    assert_eq!(e.class, ErrorClass::Retryable);
+    assert_eq!(e.retry_after_secs, Some(300));
+}
+
+#[tokio::test]
 async fn redirect_is_not_followed() {
     let target = ok_server().await;
     let srv = MockServer::start().await;

@@ -157,6 +157,18 @@ async fn http_429_is_retryable() {
     let e = run_raw(&server, "").await.unwrap_err();
     assert_eq!(e.class, ErrorClass::Retryable);
     assert_eq!(e.http_status, Some(429));
+    assert_eq!(e.retry_after_secs, None);
+}
+
+#[tokio::test]
+async fn a_wait_elevenlabs_asks_for_is_kept() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "45"))
+        .mount(&server)
+        .await;
+    let e = run_raw(&server, "").await.unwrap_err();
+    assert_eq!(e.retry_after_secs, Some(45));
 }
 
 #[tokio::test]

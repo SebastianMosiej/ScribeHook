@@ -10,7 +10,7 @@ use url::Url;
 
 use super::Sink;
 use crate::destination::{AuthMode, PayloadFormat};
-use crate::errors::{Stage, StageError, classify_transport, transport_kind};
+use crate::errors::{Stage, StageError, classify_transport, retry_after, transport_kind};
 use crate::payload::{Payload, encode, sign};
 
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -178,7 +178,8 @@ impl Sink for HttpSink {
         if status.is_success() {
             return Ok(());
         }
-        let err = StageError::http(Stage::Delivery, status.as_u16(), DESTINATION_SERVICE);
+        let err = StageError::http(Stage::Delivery, status.as_u16(), DESTINATION_SERVICE)
+            .with_retry_after(retry_after(resp.headers(), chrono::Utc::now()));
         tracing::warn!(
             host,
             status = status.as_u16(),
