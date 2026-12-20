@@ -134,6 +134,13 @@ impl GeneralTab {
                 );
                 ui.end_row();
 
+                ui.label(i18n::t(lang, T::GiveUpAfter));
+                ui.add(
+                    egui::DragValue::new(&mut s.give_up_after_hours)
+                        .range(scribehook_core::retry::GIVE_UP_HOURS_RANGE),
+                );
+                ui.end_row();
+
                 ui.label(i18n::t(lang, T::SourceLabel));
                 ui.vertical(|ui| {
                     ui.text_edit_singleline(&mut s.source);

@@ -74,6 +74,7 @@ pub fn problem_tab(p: &Problem) -> MainTab {
         Problem::SecretStoreUnavailable
         | Problem::ApiKeyMissing
         | Problem::TranscriptionLanguageInvalid
+        | Problem::TranscriptionUrlInvalid
         | Problem::MaxRecordingZero => MainTab::Transcription,
         Problem::ActiveDestinationMissing
         | Problem::DuplicateDestinationId
@@ -658,6 +659,7 @@ mod tests {
             (SecretStoreUnavailable, MainTab::Transcription),
             (ApiKeyMissing, MainTab::Transcription),
             (TranscriptionLanguageInvalid, MainTab::Transcription),
+            (TranscriptionUrlInvalid, MainTab::Transcription),
             (MaxRecordingZero, MainTab::Transcription),
             (ActiveDestinationMissing, MainTab::Destinations),
             (DuplicateDestinationId, MainTab::Destinations),

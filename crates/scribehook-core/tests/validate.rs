@@ -196,6 +196,28 @@ fn archive_both_limits_zero_warns() {
 }
 
 #[test]
+fn a_transcription_address_must_be_https() {
+    for bad in ["http://api.example.com", "api.example.com", "https://"] {
+        let mut s = good_settings();
+        s.transcription_base_url = bad.into();
+        let p = validate(&s, &store(HTTPS), &FakeFs::default());
+        assert_eq!(p, vec![Problem::TranscriptionUrlInvalid], "{bad:?}");
+    }
+    for good in [
+        "",
+        "https://api.eu.example.com",
+        " https://proxy.example.com/stt ",
+    ] {
+        let mut s = good_settings();
+        s.transcription_base_url = good.into();
+        assert!(
+            validate(&s, &store(HTTPS), &FakeFs::default()).is_empty(),
+            "{good:?}"
+        );
+    }
+}
+
+#[test]
 fn a_transcription_language_that_is_not_a_code_is_an_error() {
     for bad in ["english", "PL", "p", "pl-PL", "p1"] {
         let mut s = good_settings();
@@ -277,6 +299,7 @@ fn severity_table_is_pinned() {
         SecretStoreUnavailable,
         ApiKeyMissing,
         TranscriptionLanguageInvalid,
+        TranscriptionUrlInvalid,
         ActiveDestinationMissing,
         DuplicateDestinationId,
         WebhookUrlMissing,

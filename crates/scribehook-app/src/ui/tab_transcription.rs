@@ -8,6 +8,7 @@ use eframe::egui;
 use scribehook_core::errors::Stage;
 use scribehook_core::secrets::SecretKey;
 use scribehook_core::settings::{MainTab, Quality};
+use scribehook_core::transcribe::elevenlabs::DEFAULT_BASE_URL;
 use scribehook_core::validate::Problem;
 
 use crate::i18n::{self, Lang, T};
@@ -20,6 +21,25 @@ use crate::ui::widgets::{self, SECTION_GAP};
 
 /// The quality choices, in selector order.
 const QUALITIES: [Quality; 3] = [Quality::Khz16, Quality::Khz24, Quality::Khz48];
+/// Languages offered by name, each in its own language (no translation needed); any
+/// other code can be typed under "Other". Only scripts egui draws without a fallback
+/// font, so opening the list loads none.
+const LANGUAGES: [(&str, &str); 12] = [
+    ("en", "English"),
+    ("pl", "polski"),
+    ("de", "Deutsch"),
+    ("fr", "français"),
+    ("es", "español"),
+    ("it", "italiano"),
+    ("pt", "português"),
+    ("nl", "Nederlands"),
+    ("sv", "svenska"),
+    ("cs", "čeština"),
+    ("uk", "українська"),
+    ("ru", "русский"),
+];
+/// The models offered by name; another can be typed under "Other".
+const MODELS: [&str; 2] = ["scribe_v1", "scribe_v1_experimental"];
 /// The longest recording limit the selector offers, in minutes.
 const MAX_RECORDING_LIMIT_MIN: u32 = 240;
 /// How often the tab redraws while a test runs (its events come from another thread).
@@ -50,11 +70,55 @@ pub struct TranscriptionView<'a> {
     pub theme: &'a Theme,
 }
 
-/// The tab's state: the last test.
+/// The tab's state: the last test, and which pick-lists show their text field.
 #[derive(Default)]
 pub struct TranscriptionTab {
     /// The last test: running, or its outcome.
     test: Option<TestState>,
+    /// "Other" was picked for the language: its code is typed.
+    other_language: bool,
+    /// "Other" was picked for the model: its id is typed.
+    other_model: bool,
+}
+
+/// A pick-list of `choices` (value, label) plus "Other", which shows a text field for
+/// any value; a value not in the list shows the field too. `other` remembers the pick
+/// while the typed value still matches a choice.
+fn pick_or_type(
+    ui: &mut egui::Ui,
+    id: &str,
+    value: &mut String,
+    choices: &[(&str, String)],
+    other: &mut bool,
+    lang: Lang,
+    hint: &str,
+) {
+    let known = choices.iter().find(|(v, _)| *v == value.trim());
+    let typing = *other || known.is_none();
+    let other_label = i18n::t(lang, T::OtherChoice);
+    let selected = match known {
+        Some((_, label)) if !typing => label.clone(),
+        _ => other_label.to_owned(),
+    };
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                for (v, label) in choices {
+                    let picked = !typing && value.trim() == *v;
+                    if ui.selectable_label(picked, label).clicked() {
+                        *value = (*v).to_owned();
+                        *other = false;
+                    }
+                }
+                if ui.selectable_label(typing, other_label).clicked() {
+                    *other = true;
+                }
+            });
+        if typing {
+            ui.add(egui::TextEdit::singleline(value).hint_text(hint));
+        }
+    });
 }
 
 impl TranscriptionTab {
@@ -87,13 +151,36 @@ impl TranscriptionTab {
 
                 let s = &mut draft.settings;
                 ui.label(i18n::t(lang, T::TranscriptionLanguage));
-                ui.add(
-                    egui::TextEdit::singleline(&mut s.transcription_language)
-                        .hint_text(i18n::t(lang, T::LanguageAutoHint)),
+                let languages: Vec<(&str, String)> =
+                    std::iter::once(("", i18n::t(lang, T::LanguageDetect).to_owned()))
+                        .chain(
+                            LANGUAGES
+                                .iter()
+                                .map(|(code, name)| (*code, format!("{name} ({code})"))),
+                        )
+                        .collect();
+                pick_or_type(
+                    ui,
+                    "transcription_language",
+                    &mut s.transcription_language,
+                    &languages,
+                    &mut self.other_language,
+                    lang,
+                    i18n::t(lang, T::LanguageAutoHint),
                 );
                 ui.end_row();
                 ui.label(i18n::t(lang, T::ModelId));
-                ui.text_edit_singleline(&mut s.model_id);
+                let models: Vec<(&str, String)> =
+                    MODELS.iter().map(|m| (*m, (*m).to_owned())).collect();
+                pick_or_type(
+                    ui,
+                    "model_id",
+                    &mut s.model_id,
+                    &models,
+                    &mut self.other_model,
+                    lang,
+                    "",
+                );
                 ui.end_row();
                 // An empty label cell puts the checkbox under the fields.
                 ui.label("");
@@ -120,6 +207,21 @@ impl TranscriptionTab {
                         .suffix(format!(" {}", i18n::t(lang, T::Minutes))),
                 );
                 ui.end_row();
+            });
+        egui::CollapsingHeader::new(i18n::t(lang, T::AdvancedHeading))
+            .id_salt("transcription_advanced")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(i18n::t(lang, T::ServiceUrl));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.settings.transcription_base_url)
+                            .hint_text(DEFAULT_BASE_URL),
+                    );
+                });
+                ui.label(
+                    egui::RichText::new(i18n::t(lang, T::ServiceUrlHint))
+                        .color(view.theme.muted_text),
+                );
             });
         ui.add_space(SECTION_GAP);
         ui.separator();
@@ -271,6 +373,7 @@ mod tests {
                 events,
                 transcribing: false,
             }),
+            ..TranscriptionTab::default()
         };
         tab.poll_test(Lang::En);
         assert!(matches!(tab.test, Some(TestState::Done(Err(_)))));

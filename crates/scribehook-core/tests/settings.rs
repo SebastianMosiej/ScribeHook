@@ -321,3 +321,20 @@ fn ui_language_is_stored_as_written_so_a_newer_language_survives() {
         assert_eq!(serde_json::to_string(&l).unwrap(), json, "kept as written");
     }
 }
+
+#[test]
+fn the_give_up_window_is_held_to_its_range() {
+    let hours = |h: u32| {
+        Settings {
+            give_up_after_hours: h,
+            ..Settings::default()
+        }
+        .give_up_after()
+        .as_secs()
+            / 3600
+    };
+    assert_eq!(Settings::default().give_up_after().as_secs(), 24 * 3600);
+    assert_eq!(hours(0), 1, "never at once");
+    assert_eq!(hours(6), 6);
+    assert_eq!(hours(100_000), 168, "never endless");
+}

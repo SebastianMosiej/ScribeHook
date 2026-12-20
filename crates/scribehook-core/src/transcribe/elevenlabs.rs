@@ -22,13 +22,14 @@ use crate::http_client::HttpContext;
 use crate::jobs::{Transcript, UploadMode};
 use crate::settings::Settings;
 
-const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
+/// The service's own address, used when the settings name none.
+pub const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
 const PATH: &str = "/v1/speech-to-text";
 
 /// ElevenLabs client configuration. `Debug` redacts the API key.
 #[derive(Clone)]
 pub struct ElevenLabsConfig {
-    /// Empty = [`DEFAULT_BASE_URL`] (`https://api.elevenlabs.io`). Tests override it.
+    /// Empty = [`DEFAULT_BASE_URL`] (`https://api.elevenlabs.io`).
     pub base_url: String,
     /// Secret. Never logged, never in errors; redacted in `Debug`.
     pub api_key: String,
@@ -42,11 +43,11 @@ pub struct ElevenLabsConfig {
 
 impl ElevenLabsConfig {
     /// THE mapping from [`Settings`] (plus the secret key) to a config: `language` comes
-    /// from `transcription_language`, `model_id` and `tag_audio_events` are copied, and
-    /// `base_url` is left empty so the single default applies.
+    /// from `transcription_language`, `base_url` from `transcription_base_url` (empty:
+    /// the default), `model_id` and `tag_audio_events` are copied.
     pub fn from_settings(s: &Settings, api_key: String) -> Self {
         Self {
-            base_url: String::new(),
+            base_url: s.transcription_base_url.clone(),
             api_key,
             model_id: s.model_id.clone(),
             language: s.transcription_language.clone(),

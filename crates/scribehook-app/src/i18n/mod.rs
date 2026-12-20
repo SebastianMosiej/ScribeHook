@@ -142,7 +142,8 @@ keys! {
     ConfirmDeleteDestination, DeleteActiveRefused, SaveBeforeTest, TestSending, TestDelivered,
     HintN8nNotFound, HintWebhookNotFound, HintWebhookMethod, HintWebhookRefused, HintWebhookRedirect,
     // Transcription tab
-    ApiKeyLabel, TranscriptionLanguage, LanguageAutoHint, ModelId, TagAudioEvents,
+    ApiKeyLabel, TranscriptionLanguage, LanguageAutoHint, LanguageDetect, OtherChoice, ModelId,
+    TagAudioEvents, AdvancedHeading, ServiceUrl, ServiceUrlHint,
     QualityLabel, Quality16, Quality24, Quality48, QualityHint16, QualityHint24, QualityHint48,
     MaxRecording, Minutes, TestTranscription, TestTranscriptionHint, TestRecording,
     TestTranscribing, TranscriptHeading, TestBusy, TestNoMicrophone, TestNoAudio,
@@ -153,7 +154,7 @@ keys! {
     BlockComputed, MovingQueue, MoveAfterRecording, MoveFailed, WorkDirRejected,
     // General tab
     UiLanguageLabel, ThemeLabel, ThemeFollowSystem, ThemeFixed, ThemeForLight, ThemeForDark,
-    HotkeyLabel, HotkeyPress, HotkeyHint, FailedReminder,
+    HotkeyLabel, HotkeyPress, HotkeyHint, FailedReminder, GiveUpAfter,
     SourceLabel, SourceHint, Autostart, StartMinimized, CloseToTray, NotifyOnSuccess, NotifyOnStart,
     AboutHeading, Version,
     // Status tab
@@ -544,6 +545,7 @@ mod tests {
             SecretStoreUnavailable,
             ApiKeyMissing,
             TranscriptionLanguageInvalid,
+            TranscriptionUrlInvalid,
             ActiveDestinationMissing,
             DuplicateDestinationId,
             WebhookUrlMissing,
@@ -576,6 +578,7 @@ mod tests {
                 Problem::SecretStoreUnavailable
                 | Problem::ApiKeyMissing
                 | Problem::TranscriptionLanguageInvalid
+                | Problem::TranscriptionUrlInvalid
                 | Problem::ActiveDestinationMissing
                 | Problem::DuplicateDestinationId
                 | Problem::WebhookUrlMissing

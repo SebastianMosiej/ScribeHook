@@ -260,6 +260,9 @@ pub struct Settings {
     pub microphones: Vec<MicEntry>,
     pub transcription_language: String,
     pub model_id: String,
+    /// The transcription service's address; empty: the service's own
+    /// (`https://api.elevenlabs.io`). Another one serves EU data residency or a proxy.
+    pub transcription_base_url: String,
     pub source: String,
     pub tag_audio_events: bool,
     pub quality: Quality,
@@ -268,6 +271,8 @@ pub struct Settings {
     pub archive: ArchiveSettings,
     pub disk: DiskSettings,
     pub failed_reminder_days: u32,
+    /// How long a note is retried before it is failed ([`Settings::give_up_after`]).
+    pub give_up_after_hours: u32,
     pub autostart: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
@@ -308,6 +313,7 @@ impl Default for Settings {
             // Empty: ElevenLabs detects the language of each note.
             transcription_language: String::new(),
             model_id: "scribe_v1".into(),
+            transcription_base_url: String::new(),
             source: "windows-scribehook".into(),
             tag_audio_events: false,
             quality: Quality::default(),
@@ -316,6 +322,7 @@ impl Default for Settings {
             archive: ArchiveSettings::default(),
             disk: DiskSettings::default(),
             failed_reminder_days: crate::retention::FAILED_REMINDER_DAYS,
+            give_up_after_hours: crate::retry::GIVE_UP_HOURS_DEFAULT,
             autostart: false,
             start_minimized: true,
             close_to_tray: true,
@@ -333,6 +340,14 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// How long a stage is retried, held to [`crate::retry::GIVE_UP_HOURS_RANGE`] (an
+    /// edited file cannot give up at once or never).
+    pub fn give_up_after(&self) -> std::time::Duration {
+        let range = crate::retry::GIVE_UP_HOURS_RANGE;
+        let hours = self.give_up_after_hours.clamp(*range.start(), *range.end());
+        std::time::Duration::from_secs(u64::from(hours) * 3600)
+    }
+
     /// The configured job directory, or [`crate::paths::default_work_dir`].
     pub fn effective_work_dir(&self) -> PathBuf {
         self.work_dir

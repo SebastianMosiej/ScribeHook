@@ -120,8 +120,15 @@ impl Catalog for En {
             }
             T::ApiKeyLabel => "ElevenLabs API key",
             T::TranscriptionLanguage => "Transcription language",
-            T::LanguageAutoHint => "Empty: detect automatically (e.g. en, pl)",
+            T::LanguageAutoHint => "Language code, e.g. sv or ja",
+            T::LanguageDetect => "Detect automatically",
+            T::OtherChoice => "Other…",
             T::ModelId => "Model",
+            T::AdvancedHeading => "Advanced",
+            T::ServiceUrl => "Service address",
+            T::ServiceUrlHint => {
+                "Empty: https://api.elevenlabs.io. Another address (EU data residency, a proxy) must start with https://."
+            }
             T::TagAudioEvents => "Mark sounds such as (laughter) in the text",
             T::QualityLabel => "Recording quality",
             T::Quality16 => "16 kHz (recommended)",
@@ -184,6 +191,7 @@ impl Catalog for En {
                 "Ctrl, Alt or Win (Shift may be added) with a letter, a digit or F1–F24; F13–F24 also alone. Shortcuts with Win must be typed in."
             }
             T::FailedReminder => "Remind about failed recordings after (days)",
+            T::GiveUpAfter => "Stop retrying a note after (hours)",
             T::SourceLabel => "Source",
             T::SourceHint => {
                 "Sent with every note as \"source\". A change takes effect after a restart."
@@ -260,6 +268,7 @@ impl Catalog for En {
             }
             Problem::ApiKeyMissing => "The ElevenLabs API key is not set.".into(),
             Problem::TranscriptionLanguageInvalid => "The transcription language must be a 2- or 3-letter code such as pl or en, or empty to detect it.".into(),
+            Problem::TranscriptionUrlInvalid => "The transcription service address must start with https://, or be empty for the default.".into(),
             Problem::ActiveDestinationMissing => "No active destination is selected.".into(),
             Problem::DuplicateDestinationId => "Two destinations have the same id.".into(),
             Problem::WebhookUrlMissing => "The destination URL is empty.".into(),

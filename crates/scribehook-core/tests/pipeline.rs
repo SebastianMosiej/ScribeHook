@@ -395,6 +395,30 @@ async fn job_due_after_sleep_runs_immediately() {
 }
 
 #[tokio::test]
+async fn the_give_up_window_comes_from_the_settings() {
+    let env = Env::new().await;
+    hook_status(&env, 503).await;
+    let job = env.recorded(0, "a");
+    let (mut w, _rx) = env.worker(false);
+    let mut s = (**w.settings()).clone();
+    s.give_up_after_hours = 2;
+    w.reconfigure(env.elevenlabs(), Arc::new(s));
+    w.resume().unwrap();
+    w.run_once().await;
+    env.clock.advance(Duration::hours(3));
+    for _ in 0..GIVE_UP_LATE_FAILURES {
+        assert_eq!(w.run_once().await, Some(job.id));
+        env.clock.advance(Duration::hours(1));
+    }
+    let j = env.load(job.id).unwrap();
+    assert_eq!(
+        j.failure,
+        Some(FailureClass::Exhausted),
+        "past 2 h, not 24 h"
+    );
+}
+
+#[tokio::test]
 async fn exhausted_moves_to_failed() {
     let env = Env::new().await;
     hook_status(&env, 503).await;

@@ -217,7 +217,12 @@ fn finish_stage(j: &mut Job) {
 /// stamp drives the Failed reminder (`retention::overdue_failed`). The give-up counts
 /// from the stage's own first failure (`stage_failed_at`) and needs
 /// `GIVE_UP_LATE_FAILURES` failures past its window.
-fn apply_failure(job: &mut Job, err: StageError, now: DateTime<Utc>) -> WorkerEvent {
+fn apply_failure(
+    job: &mut Job,
+    err: StageError,
+    now: DateTime<Utc>,
+    give_up_after: Duration,
+) -> WorkerEvent {
     let id = job.id;
     job.first_failure_at.get_or_insert(now);
     let stage_first = *job.stage_failed_at.get_or_insert(now);
@@ -230,7 +235,7 @@ fn apply_failure(job: &mut Job, err: StageError, now: DateTime<Utc>) -> WorkerEv
         }
         None => {
             job.attempts += 1;
-            if is_exhausted(stage_first, now) {
+            if is_exhausted(stage_first, now, give_up_after) {
                 job.late_failures += 1;
             }
             if job.late_failures >= GIVE_UP_LATE_FAILURES {
@@ -581,7 +586,12 @@ impl Worker {
 
     /// The failure path of every stage.
     fn fail(&mut self, mut job: Job, err: StageError) {
-        let event = apply_failure(&mut job, err, self.deps.clock.now());
+        let event = apply_failure(
+            &mut job,
+            err,
+            self.deps.clock.now(),
+            self.deps.settings.give_up_after(),
+        );
         self.commit(job);
         self.emit(event);
         self.emit_queue_changed();
@@ -665,7 +675,12 @@ impl Worker {
                     None,
                     "unreadable recording",
                 );
-                apply_failure(&mut job, err, self.deps.clock.now());
+                apply_failure(
+                    &mut job,
+                    err,
+                    self.deps.clock.now(),
+                    self.deps.settings.give_up_after(),
+                );
                 self.commit(job);
             }
         }

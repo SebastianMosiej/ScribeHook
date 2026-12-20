@@ -1,6 +1,8 @@
 use chrono::{Duration as CDuration, TimeZone, Utc};
 use scribehook_core::errors::{ErrorClass, classify_http};
 use scribehook_core::retry::{is_exhausted, next_delay};
+
+const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 use std::time::Duration;
 
 #[test]
@@ -27,12 +29,16 @@ fn backoff_sequence() {
 #[test]
 fn exhausted_after_24h_wall_clock() {
     let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
-    assert!(!is_exhausted(t0, t0 + CDuration::minutes(23 * 60 + 59)));
-    assert!(is_exhausted(t0, t0 + CDuration::hours(24)));
+    assert!(!is_exhausted(
+        t0,
+        t0 + CDuration::minutes(23 * 60 + 59),
+        DAY
+    ));
+    assert!(is_exhausted(t0, t0 + CDuration::hours(24), DAY));
 }
 
 #[test]
 fn clock_going_backwards_is_not_exhausted() {
     let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
-    assert!(!is_exhausted(t0, t0 - CDuration::hours(48)));
+    assert!(!is_exhausted(t0, t0 - CDuration::hours(48), DAY));
 }

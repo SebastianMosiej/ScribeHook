@@ -1,6 +1,7 @@
 //! Retry schedule and give-up rule.
 
 use chrono::{DateTime, Utc};
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 pub const BACKOFF: [Duration; 5] = [
@@ -12,8 +13,11 @@ pub const BACKOFF: [Duration; 5] = [
 ];
 /// Delay for every attempt beyond `BACKOFF`.
 pub const TAIL: Duration = Duration::from_secs(3600);
-pub const GIVE_UP_AFTER: Duration = Duration::from_secs(24 * 3600);
-/// Failures past `GIVE_UP_AFTER` before a stage gives up. The window is wall-clock time,
+/// How long a stage is retried by default, in hours (`Settings::give_up_after_hours`).
+pub const GIVE_UP_HOURS_DEFAULT: u32 = 24;
+/// The give-up windows the settings may set: from an hour to a week away.
+pub const GIVE_UP_HOURS_RANGE: RangeInclusive<u32> = 1..=168;
+/// Failures past the give-up window before a stage gives up. The window is wall-clock time,
 /// which runs on while the PC sleeps, so the first attempts after a wake-up, often
 /// before the network is back, must not end the job at once.
 pub const GIVE_UP_LATE_FAILURES: u32 = 3;
@@ -24,11 +28,15 @@ pub fn next_delay(attempt: u32) -> Duration {
     BACKOFF.get(idx).copied().unwrap_or(TAIL)
 }
 
-/// True once `GIVE_UP_AFTER` of wall-clock time has passed since the stage's first
+/// True once `give_up_after` of wall-clock time has passed since the stage's first
 /// failure. A clock that went backwards is never exhausted.
-pub fn is_exhausted(first_failure_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+pub fn is_exhausted(
+    first_failure_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    give_up_after: Duration,
+) -> bool {
     match (now - first_failure_at).to_std() {
-        Ok(elapsed) => elapsed >= GIVE_UP_AFTER,
+        Ok(elapsed) => elapsed >= give_up_after,
         Err(_) => false,
     }
 }

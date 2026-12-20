@@ -138,8 +138,15 @@ impl Catalog for Pl {
             }
             T::ApiKeyLabel => "Klucz API ElevenLabs",
             T::TranscriptionLanguage => "Język transkrypcji",
-            T::LanguageAutoHint => "Puste: wykrywaj automatycznie (np. pl, en)",
+            T::LanguageAutoHint => "Kod języka, np. sv lub ja",
+            T::LanguageDetect => "Wykrywaj automatycznie",
+            T::OtherChoice => "Inny…",
             T::ModelId => "Model",
+            T::AdvancedHeading => "Zaawansowane",
+            T::ServiceUrl => "Adres usługi",
+            T::ServiceUrlHint => {
+                "Puste: https://api.elevenlabs.io. Inny adres (dane w UE, proxy) musi zaczynać się od https://."
+            }
             T::TagAudioEvents => "Oznaczaj w tekście dźwięki, np. (śmiech)",
             T::QualityLabel => "Jakość nagrania",
             T::Quality16 => "16 kHz (zalecane)",
@@ -204,6 +211,7 @@ impl Catalog for Pl {
                 "Ctrl, Alt lub Win (można dodać Shift) z literą, cyfrą albo F1–F24; F13–F24 także bez modyfikatora. Skróty z Win trzeba wpisać ręcznie."
             }
             T::FailedReminder => "Przypominaj o nagraniach z błędem po (dniach)",
+            T::GiveUpAfter => "Przestań ponawiać notatkę po (godzinach)",
             T::SourceLabel => "Źródło",
             T::SourceHint => {
                 "Wysyłane z każdą notatką jako \"source\". Zmiana działa po ponownym uruchomieniu."
@@ -280,6 +288,7 @@ impl Catalog for Pl {
             }
             Problem::ApiKeyMissing => "Nie ustawiono klucza API ElevenLabs.".into(),
             Problem::TranscriptionLanguageInvalid => "Język transkrypcji musi być 2- lub 3-literowym kodem, np. pl lub en, albo pusty, aby go wykrywać.".into(),
+            Problem::TranscriptionUrlInvalid => "Adres usługi transkrypcji musi zaczynać się od https:// albo być pusty (domyślny).".into(),
             Problem::ActiveDestinationMissing => "Nie wybrano aktywnego miejsca docelowego.".into(),
             Problem::DuplicateDestinationId => {
                 "Dwa miejsca docelowe mają ten sam identyfikator.".into()

@@ -26,6 +26,9 @@ pub enum Problem {
     /// The transcription language is neither empty (detect it) nor a 2- or 3-letter
     /// lowercase ISO 639 code: the service would reject every note.
     TranscriptionLanguageInvalid,
+    /// The transcription service's address is neither empty (the default) nor an https
+    /// URL with a host: the API key must not travel in plain text.
+    TranscriptionUrlInvalid,
     /// `active_destination` names no entry in `destinations`.
     ActiveDestinationMissing,
     /// Two destinations share an id.
@@ -67,6 +70,7 @@ impl Problem {
             SecretStoreUnavailable
             | ApiKeyMissing
             | TranscriptionLanguageInvalid
+            | TranscriptionUrlInvalid
             | ActiveDestinationMissing
             | DuplicateDestinationId
             | WebhookUrlMissing
@@ -144,6 +148,12 @@ pub fn validate(s: &Settings, secrets: &dyn SecretStore, fs: &dyn FsProbe) -> Ve
         (2..=3).contains(&language.len()) && language.bytes().all(|b| b.is_ascii_lowercase());
     if !language.is_empty() && !is_code {
         out.push(Problem::TranscriptionLanguageInvalid);
+    }
+    let base_url = s.transcription_base_url.trim();
+    let https =
+        url::Url::parse(base_url).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some());
+    if !base_url.is_empty() && !https {
+        out.push(Problem::TranscriptionUrlInvalid);
     }
     if active.is_none() {
         out.push(Problem::ActiveDestinationMissing);

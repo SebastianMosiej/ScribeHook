@@ -167,8 +167,8 @@ pub struct Applied {
     pub language: bool,
     /// The microphone list or order: prepare the preferred one again.
     pub microphones: bool,
-    /// Language, model, source, audio-event tagging or the API key: reconfigure the
-    /// transcriber.
+    /// Language, model, service address, source, audio-event tagging or the API key:
+    /// reconfigure the transcriber.
     pub transcription: bool,
     /// Destinations, the active one, or their URLs or secrets.
     pub destinations: bool,
@@ -230,6 +230,7 @@ pub fn changes(draft: &Draft) -> Applied {
         microphones: old.microphones != new.microphones,
         transcription: old.transcription_language != new.transcription_language
             || old.model_id != new.model_id
+            || old.transcription_base_url != new.transcription_base_url
             || old.source != new.source
             || old.tag_audio_events != new.tag_audio_events
             || secrets.api_key != SecretField::Unchanged,
