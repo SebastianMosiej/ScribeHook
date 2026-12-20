@@ -292,7 +292,8 @@ Also check:
   **Reset widget position** moves the widget to the corner, and it stays there after a
   restart; with a read-only `settings.json` no position is written (the log says so). A
   move within half a second before the process is killed is lost by design.
-- **A shortcut that types a character:** with the Polish (programmer's) layout, set the
+- **A shortcut that types a character:** with the Polish (programmer's) layout (add it
+  in the Windows language settings if needed) active, set the
   shortcut to `Ctrl+Alt+S` → the General tab warns that it types "ś"; `Ctrl+Alt+R` and
   `Ctrl+Alt+Win+S` show no warning.
 - **A preferred headset in another port:** with a USB headset without a serial number

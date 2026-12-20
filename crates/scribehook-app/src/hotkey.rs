@@ -104,11 +104,13 @@ fn is_standalone(key: Code) -> bool {
         .is_some_and(|n| (13..=24).contains(&n))
 }
 
-/// The character `h` types in the keyboard layout of this thread, if it types one:
+/// The character `h` types with the current keyboard layout (of this thread), if any.
+///
 /// Windows takes Ctrl+Alt for AltGr, so on many layouts a Ctrl+Alt shortcut is a
 /// character (Polish Ctrl+Alt+S is "ś", German Ctrl+Alt+Q is "@"), which the registered
 /// shortcut would take away from every program. `None` with Win (AltGr never holds it),
 /// without both Ctrl and Alt, for function keys, and for a key that types nothing.
+/// Only letters and digits are asked: the shortcut parser accepts no punctuation keys.
 pub fn altgr_char(h: &HotKey) -> Option<char> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyboardLayout, MAPVK_VK_TO_VSC, MapVirtualKeyExW, ToUnicodeEx, VK_CONTROL, VK_MENU,
