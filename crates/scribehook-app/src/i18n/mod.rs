@@ -16,8 +16,11 @@ use scribehook_core::jobs::{FailureClass, JobState};
 use scribehook_core::settings::{MicGroup, UiLanguage};
 use scribehook_core::validate::Problem;
 
-/// A UI language. The default is English (the app's default, §6.8b).
+/// A UI language with a translation. The default is English (the app's default, §6.8b).
+/// A new language is a variant here, in [`Lang::ALL`] and in the tables of its methods,
+/// plus its catalog: the settings store any tag already.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
 pub enum Lang {
     /// English.
     #[default]
@@ -26,24 +29,68 @@ pub enum Lang {
     Pl,
 }
 
-/// `LANG_POLISH`, the primary language id of Polish.
-const LANG_POLISH: u16 = 0x15;
-/// `PRIMARYLANGID`: the low 10 bits of a LANGID.
-const PRIMARY_LANG_MASK: u16 = 0x3ff;
+impl Lang {
+    /// Every language, in selector order; the index of each is its `as u8`.
+    pub const ALL: [Lang; 2] = [Lang::En, Lang::Pl];
 
-/// Resolves the settings choice: `System` is Polish when the Windows UI language is
-/// Polish (`PRIMARYLANGID(system_ui_lang_id) == LANG_POLISH`), otherwise English.
-pub fn resolve(choice: UiLanguage, system_ui_lang_id: u16) -> Lang {
-    match choice {
-        UiLanguage::En => Lang::En,
-        UiLanguage::Pl => Lang::Pl,
-        UiLanguage::System if system_ui_lang_id & PRIMARY_LANG_MASK == LANG_POLISH => Lang::Pl,
-        UiLanguage::System => Lang::En,
+    /// Its BCP-47 tag, as the settings store it.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Pl => "pl",
+        }
+    }
+
+    /// Its Windows primary language id (`PRIMARYLANGID`: `LANG_ENGLISH`, `LANG_POLISH`).
+    fn primary_lang_id(self) -> u16 {
+        match self {
+            Lang::En => 0x09,
+            Lang::Pl => 0x15,
+        }
+    }
+
+    /// Its name in the language selector.
+    pub fn name(self) -> T {
+        match self {
+            Lang::En => T::LanguageEnglish,
+            Lang::Pl => T::LanguagePolish,
+        }
+    }
+
+    /// The language a BCP-47 tag names, by its primary subtag (`pl-PL` is Polish), if
+    /// it has a translation.
+    pub fn from_tag(tag: &str) -> Option<Lang> {
+        let primary = tag.split(['-', '_']).next().unwrap_or_default();
+        Self::ALL
+            .into_iter()
+            .find(|l| l.tag().eq_ignore_ascii_case(primary))
+    }
+
+    /// The language `as u8` gave; English for any other number.
+    pub fn from_index(n: u8) -> Lang {
+        Self::ALL.get(usize::from(n)).copied().unwrap_or_default()
     }
 }
 
+/// `PRIMARYLANGID`: the low 10 bits of a LANGID.
+const PRIMARY_LANG_MASK: u16 = 0x3ff;
+
+/// Resolves the settings choice: `system` is the language of the Windows UI language
+/// (`PRIMARYLANGID(system_ui_lang_id)`) when it has a translation; a tag without one,
+/// or any other Windows language, is English.
+pub fn resolve(choice: &UiLanguage, system_ui_lang_id: u16) -> Lang {
+    if choice.is_system() {
+        let primary = system_ui_lang_id & PRIMARY_LANG_MASK;
+        return Lang::ALL
+            .into_iter()
+            .find(|l| l.primary_lang_id() == primary)
+            .unwrap_or_default();
+    }
+    Lang::from_tag(choice.as_str()).unwrap_or_default()
+}
+
 /// [`resolve`] against the current Windows UI language.
-pub fn resolve_ui(choice: UiLanguage) -> Lang {
+pub fn resolve_ui(choice: &UiLanguage) -> Lang {
     resolve(choice, system_ui_lang_id())
 }
 
@@ -447,11 +494,24 @@ mod tests {
 
     #[test]
     fn resolve_table() {
-        assert_eq!(resolve(UiLanguage::System, 0x0415), Lang::Pl);
-        assert_eq!(resolve(UiLanguage::System, 0x0409), Lang::En);
-        assert_eq!(resolve(UiLanguage::System, 0x0407), Lang::En);
-        assert_eq!(resolve(UiLanguage::Pl, 0x0409), Lang::Pl);
-        assert_eq!(resolve(UiLanguage::En, 0x0415), Lang::En);
+        assert_eq!(resolve(&UiLanguage::system(), 0x0415), Lang::Pl);
+        assert_eq!(resolve(&UiLanguage::system(), 0x0409), Lang::En);
+        assert_eq!(resolve(&UiLanguage::system(), 0x0407), Lang::En);
+        assert_eq!(resolve(&UiLanguage::tag("pl"), 0x0409), Lang::Pl);
+        assert_eq!(resolve(&UiLanguage::tag("en"), 0x0415), Lang::En);
+        assert_eq!(resolve(&UiLanguage::tag("pl-PL"), 0x0409), Lang::Pl);
+        // A language a newer version added: English until this one has it.
+        assert_eq!(resolve(&UiLanguage::tag("de"), 0x0415), Lang::En);
+    }
+
+    #[test]
+    fn every_language_comes_back_from_its_tag_and_its_number() {
+        for (i, l) in Lang::ALL.into_iter().enumerate() {
+            assert_eq!(Lang::from_tag(l.tag()), Some(l));
+            assert_eq!(l as usize, i);
+            assert_eq!(Lang::from_index(l as u8), l);
+        }
+        assert_eq!(Lang::from_index(200), Lang::En);
     }
 
     #[test]

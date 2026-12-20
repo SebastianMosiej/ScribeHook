@@ -11,14 +11,11 @@ use crate::i18n::Lang;
 use crate::notify::{self, Notice};
 use crate::win::toast::{self, BalloonTarget};
 
-const LANG_EN: u8 = 0;
-const LANG_PL: u8 = 1;
-
 /// Set once the app runs: where the notice goes when toasts fail. Unset (tests, the
 /// time before the window system), a panic is only logged.
 static TARGET: OnceLock<Option<BalloonTarget>> = OnceLock::new();
-/// The language of the notice (`Lang` as a number, kept current by the app).
-static LANG: AtomicU8 = AtomicU8::new(LANG_EN);
+/// The language of the notice (`Lang as u8`, kept current by the app).
+static LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
 /// The user is told once per run, however many threads panic.
 static TOLD: AtomicBool = AtomicBool::new(false);
 
@@ -68,11 +65,7 @@ pub fn arm(balloon: Option<BalloonTarget>, lang: Lang) {
 
 /// The language of the notice (after a settings change).
 pub fn set_lang(lang: Lang) {
-    let n = match lang {
-        Lang::En => LANG_EN,
-        Lang::Pl => LANG_PL,
-    };
-    LANG.store(n, Ordering::Relaxed);
+    LANG.store(lang as u8, Ordering::Relaxed);
 }
 
 /// Shows [`Notice::Panic`] on the panicking thread: the process may end before another
@@ -84,10 +77,7 @@ fn tell_user() {
     if TOLD.swap(true, Ordering::Relaxed) {
         return;
     }
-    let lang = match LANG.load(Ordering::Relaxed) {
-        LANG_PL => Lang::Pl,
-        _ => Lang::En,
-    };
+    let lang = Lang::from_index(LANG.load(Ordering::Relaxed));
     let (title, body) = notify::render(lang, &Notice::Panic);
     toast::init_winrt();
     let _ = toast::show_notice(&title, &body, None, true, *balloon);

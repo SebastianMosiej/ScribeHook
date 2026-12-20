@@ -113,13 +113,43 @@ impl ArchiveSettings {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum UiLanguage {
-    System,
-    Pl,
-    #[default]
-    En,
+/// The UI language: a BCP-47 tag (`"en"`, `"pl"`) or `"system"` (the Windows UI
+/// language). Any tag is kept as written, so a language a newer version added survives a
+/// downgrade and a save (shown in English meanwhile). Which tags have a translation is
+/// the app's business, not the settings'.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
+#[serde(transparent)]
+pub struct UiLanguage(String);
+
+impl UiLanguage {
+    const SYSTEM: &str = "system";
+
+    /// Follow the Windows UI language.
+    pub fn system() -> Self {
+        Self(Self::SYSTEM.to_owned())
+    }
+
+    /// The language with BCP-47 tag `tag`.
+    pub fn tag(tag: impl Into<String>) -> Self {
+        Self(tag.into())
+    }
+
+    /// Whether the Windows UI language is followed.
+    pub fn is_system(&self) -> bool {
+        self.0.eq_ignore_ascii_case(Self::SYSTEM)
+    }
+
+    /// The tag as written (`"system"` when following Windows).
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// English, the app's default (§6.8b).
+impl Default for UiLanguage {
+    fn default() -> Self {
+        Self::tag("en")
+    }
 }
 
 /// The tabs of the main window; the last one shown is remembered.

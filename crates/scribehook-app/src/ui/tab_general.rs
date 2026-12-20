@@ -11,13 +11,6 @@ use crate::theme::{Theme, palettes};
 use crate::ui::draft::Draft;
 use crate::ui::widgets::SECTION_GAP;
 
-/// The language choices, in selector order.
-const LANGUAGES: [(UiLanguage, T); 3] = [
-    (UiLanguage::En, T::LanguageEnglish),
-    (UiLanguage::Pl, T::LanguagePolish),
-    (UiLanguage::System, T::LanguageSystem),
-];
-
 /// `choice` switched to following Windows (`follow`) or to one fixed theme. A fixed
 /// theme becomes the pick for its own mode (the other starts from the built-in theme);
 /// following becomes its light-mode pick.
@@ -71,7 +64,11 @@ impl GeneralTab {
             .show(ui, |ui| {
                 ui.label(i18n::t(lang, T::UiLanguageLabel));
                 ui.horizontal(|ui| {
-                    for (choice, name) in LANGUAGES {
+                    let choices = Lang::ALL
+                        .into_iter()
+                        .map(|l| (UiLanguage::tag(l.tag()), l.name()))
+                        .chain([(UiLanguage::system(), T::LanguageSystem)]);
+                    for (choice, name) in choices {
                         ui.radio_value(&mut s.ui_language, choice, i18n::t(lang, name));
                     }
                 });

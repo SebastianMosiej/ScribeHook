@@ -27,7 +27,7 @@ fn defaults_match_spec() {
     assert!(s.close_to_tray);
     assert!(!s.notify_on_success);
     assert!(s.notify_on_start);
-    assert_eq!(s.ui_language, UiLanguage::En);
+    assert_eq!(s.ui_language, UiLanguage::tag("en"));
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn save_then_load_roundtrips() {
         hotkey: "F13".into(),
         quality: Quality::Khz48,
         work_dir: Some(PathBuf::from("D:\\work")),
-        ui_language: UiLanguage::Pl,
+        ui_language: UiLanguage::tag("pl"),
         ..Settings::default()
     };
     s.disk.block = BlockMode::FromLimit;
@@ -306,4 +306,18 @@ fn window_keys_are_distinct() {
     let keys = [WIN_WIDGET, WIN_MAIN, WIN_MISSING_MIC];
     let set: std::collections::BTreeSet<_> = keys.iter().collect();
     assert_eq!(set.len(), keys.len());
+}
+
+#[test]
+fn ui_language_is_stored_as_written_so_a_newer_language_survives() {
+    for (json, system) in [
+        ("\"system\"", true),
+        ("\"pl\"", false),
+        ("\"en\"", false),
+        ("\"de\"", false),
+    ] {
+        let l: UiLanguage = serde_json::from_str(json).unwrap();
+        assert_eq!(l.is_system(), system, "{json}");
+        assert_eq!(serde_json::to_string(&l).unwrap(), json, "kept as written");
+    }
 }

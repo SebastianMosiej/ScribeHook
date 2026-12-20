@@ -563,7 +563,7 @@ impl App {
         let theme_id = current_theme(s.settings.theme);
         let theme = Theme::of(theme_id);
         theme.apply(ctx);
-        let lang = i18n::resolve_ui(s.settings.ui_language);
+        let lang = i18n::resolve_ui(&s.settings.ui_language);
         let to_control = s.control_channel.0.clone();
 
         // The hotkey is registered on this (UI) thread; its handler runs here too, and
@@ -996,7 +996,7 @@ impl App {
             self.hotkey_error = h.rebind(&saved.hotkey).err();
         }
         if applied.language {
-            self.lang = i18n::resolve_ui(saved.ui_language);
+            self.lang = i18n::resolve_ui(&saved.ui_language);
             panic::set_lang(self.lang);
             ctx.request_repaint_of(widget_id());
         }

@@ -485,7 +485,7 @@ mod tests {
             }
         );
         let mut d = Draft::new(Settings::default());
-        d.settings.ui_language = scribehook_core::settings::UiLanguage::Pl;
+        d.settings.ui_language = scribehook_core::settings::UiLanguage::tag("pl");
         d.settings.archive.max_days += 1;
         assert_eq!(
             changes(&d),
