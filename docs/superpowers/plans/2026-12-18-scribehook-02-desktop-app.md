@@ -732,11 +732,11 @@ A move within half a second of a killed process is lost by design (the save wait
 
 **From Task 16:** if a package or installer is ever added, it removes `HKCU\Software\Classes\AppUserModelId\ScribeHook` on uninstall and can ship an icon for its `IconUri`.
 
-- `ci.yml` (push + pull_request, `windows-latest`): toolchain from `rust-toolchain.toml`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (hardware/Credential-Manager tests stay `#[ignore]`d); the "colors only in the theme module" grep check from Task 5 (`Color32::(from_|[A-Z]{3,})` outside `crates/scribehook-app/src/theme/`, `TRANSPARENT` allowed). Cache `~/.cargo` and `target` (`Swatinem/rust-cache`), and pin actions by version.
+- `ci.yml` (push + pull_request, `windows-latest`): toolchain from `rust-toolchain.toml`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (hardware/Credential-Manager tests stay `#[ignore]`d); the "colors only in the theme module" grep check from Task 5 (`Color32::(from_|[A-Z]{3,})` outside `crates/scribehook-app/src/theme/`, `TRANSPARENT` allowed); then a `--release` build that fails if `scribehook.exe` still imports `VCRUNTIME`/`api-ms-win-crt-*`, uploaded with the README as the run artifact `ScribeHook-<commit>-windows-x64`. Cache `~/.cargo` and `target` (`Swatinem/rust-cache`), and pin actions by version.
 - `release.yml` (tag `v*`): fail unless the tag equals `v` + the workspace version (read with `cargo metadata`); `cargo build --release -p scribehook-app --target x86_64-pc-windows-msvc`; package `ScribeHook-X.Y.Z-windows-x64.zip` (`scribehook.exe`, `README.md`, `LICENSE`, the CHANGELOG section of that version) + `.sha256`; create the GitHub Release with the CHANGELOG section as notes (`gh release create`). No secrets or personal settings in the package (§8a).
 - `CHANGELOG.md` (Keep a Changelog): `## [1.0.0]` summarising Plans 1–2.
 - [ ] **Step 1:** Add the workflows and `.cargo/config.toml`; push the branch; CI green.
-- [ ] **Step 2:** Check the static CRT: `dumpbin /dependents scribehook.exe` shows no `VCRUNTIME*.dll`.
+- [ ] **Step 2:** Check the static CRT: CI fails if `scribehook.exe` imports `VCRUNTIME*.dll` (a byte scan of the release exe); `dumpbin /dependents` confirms it by hand.
 - [ ] **Step 3:** **Only after the user's D1–D16 pass:** bump `[workspace.package] version` to `1.0.0`, fill CHANGELOG, merge to `main`, and tag `v1.0.0` — tagging and publishing the release are outward-facing: **ask the user first**.
 - [ ] **Step 4:** Commits: `Add CI workflow`, `Add release workflow with version check and checksums`, `Add CHANGELOG`, `Release 1.0.0`.
 

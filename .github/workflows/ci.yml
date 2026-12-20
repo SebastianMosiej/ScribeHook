@@ -52,11 +52,12 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-      # The app as a download on the run's page (.cargo/config.toml links the C runtime in).
-      - name: Build release
+      # The app as a download on the run's page: the next four steps.
+      - name: Release build
         run: cargo build --release -p scribehook-app --locked
 
-      - name: Check the C runtime is linked in
+      # .cargo/config.toml links the C runtime in, so the exe runs without the VC++ Redistributable.
+      - name: C runtime check
         shell: pwsh
         run: |
           $bytes = [IO.File]::ReadAllBytes('target/release/scribehook.exe')
@@ -74,8 +75,8 @@ jobs:
           Copy-Item target/release/scribehook.exe, README.md -Destination "dist/$name"
           "name=$name" >> $env:GITHUB_OUTPUT
 
-      - name: Upload
-        uses: actions/upload-artifact@v5
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.package.outputs.name }}
           path: dist/${{ steps.package.outputs.name }}/

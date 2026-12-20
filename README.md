@@ -24,6 +24,11 @@ the first start. Check the archive against its `.sha256` file from the release p
 If the hash matches, choose **More info → Run anyway**. The hash only shows that the
 download is intact; run the app only if you trust the release page.
 
+To try a build that is not released yet, open its run in the repository's **Actions** tab
+(signed in to GitHub) and download `ScribeHook-<commit>-windows-x64` under **Artifacts**:
+the same `scribehook.exe`, built from that commit, without a `.sha256` file. GitHub
+keeps it for 90 days.
+
 ## First run
 
 The settings window opens with a list of everything that is still missing. Fix them in any
