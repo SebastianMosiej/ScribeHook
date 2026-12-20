@@ -80,7 +80,10 @@ impl RecPhaseView {
 
     /// Nothing is being recorded: "Saved" is only the widget's last look, the recording
     /// has ended. (The main window counts "Saved" as recording until it disappears.)
-    pub fn is_idle_or_saved(&self) -> bool {
+    /// Not the controller's [RecPhase::is_idle_or_saved]: the view shows the
+    /// shortcut's checks as idle, so the controller may still refuse what this allows
+    /// (a queue move gets ResourceBusy and is tried again).
+    pub fn is_quiet(&self) -> bool {
         matches!(self, Self::Idle | Self::Saved)
     }
 }

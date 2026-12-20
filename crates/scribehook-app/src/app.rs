@@ -762,7 +762,7 @@ impl App {
         let (pending, recording) = self
             .snapshot
             .read()
-            .map(|s| (s.queue.pending, !s.phase.is_idle_or_saved()))
+            .map(|s| (s.queue.pending, !s.phase.is_quiet()))
             .unwrap_or_default();
         let unsaved = self.main.draft.is_dirty() || self.unsaved_move;
         match quit::ask(pending, recording, unsaved) {
@@ -898,10 +898,7 @@ impl App {
             },
             Some(Relocation::AfterRecording { to, next_try }) => {
                 // The controller accepts a move once nothing is recorded.
-                let idle = self
-                    .snapshot
-                    .read()
-                    .is_ok_and(|s| s.phase.is_idle_or_saved());
+                let idle = self.snapshot.read().is_ok_and(|s| s.phase.is_quiet());
                 if idle && Instant::now() >= next_try {
                     self.start_move(to);
                 } else {

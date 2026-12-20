@@ -38,7 +38,9 @@ impl RecPhase {
         }
     }
 
-    /// No recording is being set up or made (a new one may start).
+    /// No recording is being set up or made (a new one may start). `Checking` is not:
+    /// the shortcut's checks may still start one (the UI's `RecPhaseView::is_quiet`,
+    /// which shows them as idle, is not this).
     pub fn is_idle_or_saved(&self) -> bool {
         matches!(self, RecPhase::Idle | RecPhase::Saved { .. })
     }
