@@ -1214,7 +1214,7 @@ impl App {
         let Some(tray) = self.tray.as_mut() else {
             return;
         };
-        let (phase, queue, testing, disk, overdue) = match self.snapshot.read() {
+        let (phase, queue, busy, disk, overdue) = match self.snapshot.read() {
             Ok(s) => (
                 s.phase.clone(),
                 s.queue,
@@ -1228,7 +1228,7 @@ impl App {
         let state = tray::tray_state(&phase, &queue, disk, overdue);
         tray.sync(
             &self.theme,
-            tray::menu_model(self.lang, &phase, &queue, testing),
+            tray::menu_model(self.lang, &phase, &queue, busy),
             state,
             tray::tooltip(self.lang, &queue),
         );

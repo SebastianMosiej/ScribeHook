@@ -526,7 +526,7 @@ impl Catalog for Pl {
                 "Nic nie zostało nagrane. Zakładka Stan pokazuje, co poprawić.".into(),
             ),
             Notice::QueueMoving => (
-                "Nie nagrywam",
+                "Nagrywanie niedostępne",
                 "Kolejka przenosi się do nowego folderu roboczego. Nagrywanie będzie możliwe za chwilę.".into(),
             ),
             Notice::SettingsRecovered => (

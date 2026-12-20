@@ -303,7 +303,8 @@ impl Controller {
         }
         if self.moving {
             // Dropped, not kept for later: presses during a long move must not turn into
-            // a recording, or a stop, once it ends. Said, so nobody speaks into nothing.
+            // a recording, or a stop, once it ends. A notice says so: the user may be
+            // speaking already.
             tracing::info!("hotkey ignored while the job queue moves");
             out.push(Effect::Notify(Notice::QueueMoving));
             return;
