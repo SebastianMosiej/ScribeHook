@@ -10,7 +10,8 @@ use std::time::Duration;
 /// The longest server-asked wait honoured: the longest step of the retry schedule.
 pub const MAX_RETRY_AFTER: Duration = crate::retry::TAIL;
 
-/// The detail of a delivery that was sent but got no answer in time.
+/// The detail of a delivery that was sent but got no answer in time. Only text: what the
+/// error means is its [`ErrorKind`] (a job saved before the kind existed is read by it).
 const NO_ANSWER: &str = "no answer";
 /// The wait before retrying a delivery that got no answer: the webhook may have run it
 /// (most do not deduplicate by `Idempotency-Key`), so it is not repeated soon.
@@ -36,8 +37,35 @@ pub enum Stage {
     Delivery,
 }
 
+/// What a failure means for retrying and for the hints shown, kept apart from the
+/// wording of `detail` so that rewording it never changes how a saved job is handled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    /// A delivery that was sent but got no answer in time: the webhook may have run it.
+    NoAnswer,
+    /// A webhook answered with a redirect that was not followed (3xx).
+    Redirect,
+    /// Anything else, and a kind a newer build wrote.
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+impl ErrorKind {
+    /// The kind of an error with this stage and status that is not a missing answer.
+    fn of(stage: Stage, http_status: Option<u16>) -> Self {
+        if stage == Stage::Delivery && http_status.is_some_and(|s| (300..400).contains(&s)) {
+            Self::Redirect
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// A classified failure of one pipeline stage (persisted in job.json).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredStageError")]
 pub struct StageError {
     pub stage: Stage,
     pub class: ErrorClass,
@@ -48,6 +76,42 @@ pub struct StageError {
     /// this long.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_secs: Option<u64>,
+    /// What the failure means (see [`ErrorKind`]).
+    pub kind: ErrorKind,
+}
+
+/// A [`StageError`] as read from job.json, where one saved before the kind existed has
+/// none: it is derived once from the other fields, as they were then read.
+#[derive(Deserialize)]
+struct StoredStageError {
+    stage: Stage,
+    class: ErrorClass,
+    http_status: Option<u16>,
+    detail: String,
+    #[serde(default)]
+    retry_after_secs: Option<u64>,
+    #[serde(default)]
+    kind: Option<ErrorKind>,
+}
+
+impl From<StoredStageError> for StageError {
+    fn from(s: StoredStageError) -> Self {
+        let kind = s.kind.unwrap_or_else(|| {
+            if s.stage == Stage::Delivery && s.http_status.is_none() && s.detail == NO_ANSWER {
+                ErrorKind::NoAnswer
+            } else {
+                ErrorKind::of(s.stage, s.http_status)
+            }
+        });
+        Self {
+            stage: s.stage,
+            class: s.class,
+            http_status: s.http_status,
+            detail: s.detail,
+            retry_after_secs: s.retry_after_secs,
+            kind,
+        }
+    }
 }
 
 impl StageError {
@@ -63,24 +127,28 @@ impl StageError {
             http_status,
             detail: detail.into(),
             retry_after_secs: None,
+            kind: ErrorKind::of(stage, http_status),
         }
     }
 
     /// A delivery that was sent but got no answer in time: it may have arrived, so it is
     /// retried only after [`NO_ANSWER_WAIT`].
     pub fn no_answer() -> Self {
-        Self::retryable(Stage::Delivery, NO_ANSWER).with_retry_after(Some(NO_ANSWER_WAIT))
+        Self {
+            kind: ErrorKind::NoAnswer,
+            ..Self::retryable(Stage::Delivery, NO_ANSWER).with_retry_after(Some(NO_ANSWER_WAIT))
+        }
     }
 
     /// A webhook answered with a redirect that was not followed (3xx): fixing the URL or
     /// the Follow redirects option is the cure, so such a note waits for Retry.
     pub fn is_redirect(&self) -> bool {
-        self.stage == Stage::Delivery && self.http_status.is_some_and(|s| (300..400).contains(&s))
+        self.kind == ErrorKind::Redirect
     }
 
     /// True for [`StageError::no_answer`]: the webhook may already have run.
     pub fn may_have_arrived(&self) -> bool {
-        self.stage == Stage::Delivery && self.http_status.is_none() && self.detail == NO_ANSWER
+        self.kind == ErrorKind::NoAnswer
     }
 
     /// The same error with the wait the server asked for.
@@ -193,6 +261,45 @@ pub fn transport_kind(e: &reqwest::Error) -> &'static str {
 mod tests {
     use super::*;
     use reqwest::header::HeaderValue;
+
+    fn read(json: &str) -> StageError {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn an_error_saved_before_the_kind_existed_gets_it_from_its_fields() {
+        let no_answer = read(
+            r#"{"stage":"delivery","class":"retryable","http_status":null,"detail":"no answer"}"#,
+        );
+        assert!(no_answer.may_have_arrived());
+        let redirect = read(
+            r#"{"stage":"delivery","class":"config","http_status":302,"detail":"HTTP 302 from webhook"}"#,
+        );
+        assert!(redirect.is_redirect());
+        let other = read(
+            r#"{"stage":"transcription","class":"retryable","http_status":null,"detail":"no answer"}"#,
+        );
+        assert_eq!(other.kind, ErrorKind::Other);
+    }
+
+    #[test]
+    fn the_kind_not_the_wording_says_what_an_error_means() {
+        let mut e = StageError::no_answer();
+        e.detail = "reworded".into();
+        let back = read(&serde_json::to_string(&e).unwrap());
+        assert!(back.may_have_arrived());
+        assert_eq!(back, e);
+        let newer = read(
+            r#"{"stage":"delivery","class":"retryable","http_status":null,"detail":"no answer","kind":"from_the_future"}"#,
+        );
+        assert_eq!(
+            newer.kind,
+            ErrorKind::Other,
+            "a newer kind is kept as Other"
+        );
+        assert!(StageError::http(Stage::Delivery, 307, "webhook").is_redirect());
+        assert!(!StageError::http(Stage::Transcription, 307, "ElevenLabs").is_redirect());
+    }
 
     fn asking(value: &str) -> HeaderMap {
         let mut h = HeaderMap::new();
