@@ -215,8 +215,9 @@ Each check gives the expected result after the arrow.
   gone after the start, and the log says "leftover test recordings deleted".
 - **D14** **Test** for each destination kind; switch the active destination with a note in
   the queue → that note goes to the old destination. For Discord, Slack and Microsoft
-  Teams: a note arrives as a channel message; on Discord a note longer than 2000
-  characters ends in "…", and a spoken "at everyone" pings nobody.
+  Teams: a note arrives as a channel message; a note longer than one message (on
+  Discord 2000 characters, about 2–3 minutes of speech) arrives as several, marked
+  (1/n), (2/n)… in order with nothing missing, and a spoken "at everyone" pings nobody.
 - **D15** Network:
   - turn the network off, record a note → it waits in the queue; turn the network on →
     it is delivered without a restart;

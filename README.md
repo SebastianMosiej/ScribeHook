@@ -37,8 +37,7 @@ order:
    Microsoft Teams), paste the webhook URL and, if you want signed requests, a secret
    (see below). A Discord, Slack or Teams channel gets the text only; a note too long for
    one message (2000 characters on Discord) arrives as several, marked (1/3), (2/3)…
-   **Test** sends a payload with
-   `"test": true`.
+   **Test** sends a payload with `"test": true`.
    ScribeHook always sends POST: in n8n set the Webhook node's **HTTP Method** to POST
    (it defaults to GET, which answers 404). n8n's Test URL (`/webhook-test/`) takes one
    request after **Listen for test event**; notes need the Production URL (`/webhook/`)
@@ -131,8 +130,9 @@ return [{ json: JSON.parse(raw.toString('utf8')) }];
 
 Rejecting old timestamps (here five minutes) limits how long a captured request can be
 replayed.
-Every note also carries `id` and an `Idempotency-Key` header with the same value: a note
-that is retried after a timeout may arrive twice, so skip an `id` you have already seen.
+Every note also carries `id` and an `Idempotency-Key` header with the same value (a chat
+note split into several messages sends `<id>-1`, `<id>-2`… instead): a note that is
+retried after a timeout may arrive twice, so skip an `id` you have already seen.
 A workflow that answers only when it has finished (n8n's "When last node finishes", a
 Make webhook response after a long step) can take longer than the 30 seconds a webhook
 gets by default: raise **Wait for an answer** on the **Webhooks** tab. With no answer in

@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use crate::destination::{AuthMode, Destination, DestinationId, DestinationKind};
 use crate::errors::StageError;
 use crate::http_client::HttpContext;
+use crate::jobs::PartsSent;
 use chrono::{DateTime, FixedOffset};
 
 use crate::payload::{Payload, test_payload};
@@ -27,14 +28,14 @@ use http::{config_err, validate_auth};
 #[async_trait]
 pub trait Sink: Send + Sync {
     /// Sends the messages of `p` (one, unless a chat format splits a long note) in order,
-    /// skipping the first `*sent`, which an earlier attempt delivered. `*sent` counts
-    /// every message accepted, also when a later one fails, so a retry never posts a
-    /// part twice.
-    async fn deliver_from(&self, p: &Payload, sent: &mut u32) -> Result<(), StageError>;
+    /// skipping those `progress` says an earlier attempt delivered, unless `p` now has a
+    /// different count of parts. `progress` counts every message accepted, also when a
+    /// later one fails, so a retry never posts a part twice.
+    async fn deliver_from(&self, p: &Payload, progress: &mut PartsSent) -> Result<(), StageError>;
 
     /// Sends all of `p`.
     async fn deliver(&self, p: &Payload) -> Result<(), StageError> {
-        self.deliver_from(p, &mut 0).await
+        self.deliver_from(p, &mut PartsSent::default()).await
     }
 }
 

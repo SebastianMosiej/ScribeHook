@@ -1207,7 +1207,7 @@ async fn a_split_chat_note_resumes_after_the_parts_already_delivered() {
     // The first part arrived, the second was refused: the job remembers it on disk.
     let saved = env.load(job.id).unwrap();
     assert_eq!(saved.state, JobState::Transcribed);
-    assert_eq!(saved.delivered_parts, 1);
+    assert_eq!(saved.delivered_parts.sent, 1);
 
     hook.reset().await;
     Mock::given(method("POST"))

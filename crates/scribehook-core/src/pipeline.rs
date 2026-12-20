@@ -18,7 +18,7 @@ use crate::destination::DestinationId;
 use crate::errors::{Stage, StageError, UNREPAIRABLE_RECORDING};
 use crate::fs_move::sweep_leftovers;
 use crate::jobs::store::JobStore;
-use crate::jobs::{FailureClass, Job, JobId, JobState, Transcript};
+use crate::jobs::{FailureClass, Job, JobId, JobState, PartsSent, Transcript};
 use crate::payload::{Payload, build_payload};
 use crate::retry::{GIVE_UP_LATE_FAILURES, TAIL, is_exhausted, next_delay};
 use crate::settings::Settings;
@@ -496,7 +496,7 @@ impl Worker {
             }
             Ok(StageDone::Transcribed(t)) => {
                 job.transcript = Some(t);
-                job.delivered_parts = 0;
+                job.delivered_parts = PartsSent::default();
                 job.state = JobState::Transcribed;
                 finish_stage(&mut job);
                 self.commit(job.clone());
@@ -579,6 +579,8 @@ impl Worker {
                 JobState::Transcribed
             };
             finish_stage(&mut job);
+            // The destination may have changed since: the note goes there whole.
+            job.delivered_parts = PartsSent::default();
             job.first_failure_at = None;
             self.commit(job);
         }

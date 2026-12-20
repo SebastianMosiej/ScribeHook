@@ -51,6 +51,15 @@ impl FailureClass {
     }
 }
 
+/// The messages of a split chat note (see [`crate::payload::chat_parts`]) the webhook
+/// accepted: `sent` of `of`. A different count of parts on the next attempt (the
+/// destination's format changed) starts the note again from its first part.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartsSent {
+    pub sent: u32,
+    pub of: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Transcript {
     pub text: String,
@@ -90,10 +99,9 @@ pub struct Job {
     pub transcript: Option<Transcript>,
     #[serde(default)]
     pub delivered_at: Option<DateTime<Utc>>,
-    /// Messages of a split chat note already accepted by the webhook (see
-    /// [`crate::payload::chat_parts`]); a retry sends only the rest.
+    /// How far the delivery of a split chat note got; a retry sends only the rest.
     #[serde(default)]
-    pub delivered_parts: u32,
+    pub delivered_parts: PartsSent,
     /// Snapshot at creation: switching the active destination never re-routes queued jobs.
     pub destination_id: DestinationId,
 }

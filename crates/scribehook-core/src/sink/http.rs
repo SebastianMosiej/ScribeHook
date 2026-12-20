@@ -14,6 +14,7 @@ use crate::clock::Clock;
 use crate::destination::{AuthMode, DEFAULT_TIMEOUT_SECS, PayloadFormat};
 use crate::errors::{Stage, StageError, classify_transport, retry_after, transport_kind};
 use crate::http_client::HttpContext;
+use crate::jobs::PartsSent;
 use crate::payload::{Payload, encode, sign};
 
 const DESTINATION_SERVICE: &str = "destination";
@@ -229,7 +230,7 @@ impl HttpSink {
 
 #[async_trait]
 impl Sink for HttpSink {
-    async fn deliver_from(&self, p: &Payload, sent: &mut u32) -> Result<(), StageError> {
+    async fn deliver_from(&self, p: &Payload, progress: &mut PartsSent) -> Result<(), StageError> {
         let client = self
             .client
             .as_ref()
@@ -240,7 +241,11 @@ impl Sink for HttpSink {
             .ok_or_else(|| config_err("invalid destination URL"))?;
         let bodies = encode(self.format, p);
         let n = bodies.len();
-        for (k, body) in bodies.into_iter().enumerate().skip(*sent as usize) {
+        let of = u32::try_from(n).unwrap_or(u32::MAX);
+        if progress.of != of {
+            *progress = PartsSent { sent: 0, of };
+        }
+        for (k, body) in bodies.into_iter().enumerate().skip(progress.sent as usize) {
             // One message keeps the job id as its key; each part of a split note has its own.
             let key = if n == 1 {
                 p.id.clone()
@@ -248,7 +253,7 @@ impl Sink for HttpSink {
                 format!("{}-{}", p.id, k + 1)
             };
             self.post(client, url.clone(), body, &key).await?;
-            *sent += 1;
+            progress.sent += 1;
         }
         Ok(())
     }

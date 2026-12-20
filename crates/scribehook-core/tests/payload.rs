@@ -31,7 +31,7 @@ fn job(text: &str, duration_ms: u64, transcript: bool) -> Job {
             language: Some("pol".into()),
         }),
         delivered_at: None,
-        delivered_parts: 0,
+        delivered_parts: Default::default(),
         destination_id: DestinationId::new("default").unwrap(),
     }
 }
@@ -200,7 +200,7 @@ fn joined(parts: &[String]) -> String {
         .map(|(k, p)| {
             let mark = format!("({}/{n}) ", k + 1);
             p.strip_prefix(&mark)
-                .unwrap_or_else(|| panic!("{p}"))
+                .expect("a part starts with its mark")
                 .to_owned()
         })
         .collect::<Vec<_>>()
@@ -214,7 +214,7 @@ fn a_long_discord_note_is_split_at_spaces_and_nothing_is_lost() {
     let parts = chat_parts(PayloadFormat::DiscordV1, &text);
     assert!(parts.len() > 1);
     for p in &parts {
-        assert!(p.encode_utf16().count() <= DISCORD_MAX_CHARS, "{}", p.len());
+        assert!(p.encode_utf16().count() <= DISCORD_MAX_CHARS);
     }
     assert_eq!(joined(&parts), text);
     let sent = chat_all(PayloadFormat::DiscordV1, &text);
