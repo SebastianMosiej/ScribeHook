@@ -2,7 +2,8 @@ use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use scribehook_core::destination::{DestinationId, PayloadFormat};
 use scribehook_core::jobs::{Job, JobState, Transcript};
 use scribehook_core::payload::{
-    DISCORD_MAX_CHARS, Payload, TEST_TEXT, build_payload, encode, sign, test_payload,
+    DISCORD_MAX_CHARS, Payload, SLACK_MAX_CHARS, TEAMS_MAX_TEXT_BYTES, TEST_TEXT, build_payload,
+    chat_parts, encode, sign, test_payload,
 };
 
 fn local(s: &str) -> DateTime<FixedOffset> {
@@ -30,6 +31,7 @@ fn job(text: &str, duration_ms: u64, transcript: bool) -> Job {
             language: Some("pol".into()),
         }),
         delivered_at: None,
+        delivered_parts: 0,
         destination_id: DestinationId::new("default").unwrap(),
     }
 }
@@ -77,7 +79,7 @@ fn payload_roundtrips_polish_and_emoji() {
     let text = "Zażółć \"cyt\" \\ ą😀\nlinia2";
     let p = build_payload(&job(text, 1000, true), "voice");
     let bytes = encode(PayloadFormat::ScribeHookV1, &p);
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes[0]).unwrap();
     assert_eq!(v["text"], text);
 }
 
@@ -112,7 +114,7 @@ fn encode_v1_equals_serde_json() {
     let p = payload();
     assert_eq!(
         encode(PayloadFormat::ScribeHookV1, &p),
-        serde_json::to_vec(&p).unwrap()
+        vec![serde_json::to_vec(&p).unwrap()]
     );
 }
 
@@ -130,7 +132,7 @@ fn hmac_vector() {
 
 #[test]
 fn sign_matches_encoded_body() {
-    let body = encode(PayloadFormat::ScribeHookV1, &payload());
+    let body = encode(PayloadFormat::ScribeHookV1, &payload()).remove(0);
     let sig = sign(b"k", 1, &body);
     assert_eq!(sig, sign(b"k", 1, &body));
     let mut tampered = body.clone();
@@ -156,11 +158,21 @@ fn test_payload_has_test_flag_and_fresh_id() {
     assert!(serde_json::to_string(&a).unwrap().contains("\"test\":true"));
 }
 
-/// `p` with `text`, encoded as `format`, parsed back.
-fn chat(format: PayloadFormat, text: &str) -> serde_json::Value {
+/// `p` with `text`, encoded as `format`, its messages parsed back.
+fn chat_all(format: PayloadFormat, text: &str) -> Vec<serde_json::Value> {
     let mut p = payload();
     p.text = text.into();
-    serde_json::from_slice(&encode(format, &p)).unwrap()
+    encode(format, &p)
+        .iter()
+        .map(|b| serde_json::from_slice(b).unwrap())
+        .collect()
+}
+
+/// `p` with `text`, encoded as `format`: its one message, parsed back.
+fn chat(format: PayloadFormat, text: &str) -> serde_json::Value {
+    let mut all = chat_all(format, text);
+    assert_eq!(all.len(), 1, "one message");
+    all.remove(0)
 }
 
 #[test]
@@ -171,17 +183,89 @@ fn discord_gets_the_text_as_content_and_pings_nobody() {
 }
 
 #[test]
-fn a_long_note_is_cut_to_fit_a_discord_message() {
-    let long = "ż".repeat(DISCORD_MAX_CHARS + 10);
-    let v = chat(PayloadFormat::DiscordV1, &long);
-    let content = v["content"].as_str().unwrap();
-    assert_eq!(content.chars().count(), DISCORD_MAX_CHARS);
-    assert!(content.ends_with('…'));
+fn a_note_that_fits_one_discord_message_is_sent_whole() {
     let fits = "ż".repeat(DISCORD_MAX_CHARS);
     assert_eq!(
         chat(PayloadFormat::DiscordV1, &fits)["content"],
         fits.as_str()
     );
+}
+
+/// The parts of a split note without their "(k/n) " markers, joined by spaces.
+fn joined(parts: &[String]) -> String {
+    let n = parts.len();
+    parts
+        .iter()
+        .enumerate()
+        .map(|(k, p)| {
+            let mark = format!("({}/{n}) ", k + 1);
+            p.strip_prefix(&mark)
+                .unwrap_or_else(|| panic!("{p}"))
+                .to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn a_long_discord_note_is_split_at_spaces_and_nothing_is_lost() {
+    let words: Vec<String> = (0..1500).map(|i| format!("słowo{i}")).collect();
+    let text = words.join(" ");
+    let parts = chat_parts(PayloadFormat::DiscordV1, &text);
+    assert!(parts.len() > 1);
+    for p in &parts {
+        assert!(p.encode_utf16().count() <= DISCORD_MAX_CHARS, "{}", p.len());
+    }
+    assert_eq!(joined(&parts), text);
+    let sent = chat_all(PayloadFormat::DiscordV1, &text);
+    assert_eq!(sent.len(), parts.len());
+    assert_eq!(sent[1]["content"], parts[1].as_str());
+    assert_eq!(sent[1]["allowed_mentions"]["parse"], serde_json::json!([]));
+}
+
+#[test]
+fn discord_counts_utf16_units_and_a_word_without_spaces_is_split_hard() {
+    let text = "😀".repeat(DISCORD_MAX_CHARS);
+    let parts = chat_parts(PayloadFormat::DiscordV1, &text);
+    for p in &parts {
+        assert!(p.encode_utf16().count() <= DISCORD_MAX_CHARS);
+    }
+    let rest: String = parts
+        .iter()
+        .map(|p| p.split_once(") ").unwrap().1)
+        .collect();
+    assert_eq!(rest, text);
+}
+
+#[test]
+fn slack_parts_fit_after_escaping() {
+    let text = "<a> & ".repeat(2000);
+    let parts = chat_parts(PayloadFormat::SlackV1, &text);
+    assert!(parts.len() > 1);
+    let sent = chat_all(PayloadFormat::SlackV1, &text);
+    for v in &sent {
+        assert!(v["text"].as_str().unwrap().chars().count() <= SLACK_MAX_CHARS);
+    }
+    assert_eq!(joined(&parts), text.trim_end());
+}
+
+#[test]
+fn a_long_teams_note_is_split_into_cards_of_bounded_size() {
+    let text = "Zażółć \"gęślą\" jaźń\n".repeat(2000);
+    let sent = chat_all(PayloadFormat::TeamsCardV1, &text);
+    assert!(sent.len() > 1);
+    for v in &sent {
+        let t = &v["attachments"][0]["content"]["body"][0]["text"];
+        assert!(serde_json::to_vec(t).unwrap().len() <= TEAMS_MAX_TEXT_BYTES + 2);
+    }
+}
+
+#[test]
+fn the_flat_json_is_never_split() {
+    let mut p = payload();
+    p.text = "x".repeat(100_000);
+    assert_eq!(encode(PayloadFormat::ScribeHookV1, &p).len(), 1);
+    assert_eq!(chat_parts(PayloadFormat::ScribeHookV1, &p.text).len(), 1);
 }
 
 #[test]

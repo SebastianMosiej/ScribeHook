@@ -90,6 +90,10 @@ pub struct Job {
     pub transcript: Option<Transcript>,
     #[serde(default)]
     pub delivered_at: Option<DateTime<Utc>>,
+    /// Messages of a split chat note already accepted by the webhook (see
+    /// [`crate::payload::chat_parts`]); a retry sends only the rest.
+    #[serde(default)]
+    pub delivered_parts: u32,
     /// Snapshot at creation: switching the active destination never re-routes queued jobs.
     pub destination_id: DestinationId,
 }

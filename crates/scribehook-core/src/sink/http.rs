@@ -229,19 +229,42 @@ impl HttpSink {
 
 #[async_trait]
 impl Sink for HttpSink {
-    async fn deliver(&self, p: &Payload) -> Result<(), StageError> {
+    async fn deliver_from(&self, p: &Payload, sent: &mut u32) -> Result<(), StageError> {
         let client = self
             .client
             .as_ref()
             .ok_or_else(|| config_err("http client unavailable"))?;
         let url = self
             .url
-            .clone()
+            .as_ref()
             .ok_or_else(|| config_err("invalid destination URL"))?;
+        let bodies = encode(self.format, p);
+        let n = bodies.len();
+        for (k, body) in bodies.into_iter().enumerate().skip(*sent as usize) {
+            // One message keeps the job id as its key; each part of a split note has its own.
+            let key = if n == 1 {
+                p.id.clone()
+            } else {
+                format!("{}-{}", p.id, k + 1)
+            };
+            self.post(client, url.clone(), body, &key).await?;
+            *sent += 1;
+        }
+        Ok(())
+    }
+}
+
+impl HttpSink {
+    /// Posts one message body; any 2xx is success.
+    async fn post(
+        &self,
+        client: &Client,
+        url: Url,
+        body: Vec<u8>,
+        key: &str,
+    ) -> Result<(), StageError> {
         let host = self.host();
-        let body = encode(self.format, p);
-        let idem =
-            HeaderValue::from_str(&p.id).map_err(|_| config_err("invalid idempotency key"))?;
+        let idem = HeaderValue::from_str(key).map_err(|_| config_err("invalid idempotency key"))?;
 
         let mut req = client
             .post(url)

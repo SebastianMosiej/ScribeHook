@@ -35,8 +35,9 @@ order:
    **Test ElevenLabs** records a few seconds and shows the text; nothing is saved or sent.
 3. **Destinations:** choose the kind (Generic, Make, Zapier, n8n, Discord, Slack,
    Microsoft Teams), paste the webhook URL and, if you want signed requests, a secret
-   (see below). A Discord, Slack or Teams channel gets the text only, a Discord message
-   at most 2000 characters. **Test** sends a payload with
+   (see below). A Discord, Slack or Teams channel gets the text only; a note too long for
+   one message (2000 characters on Discord) arrives as several, marked (1/3), (2/3)…
+   **Test** sends a payload with
    `"test": true`.
    ScribeHook always sends POST: in n8n set the Webhook node's **HTTP Method** to POST
    (it defaults to GET, which answers 404). n8n's Test URL (`/webhook-test/`) takes one

@@ -1149,3 +1149,78 @@ async fn relocate_moves_queue_and_keeps_processing() {
         "delivered and removed there"
     );
 }
+
+/// Resolves every destination to a Discord webhook at one URL.
+struct DiscordAt(String);
+
+#[async_trait]
+impl SinkResolver for DiscordAt {
+    async fn sink_for(&self, _: &Settings, _: &DestinationId) -> Result<Arc<dyn Sink>, StageError> {
+        Ok(Arc::new(HttpSink::new(
+            self.0.clone(),
+            PayloadFormat::DiscordV1,
+            AuthMode::None,
+            None,
+        )))
+    }
+}
+
+/// A transcriber whose note is too long for one Discord message (four parts).
+struct LongNote;
+
+#[async_trait]
+impl Transcriber for LongNote {
+    async fn transcribe(&self, _: &AudioUpload) -> Result<Transcript, StageError> {
+        Ok(Transcript {
+            text: "słowo ".repeat(1000),
+            language: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_split_chat_note_resumes_after_the_parts_already_delivered() {
+    let env = Env::new().await;
+    let hook = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .up_to_n_times(1)
+        .mount(&hook)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&hook)
+        .await;
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut w = Worker::new(WorkerDeps {
+        store: env.store(),
+        transcriber: Arc::new(LongNote),
+        sinks: Arc::new(DiscordAt(hook.uri())),
+        settings: env.settings(false),
+        clock: env.clock.clone(),
+        events: tx,
+    });
+    let job = env.recorded(0, "a");
+    w.resume().unwrap();
+    w.run_once().await.unwrap();
+
+    // The first part arrived, the second was refused: the job remembers it on disk.
+    let saved = env.load(job.id).unwrap();
+    assert_eq!(saved.state, JobState::Transcribed);
+    assert_eq!(saved.delivered_parts, 1);
+
+    hook.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&hook)
+        .await;
+    env.clock.advance(Duration::hours(1));
+    w.run_once().await.unwrap();
+
+    // Only parts 2 to 4 were sent again, and the delivered job is gone (archive off).
+    let got = hook.received_requests().await.unwrap();
+    assert_eq!(got.len(), 3);
+    let first: serde_json::Value = serde_json::from_slice(&got[0].body).unwrap();
+    assert!(first["content"].as_str().unwrap().starts_with("(2/4) "));
+    assert!(env.load(job.id).is_none());
+}

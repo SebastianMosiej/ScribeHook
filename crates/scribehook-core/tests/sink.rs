@@ -70,7 +70,49 @@ async fn posts_json_with_idempotency_key() {
         "application/json; charset=utf-8"
     );
     assert_eq!(hdr(r, "idempotency-key").unwrap(), p.id);
-    assert_eq!(r.body, encode(PayloadFormat::ScribeHookV1, &p));
+    assert_eq!(r.body, encode(PayloadFormat::ScribeHookV1, &p)[0]);
+}
+
+#[tokio::test]
+async fn a_split_note_is_sent_in_order_and_a_retry_skips_the_parts_already_sent() {
+    let srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .up_to_n_times(2)
+        .mount(&srv)
+        .await;
+    let d = dest("t", DestinationKind::Discord, AuthMode::None);
+    let sink = build_sink(&HttpContext::system(), &d, &store(&d, &srv.uri(), None)).unwrap();
+    let mut p = payload();
+    p.text = "słowo ".repeat(1000);
+    let bodies = encode(PayloadFormat::DiscordV1, &p);
+    assert_eq!(bodies.len(), 4);
+
+    // The webhook takes two parts, then fails: the count says what arrived.
+    let mut sent = 0;
+    let err = sink.deliver_from(&p, &mut sent).await.unwrap_err();
+    assert_eq!(err.http_status, Some(404));
+    assert_eq!(sent, 2);
+
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&srv)
+        .await;
+    sink.deliver_from(&p, &mut sent).await.unwrap();
+    assert_eq!(sent, 4);
+
+    let got = srv.received_requests().await.unwrap();
+    let bodies_got: Vec<&[u8]> = got.iter().map(|r| r.body.as_slice()).collect();
+    // Two accepted, one refused (the third part), then the third and the fourth.
+    assert_eq!(got.len(), 5);
+    assert_eq!(bodies_got[0], bodies[0].as_slice());
+    assert_eq!(bodies_got[1], bodies[1].as_slice());
+    assert_eq!(bodies_got[3], bodies[2].as_slice());
+    assert_eq!(bodies_got[4], bodies[3].as_slice());
+    assert_eq!(
+        hdr(&got[4], "idempotency-key").unwrap(),
+        format!("{}-4", p.id)
+    );
 }
 
 #[tokio::test]

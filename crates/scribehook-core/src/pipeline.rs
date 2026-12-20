@@ -121,7 +121,7 @@ impl Attempt {
     }
 
     /// Runs the stage's network call; touches no job state.
-    pub async fn run(self) -> AttemptOutcome {
+    pub async fn run(mut self) -> AttemptOutcome {
         let result = match self.work {
             Work::Transcribe {
                 transcriber,
@@ -135,7 +135,10 @@ impl Attempt {
                 settings,
                 payload,
             } => match sinks.sink_for(&settings, &self.job.destination_id).await {
-                Ok(sink) => sink.deliver(&payload).await.map(|()| StageDone::Delivered),
+                Ok(sink) => sink
+                    .deliver_from(&payload, &mut self.job.delivered_parts)
+                    .await
+                    .map(|()| StageDone::Delivered),
                 Err(e) => Err(e),
             },
         };
@@ -493,6 +496,7 @@ impl Worker {
             }
             Ok(StageDone::Transcribed(t)) => {
                 job.transcript = Some(t);
+                job.delivered_parts = 0;
                 job.state = JobState::Transcribed;
                 finish_stage(&mut job);
                 self.commit(job.clone());

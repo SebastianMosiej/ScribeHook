@@ -26,7 +26,16 @@ use http::{config_err, validate_auth};
 /// `Content`: other 4xx.
 #[async_trait]
 pub trait Sink: Send + Sync {
-    async fn deliver(&self, p: &Payload) -> Result<(), StageError>;
+    /// Sends the messages of `p` (one, unless a chat format splits a long note) in order,
+    /// skipping the first `*sent`, which an earlier attempt delivered. `*sent` counts
+    /// every message accepted, also when a later one fails, so a retry never posts a
+    /// part twice.
+    async fn deliver_from(&self, p: &Payload, sent: &mut u32) -> Result<(), StageError>;
+
+    /// Sends all of `p`.
+    async fn deliver(&self, p: &Payload) -> Result<(), StageError> {
+        self.deliver_from(p, &mut 0).await
+    }
 }
 
 /// Looks up the sink for a job's snapshotted destination.
