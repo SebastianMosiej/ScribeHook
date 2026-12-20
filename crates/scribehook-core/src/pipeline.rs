@@ -511,9 +511,7 @@ impl Worker {
     /// again. The count includes jobs whose new state could not be saved yet.
     pub fn requeue_config_failures(&mut self, destinations: &[DestinationId]) -> io::Result<usize> {
         Ok(self.requeue(|j| {
-            let redirected = j.last_error.as_ref().is_some_and(|e| {
-                e.stage == Stage::Delivery && e.http_status.is_some_and(|s| (300..400).contains(&s))
-            });
+            let redirected = j.last_error.as_ref().is_some_and(StageError::is_redirect);
             j.failure == Some(FailureClass::Config)
                 && !redirected
                 && destinations.contains(&j.destination_id)

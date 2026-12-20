@@ -134,7 +134,7 @@ impl Catalog for Pl {
                 "Usługa odrzuciła żądanie. Sprawdź sekret lub token celu tutaj oraz uwierzytelnianie ustawione po stronie odbiorcy."
             }
             T::HintWebhookRedirect => {
-                "Adres przekierowuje gdzie indziej. Użyj docelowego URL (często https:// zamiast http://) albo włącz Podążaj za przekierowaniami dla tego webhooka; potem ponów notatki, które pokazuje."
+                "Adres przekierowuje gdzie indziej. Użyj docelowego URL (często https:// zamiast http:// albo z / na końcu), potem ponów pokazane tu notatki. Podążaj za przekierowaniami pomaga tylko przy webhooku, który odpowiada z innego hosta, np. Google Apps Script."
             }
             T::ApiKeyLabel => "Klucz API ElevenLabs",
             T::TranscriptionLanguage => "Język transkrypcji",

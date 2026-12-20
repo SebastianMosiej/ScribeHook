@@ -116,7 +116,7 @@ impl Catalog for En {
                 "The service refused the request. Check the destination's secret or token here and the authentication set on the receiving side."
             }
             T::HintWebhookRedirect => {
-                "The address redirects elsewhere. Use the final URL (often https:// instead of http://), or turn on Follow redirects for this webhook; then Retry the notes it shows."
+                "The address redirects elsewhere. Use the final URL (often https:// instead of http://, or with a closing /), then Retry the notes shown here. Follow redirects helps only for a webhook that answers from another host, such as Google Apps Script."
             }
             T::ApiKeyLabel => "ElevenLabs API key",
             T::TranscriptionLanguage => "Transcription language",

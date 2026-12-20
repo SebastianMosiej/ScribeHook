@@ -484,10 +484,12 @@ fn problem_text(lang: Lang, job: &JobRow) -> String {
     let error = job.last_error.as_ref().map(|e| {
         let said = i18n::stage_error(lang, e);
         // A redirect has one clear fix, whatever the platform.
-        let redirected = e.http_status.is_some_and(|s| (300..400).contains(&s));
-        match i18n::delivery_hint(lang, e, DestinationKind::Generic).filter(|_| redirected) {
-            Some(hint) => format!("{said}. {hint}"),
-            None => said,
+        match e
+            .is_redirect()
+            .then(|| i18n::delivery_hint(lang, e, DestinationKind::Generic))
+        {
+            Some(Some(hint)) => format!("{said}. {hint}"),
+            _ => said,
         }
     });
     let failure = job

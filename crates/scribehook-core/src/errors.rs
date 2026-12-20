@@ -72,6 +72,12 @@ impl StageError {
         Self::retryable(Stage::Delivery, NO_ANSWER).with_retry_after(Some(NO_ANSWER_WAIT))
     }
 
+    /// A webhook answered with a redirect that was not followed (3xx): fixing the URL or
+    /// the Follow redirects option is the cure, so such a note waits for Retry.
+    pub fn is_redirect(&self) -> bool {
+        self.stage == Stage::Delivery && self.http_status.is_some_and(|s| (300..400).contains(&s))
+    }
+
     /// True for [`StageError::no_answer`]: the webhook may already have run.
     pub fn may_have_arrived(&self) -> bool {
         self.stage == Stage::Delivery && self.http_status.is_none() && self.detail == NO_ANSWER
