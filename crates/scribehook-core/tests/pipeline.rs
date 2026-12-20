@@ -14,7 +14,7 @@ use scribehook_core::jobs::store::JobStore;
 use scribehook_core::jobs::{AUDIO_FILE, FailureClass, Job, JobId, JobState, Transcript};
 use scribehook_core::pipeline::{Worker, WorkerDeps, WorkerEvent};
 use scribehook_core::retry::GIVE_UP_LATE_FAILURES;
-use scribehook_core::settings::Quality;
+use scribehook_core::settings::{ArchiveSettings, Quality, Settings};
 use scribehook_core::sink::{HttpSink, Sink, SinkResolver};
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use scribehook_core::transcribe::{AudioUpload, Transcriber};
@@ -49,7 +49,11 @@ impl Table {
 
 #[async_trait]
 impl SinkResolver for Table {
-    async fn sink_for(&self, id: &DestinationId) -> Result<Arc<dyn Sink>, StageError> {
+    async fn sink_for(
+        &self,
+        _: &Settings,
+        id: &DestinationId,
+    ) -> Result<Arc<dyn Sink>, StageError> {
         let url = self.0.lock().unwrap().get(id).cloned();
         match url {
             Some(u) => Ok(Arc::new(HttpSink::new(
@@ -139,6 +143,19 @@ impl Env {
         }))
     }
 
+    /// Settings with `source` "test-src" and the archive in the temp folder, on or off.
+    fn settings(&self, archive: bool) -> Arc<Settings> {
+        Arc::new(Settings {
+            source: "test-src".into(),
+            archive: ArchiveSettings {
+                enabled: archive,
+                dir: Some(self.archive.clone()),
+                ..ArchiveSettings::default()
+            },
+            ..Settings::default()
+        })
+    }
+
     fn worker_with(
         &self,
         transcriber: Arc<dyn Transcriber>,
@@ -149,8 +166,7 @@ impl Env {
             store: self.store(),
             transcriber,
             sinks: self.table.clone(),
-            source: "test-src".into(),
-            archive_root: archive.then(|| self.archive.clone()),
+            settings: self.settings(archive),
             clock: self.clock.clone(),
             events: tx,
         });
@@ -855,7 +871,7 @@ async fn reconfigure_uses_new_transcriber_on_requeue() {
     w.run_once().await;
     assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
     let calls = Arc::new(AtomicUsize::new(0));
-    w.reconfigure(Counting::new(&calls), Some(env.archive.clone()));
+    w.reconfigure(Counting::new(&calls), env.settings(true));
     assert_eq!(w.requeue_config_failures(&[dest("a")]).unwrap(), 1);
     assert_eq!(w.run_once().await, Some(job.id));
     assert_eq!(calls.load(Ordering::SeqCst), 1);

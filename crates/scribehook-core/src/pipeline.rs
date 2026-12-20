@@ -21,12 +21,13 @@ use crate::jobs::store::JobStore;
 use crate::jobs::{FailureClass, Job, JobId, JobState, Transcript};
 use crate::payload::{Payload, build_payload};
 use crate::retry::{GIVE_UP_LATE_FAILURES, TAIL, is_exhausted, next_delay};
+use crate::settings::Settings;
 use crate::sink::SinkResolver;
 use crate::transcribe::{AudioUpload, Transcriber};
 use chrono::{DateTime, Utc};
 use std::collections::HashSet;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -70,10 +71,9 @@ pub struct WorkerDeps {
     pub transcriber: Arc<dyn Transcriber>,
     /// Resolves each job's own destination.
     pub sinks: Arc<dyn SinkResolver>,
-    /// Value of the payload's `source` field.
-    pub source: String,
-    /// `None`: delivered jobs are deleted instead of archived.
-    pub archive_root: Option<PathBuf>,
+    /// The settings in force: the destinations, the payload's `source` and the archive
+    /// (off: delivered jobs are deleted). Replaced with [`Worker::reconfigure`].
+    pub settings: Arc<Settings>,
     /// Time source for retry scheduling.
     pub clock: Arc<dyn Clock>,
     /// Receiver of [`WorkerEvent`]s; a closed receiver is ignored.
@@ -97,6 +97,7 @@ enum Work {
     },
     Deliver {
         sinks: Arc<dyn SinkResolver>,
+        settings: Arc<Settings>,
         payload: Payload,
     },
 }
@@ -129,12 +130,14 @@ impl Attempt {
                 .transcribe(&upload)
                 .await
                 .map(StageDone::Transcribed),
-            Work::Deliver { sinks, payload } => {
-                match sinks.sink_for(&self.job.destination_id).await {
-                    Ok(sink) => sink.deliver(&payload).await.map(|()| StageDone::Delivered),
-                    Err(e) => Err(e),
-                }
-            }
+            Work::Deliver {
+                sinks,
+                settings,
+                payload,
+            } => match sinks.sink_for(&settings, &self.job.destination_id).await {
+                Ok(sink) => sink.deliver(&payload).await.map(|()| StageDone::Delivered),
+                Err(e) => Err(e),
+            },
         };
         AttemptOutcome {
             job: self.job,
@@ -352,15 +355,16 @@ impl Worker {
         Ok(())
     }
 
-    /// Replaces the transcriber and the archive root after a settings save. Call before
+    /// Replaces the transcriber and the settings after a settings save. Call before
     /// [`requeue_config_failures`](Self::requeue_config_failures).
-    pub fn reconfigure(
-        &mut self,
-        transcriber: Arc<dyn Transcriber>,
-        archive_root: Option<PathBuf>,
-    ) {
+    pub fn reconfigure(&mut self, transcriber: Arc<dyn Transcriber>, settings: Arc<Settings>) {
         self.deps.transcriber = transcriber;
-        self.deps.archive_root = archive_root;
+        self.deps.settings = settings;
+    }
+
+    /// The settings in force.
+    pub fn settings(&self) -> &Arc<Settings> {
+        &self.deps.settings
     }
 
     /// Startup recovery; call once, before any recording starts. Returns the number of
@@ -456,7 +460,8 @@ impl Worker {
         let work = match &job.transcript {
             Some(_) if job.state == JobState::Transcribed => Work::Deliver {
                 sinks: self.deps.sinks.clone(),
-                payload: build_payload(&job, &self.deps.source),
+                settings: self.deps.settings.clone(),
+                payload: build_payload(&job, &self.deps.settings.source),
             },
             _ => Work::Transcribe {
                 transcriber: self.deps.transcriber.clone(),
@@ -585,10 +590,10 @@ impl Worker {
     /// Archives (or removes) a `Delivered` job and drops it from memory on success.
     /// On failure the job stays `Delivered` and `ArchiveError` is emitted.
     fn finish_delivered(&mut self, job: &Job) -> bool {
-        let result = match &self.deps.archive_root {
+        let result = match self.deps.settings.archive.root() {
             Some(root) => {
-                let payload = build_payload(job, &self.deps.source);
-                archive_job(&self.deps.store, job, &payload, root).map(|_| ())
+                let payload = build_payload(job, &self.deps.settings.source);
+                archive_job(&self.deps.store, job, &payload, &root).map(|_| ())
             }
             None => self.deps.store.remove(job.id),
         };

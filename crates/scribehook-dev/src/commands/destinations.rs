@@ -5,7 +5,7 @@ use scribehook_core::destination::{Destination, DestinationId, DestinationKind};
 use scribehook_core::logging::mask_url;
 use scribehook_core::secrets::{SecretKey, SecretStore};
 use scribehook_core::settings::Settings;
-use scribehook_core::sink::{SettingsSinkResolver, SinkResolver, send_test};
+use scribehook_core::sink::{SecretSinkResolver, SinkResolver, send_test};
 
 use crate::cli::DestinationsAction;
 use crate::ctx::{Ctx, secret_err};
@@ -62,13 +62,12 @@ async fn test(ctx: &Ctx, s: &Settings, id: &DestinationId) -> Result<ExitCode> {
         "sending test payload to {}",
         url.as_deref().map_or("<no url>".to_owned(), mask_url)
     );
-    let resolver = SettingsSinkResolver::new(
-        ctx.settings_path.clone(),
+    let resolver = SecretSinkResolver::new(
         ctx.secrets.clone(),
         scribehook_core::http_client::HttpContext::system(),
     );
     let now = chrono::Local::now().fixed_offset();
-    let result = match resolver.sink_for(id).await {
+    let result = match resolver.sink_for(s, id).await {
         Ok(sink) => send_test(&*sink, &s.source, now).await,
         Err(e) => Err(e),
     };

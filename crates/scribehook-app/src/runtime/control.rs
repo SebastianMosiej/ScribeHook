@@ -18,7 +18,7 @@ use scribehook_core::disk::{DiskStatus, block_threshold};
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::jobs::{Job, JobId, JobState, complete_recording};
 use scribehook_core::pipeline::WorkerEvent;
-use scribehook_core::settings::{ArchiveSettings, Settings};
+use scribehook_core::settings::Settings;
 use scribehook_core::transcribe::Transcriber;
 use scribehook_core::validate::Problem;
 use tokio::sync::mpsc::UnboundedSender;
@@ -78,7 +78,6 @@ pub enum ControlMsg {
         settings: Box<Settings>,
         problems: Vec<Problem>,
         transcriber: Arc<dyn Transcriber>,
-        archive: ArchiveSettings,
         /// The save changed a transcription setting: the jobs the service rejected are
         /// tried again.
         transcription_changed: bool,
@@ -315,15 +314,8 @@ impl ControlLoop {
                         settings,
                         problems,
                         transcriber,
-                        archive,
                         transcription_changed,
-                    }) => self.on_settings(
-                        settings,
-                        problems,
-                        transcriber,
-                        archive,
-                        transcription_changed,
-                    ),
+                    }) => self.on_settings(settings, problems, transcriber, transcription_changed),
                     Ok(ControlMsg::Problems(problems)) => self.on_problems(problems),
                     Ok(ControlMsg::Relocate { to, reply }) => self.relocate(&to, reply),
                     Ok(ControlMsg::Pipeline(status)) => self.on_pipeline(status),
@@ -557,7 +549,6 @@ impl ControlLoop {
         settings: Box<Settings>,
         problems: Vec<Problem>,
         transcriber: Arc<dyn Transcriber>,
-        archive: ArchiveSettings,
         transcription_changed: bool,
     ) {
         if let Ok(mut s) = self.deps.snapshot.write() {
@@ -577,18 +568,10 @@ impl ControlLoop {
         // recording or queued job to show them.
         self.disk_schedule.check_soon();
         self.check_overdue(Instant::now());
-        let destinations = self
-            .controller
-            .settings()
-            .destinations
-            .iter()
-            .map(|d| d.id.clone())
-            .collect();
         let reconfigure = PipelineCommand::Reconfigure {
             transcriber,
-            archive,
+            settings: Arc::new(self.controller.settings().clone()),
             transcription_changed,
-            destinations,
         };
         if self.deps.pipeline.send(reconfigure).is_err() {
             tracing::warn!("pipeline gone; new settings not applied to the queue");
@@ -837,7 +820,7 @@ impl ControlLoop {
             && self
                 .deps
                 .pipeline
-                .send(PipelineCommand::Enqueue(job))
+                .send(PipelineCommand::Enqueue(Box::new(job)))
                 .is_err()
         {
             // Still Recorded on disk: the next start's resume picks it up.

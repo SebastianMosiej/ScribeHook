@@ -1,18 +1,17 @@
 //! Delivery destinations: one HTTP adapter, one factory, one resolver.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 
 use crate::destination::{AuthMode, Destination, DestinationId, DestinationKind};
-use crate::errors::{Stage, StageError};
+use crate::errors::StageError;
 use crate::http_client::HttpContext;
 use chrono::{DateTime, FixedOffset};
 
 use crate::payload::{Payload, test_payload};
 use crate::secrets::{SecretKey, SecretStore};
-use crate::settings;
+use crate::settings::Settings;
 
 mod http;
 
@@ -33,8 +32,13 @@ pub trait Sink: Send + Sync {
 /// Looks up the sink for a job's snapshotted destination.
 #[async_trait]
 pub trait SinkResolver: Send + Sync {
-    /// An unknown destination is a `Config` error.
-    async fn sink_for(&self, id: &DestinationId) -> Result<Arc<dyn Sink>, StageError>;
+    /// The sink of destination `id` as `settings` (the ones in force) describe it. An
+    /// unknown destination is a `Config` error.
+    async fn sink_for(
+        &self,
+        settings: &Settings,
+        id: &DestinationId,
+    ) -> Result<Arc<dyn Sink>, StageError>;
 }
 
 /// THE factory: builds the sink for a destination from its settings entry and its
@@ -97,39 +101,29 @@ pub async fn send_test(
     sink.deliver(&test_payload(source, now)).await
 }
 
-/// Resolves sinks from the current settings file and the secret store.
-pub struct SettingsSinkResolver {
-    settings_path: PathBuf,
+/// Resolves sinks from the settings in force (the worker's, replaced on each save) and
+/// the secret store, so a saved edit or switch applies to the next delivery and a file
+/// edited outside the app does not until it is loaded.
+pub struct SecretSinkResolver {
     secrets: Arc<dyn SecretStore>,
     http: HttpContext,
 }
 
-impl SettingsSinkResolver {
-    /// `settings_path` is usually [`settings::settings_path`].
-    pub fn new(settings_path: PathBuf, secrets: Arc<dyn SecretStore>, http: HttpContext) -> Self {
-        Self {
-            settings_path,
-            secrets,
-            http,
-        }
+impl SecretSinkResolver {
+    pub fn new(secrets: Arc<dyn SecretStore>, http: HttpContext) -> Self {
+        Self { secrets, http }
     }
 }
 
 #[async_trait]
-impl SinkResolver for SettingsSinkResolver {
-    async fn sink_for(&self, id: &DestinationId) -> Result<Arc<dyn Sink>, StageError> {
-        // Settings are re-read on every call so edits and switches apply to the next
-        // delivery. The file and Credential Manager reads are short, so they run directly
-        // in this async fn.
-        // A read that fails (a scanner or backup tool holding the file, a replace in
-        // progress) is retried on the backoff; only a file that is not JSON needs a fix.
-        let s = settings::load(&self.settings_path).map_err(|e| match e {
-            settings::SettingsError::Io(_) => {
-                StageError::retryable(Stage::Delivery, "settings unreadable")
-            }
-            settings::SettingsError::Json(_) => config_err("settings are not valid JSON"),
-        })?;
-        let d = s
+impl SinkResolver for SecretSinkResolver {
+    async fn sink_for(
+        &self,
+        settings: &Settings,
+        id: &DestinationId,
+    ) -> Result<Arc<dyn Sink>, StageError> {
+        // The Credential Manager reads are short, so they run directly in this async fn.
+        let d = settings
             .destinations
             .iter()
             .find(|d| &d.id == id)

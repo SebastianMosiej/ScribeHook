@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::DateTime;
@@ -10,9 +9,9 @@ use scribehook_core::errors::{ErrorClass, NO_ANSWER_WAIT, Stage, StageError};
 use scribehook_core::http_client::HttpContext;
 use scribehook_core::payload::{Payload, encode, sign, test_payload};
 use scribehook_core::secrets::{MemoryStore, SecretError, SecretKey, SecretStore};
-use scribehook_core::settings::{self, Settings};
+use scribehook_core::settings::Settings;
 use scribehook_core::sink::{
-    HttpOptions, HttpSink, SettingsSinkResolver, Sink, SinkResolver, build_sink,
+    HttpOptions, HttpSink, SecretSinkResolver, Sink, SinkResolver, build_sink,
 };
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -542,67 +541,40 @@ async fn make_and_zapier_presets_send_identical_body() {
     assert_eq!(ra.body, rb.body);
 }
 
-fn resolver_fixture(srv_uri: &str) -> (tempfile::TempDir, PathBuf, Arc<MemoryStore>, Destination) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("settings.json");
+fn resolver_fixture(srv_uri: &str) -> (Settings, Arc<MemoryStore>, Destination) {
     let d = dest("hook", DestinationKind::Generic, AuthMode::None);
     let s = Settings {
         destinations: vec![d.clone()],
         active_destination: d.id.clone(),
         ..Settings::default()
     };
-    settings::save(&path, &s).unwrap();
     let st = Arc::new(store(&d, srv_uri, None));
-    (dir, path, st, d)
+    (s, st, d)
 }
 
 #[tokio::test]
-async fn resolver_builds_sink_and_reloads_settings() {
+async fn resolver_builds_the_sink_from_the_settings_it_is_given() {
     let srv = ok_server().await;
-    let (_dir, path, st, d) = resolver_fixture(&srv.uri());
-    let r = SettingsSinkResolver::new(path.clone(), st, HttpContext::system());
-    r.sink_for(&d.id)
+    let (mut s, st, d) = resolver_fixture(&srv.uri());
+    let r = SecretSinkResolver::new(st, HttpContext::system());
+    r.sink_for(&s, &d.id)
         .await
         .unwrap()
         .deliver(&payload())
         .await
         .unwrap();
     assert_eq!(srv.received_requests().await.unwrap().len(), 1);
-    // Removing the destination from settings applies to the next call.
-    let mut s = settings::load(&path).unwrap();
+    // Settings without the destination: the next call cannot find it.
     s.destinations.clear();
-    settings::save(&path, &s).unwrap();
-    let e = r.sink_for(&d.id).await.err().unwrap();
+    let e = r.sink_for(&s, &d.id).await.err().unwrap();
     assert_eq!(e.class, ErrorClass::Config);
 }
 
 #[tokio::test]
 async fn resolver_unknown_destination_is_config() {
-    let (_dir, path, st, _d) = resolver_fixture("http://127.0.0.1:1/");
-    let r = SettingsSinkResolver::new(path, st, HttpContext::system());
-    let e = r.sink_for(&id("nope")).await.err().unwrap();
+    let (s, st, _d) = resolver_fixture("http://127.0.0.1:1/");
+    let r = SecretSinkResolver::new(st, HttpContext::system());
+    let e = r.sink_for(&s, &id("nope")).await.err().unwrap();
     assert_eq!(e.class, ErrorClass::Config);
-    assert_eq!(e.stage, Stage::Delivery);
-}
-
-#[tokio::test]
-async fn resolver_settings_that_are_not_json_are_config() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("settings.json");
-    std::fs::write(&path, "{ not json").unwrap();
-    let r = SettingsSinkResolver::new(path, Arc::new(MemoryStore::new()), HttpContext::system());
-    let e = r.sink_for(&id("hook")).await.err().unwrap();
-    assert_eq!(e.class, ErrorClass::Config);
-}
-
-#[tokio::test]
-async fn resolver_settings_that_cannot_be_read_right_now_are_retried() {
-    // A folder in place of the file: reading it fails as a scanner's lock would.
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("settings.json");
-    std::fs::create_dir(&path).unwrap();
-    let r = SettingsSinkResolver::new(path, Arc::new(MemoryStore::new()), HttpContext::system());
-    let e = r.sink_for(&id("hook")).await.err().unwrap();
-    assert_eq!(e.class, ErrorClass::Retryable);
     assert_eq!(e.stage, Stage::Delivery);
 }

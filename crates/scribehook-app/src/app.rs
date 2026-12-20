@@ -31,7 +31,7 @@ use scribehook_core::settings::{
     MainTab, MicGroup, Settings, SettingsError, ThemeChoice, ThemeId, WIN_MAIN, WIN_MISSING_MIC,
     WIN_WIDGET, WindowPlacement, load_or_recover, settings_path,
 };
-use scribehook_core::sink::SettingsSinkResolver;
+use scribehook_core::sink::SecretSinkResolver;
 use scribehook_core::transcribe::Transcriber;
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use scribehook_core::validate::{Problem, has_errors, validate};
@@ -396,21 +396,13 @@ pub fn run() -> i32 {
             worker: WorkerDeps {
                 store,
                 transcriber: transcriber(&settings, secrets.as_ref()),
-                sinks: Arc::new(SettingsSinkResolver::new(
-                    path.clone(),
-                    secrets.clone(),
-                    http().clone(),
-                )),
-                source: settings.source.clone(),
-                // Set by the host from `archive`.
-                archive_root: None,
+                sinks: Arc::new(SecretSinkResolver::new(secrets.clone(), http().clone())),
+                settings: Arc::new(settings.clone()),
                 clock: Arc::new(SystemClock),
                 events,
             },
             events: events_rx,
-            archive: settings.archive.clone(),
             max_wait: MAX_WAIT,
-            destinations: settings.destinations.iter().map(|d| d.id.clone()).collect(),
         },
         move |status| {
             let _ = to_control.send(ControlMsg::Pipeline(status));
@@ -1012,7 +1004,6 @@ impl App {
         // Fails only once the controller has ended (quitting).
         let _ = self.to_control.send(ControlMsg::Settings {
             transcriber: transcriber(&saved, self.secrets.as_ref()),
-            archive: saved.archive.clone(),
             problems,
             transcription_changed: applied.transcription,
             settings: Box::new(saved),

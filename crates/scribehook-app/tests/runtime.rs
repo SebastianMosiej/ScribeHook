@@ -379,12 +379,10 @@ fn a_block_raised_while_recording_stops_it() {
     // Saved settings with a block no disk can meet.
     let mut s = settings();
     s.disk.block = BlockMode::Fixed { bytes: u64::MAX };
-    let archive = s.archive.clone();
     rig.control.send(ControlMsg::Settings {
         settings: Box::new(s),
         problems: Vec::new(),
         transcriber: FakeTranscriber::new(Answer::Text),
-        archive,
         transcription_changed: false,
     });
     // The new settings reach the queue first, then the stopped recording.

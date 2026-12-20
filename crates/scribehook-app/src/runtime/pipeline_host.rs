@@ -23,7 +23,7 @@ use scribehook_core::clock::Clock;
 use scribehook_core::destination::DestinationId;
 use scribehook_core::jobs::{Job, JobId};
 use scribehook_core::pipeline::{QueueSummary, Worker, WorkerDeps, WorkerEvent};
-use scribehook_core::settings::ArchiveSettings;
+use scribehook_core::settings::Settings;
 use scribehook_core::transcribe::Transcriber;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -38,21 +38,20 @@ pub const MAX_WAIT: Duration = Duration::from_secs(60);
 /// What the host can be asked to do.
 pub enum PipelineCommand {
     /// Admit a freshly recorded (`Recorded`) job.
-    Enqueue(Job),
+    Enqueue(Box<Job>),
     /// Manual retry of one failed job, or of every failed job for `None`.
     RetryFailed(Option<JobId>),
     /// Manual delete of one failed job, or of every failed job for `None`. Errors are
     /// logged; the next status shows what is left.
     DeleteFailed(Option<JobId>),
     /// A settings save: the new transcriber (built by the caller, so the API key never
-    /// passes through here) and archive settings; `Failed/Config` jobs are requeued, and
-    /// when `transcription_changed`, the jobs the transcription service rejected too.
+    /// passes through here) and the saved settings, which the queue runs on from now on
+    /// (destinations, `source`, archive); `Failed/Config` jobs are requeued, and when
+    /// `transcription_changed`, the jobs the transcription service rejected too.
     Reconfigure {
         transcriber: Arc<dyn Transcriber>,
-        archive: ArchiveSettings,
+        settings: Arc<Settings>,
         transcription_changed: bool,
-        /// The destinations the new settings hold.
-        destinations: Vec<DestinationId>,
     },
     /// Move the queue to a new working folder; the caller guarantees no recording is in
     /// progress (the controller thread sends it). The status with the new `store_root` is
@@ -82,18 +81,20 @@ pub struct PipelineStatus {
 
 /// What the host runs with.
 pub struct HostDeps {
-    /// `archive_root` is replaced by `archive.root()`; `events` is the sender of
+    /// Its `settings` are the queue's (destinations, `source`, archive) until a
+    /// [`PipelineCommand::Reconfigure`]; `events` is the sender of
     /// [`events`](Self::events).
     pub worker: WorkerDeps,
     /// The receiver of `worker.events`.
     pub events: UnboundedReceiver<WorkerEvent>,
-    /// Where and how long delivered notes are kept.
-    pub archive: ArchiveSettings,
     /// The longest single wait ([`MAX_WAIT`] in the app).
     pub max_wait: Duration,
-    /// The destinations the settings hold: configuration failures of others (deleted)
-    /// are not requeued at startup.
-    pub destinations: Vec<DestinationId>,
+}
+
+/// The destinations `s` holds: configuration failures of others (deleted) are not
+/// requeued.
+fn destination_ids(s: &Settings) -> Vec<DestinationId> {
+    s.destinations.iter().map(|d| d.id.clone()).collect()
 }
 
 /// Owner of the host thread. Dropping it shuts the host down and waits for it.
@@ -165,7 +166,6 @@ impl Drop for PipelineHost {
 struct Host<F> {
     worker: Worker,
     events: UnboundedReceiver<WorkerEvent>,
-    archive: ArchiveSettings,
     clock: Arc<dyn Clock>,
     max_wait: Duration,
     next_cleanup: Instant,
@@ -179,18 +179,15 @@ async fn run(
     on_change: impl Fn(PipelineStatus),
 ) {
     let HostDeps {
-        mut worker,
+        worker,
         events,
-        archive,
         max_wait,
-        destinations,
     } = deps;
-    worker.archive_root = archive.root();
     let clock = worker.clock.clone();
+    let destinations = destination_ids(&worker.settings);
     let mut host = Host {
         worker: Worker::new(worker),
         events,
-        archive,
         clock,
         max_wait,
         next_cleanup: Instant::now() + ARCHIVE_CLEANUP_EVERY,
@@ -277,7 +274,7 @@ impl<F: Fn(PipelineStatus)> Host<F> {
         match c {
             PipelineCommand::Shutdown => return false,
             PipelineCommand::Enqueue(job) => {
-                if let Err(e) = self.worker.enqueue(job) {
+                if let Err(e) = self.worker.enqueue(*job) {
                     tracing::warn!(kind = ?e.kind(), "job not admitted");
                 }
             }
@@ -293,12 +290,11 @@ impl<F: Fn(PipelineStatus)> Host<F> {
             }
             PipelineCommand::Reconfigure {
                 transcriber,
-                archive,
+                settings,
                 transcription_changed,
-                destinations,
             } => {
-                self.worker.reconfigure(transcriber, archive.root());
-                self.archive = archive;
+                let destinations = destination_ids(&settings);
+                self.worker.reconfigure(transcriber, settings);
                 if let Err(e) = self.worker.requeue_config_failures(&destinations) {
                     tracing::warn!(kind = ?e.kind(), "could not requeue configuration failures");
                 }
@@ -350,10 +346,10 @@ impl<F: Fn(PipelineStatus)> Host<F> {
 
     fn cleanup_archive(&mut self) {
         self.next_cleanup = Instant::now() + ARCHIVE_CLEANUP_EVERY;
-        let Some(root) = self.archive.root() else {
+        let a = &self.worker.settings().archive;
+        let Some(root) = a.root() else {
             return;
         };
-        let a = &self.archive;
         match archive::cleanup(&root, self.clock.now(), a.max_days, a.max_entries) {
             Ok(0) => {}
             Ok(n) => tracing::info!(deleted = n, "archive limits applied"),

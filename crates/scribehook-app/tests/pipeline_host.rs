@@ -12,12 +12,14 @@ use scribehook_app::runtime::pipeline_host::{
 };
 use scribehook_core::audio::wav::WavSink;
 use scribehook_core::clock::{Clock, FakeClock};
-use scribehook_core::destination::{AuthMode, DestinationId, PayloadFormat};
+use scribehook_core::destination::{
+    AuthMode, Destination, DestinationId, DestinationKind, PayloadFormat,
+};
 use scribehook_core::errors::{Stage, StageError};
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::jobs::{FailureClass, Job, JobState};
 use scribehook_core::pipeline::{WorkerDeps, WorkerEvent};
-use scribehook_core::settings::{ArchiveSettings, Quality};
+use scribehook_core::settings::{ArchiveSettings, Quality, Settings};
 use scribehook_core::sink::{HttpSink, Sink, SinkResolver};
 use scribehook_core::transcribe::Transcriber;
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
@@ -43,7 +45,7 @@ struct OneHook(String);
 
 #[async_trait]
 impl SinkResolver for OneHook {
-    async fn sink_for(&self, _: &DestinationId) -> Result<Arc<dyn Sink>, StageError> {
+    async fn sink_for(&self, _: &Settings, _: &DestinationId) -> Result<Arc<dyn Sink>, StageError> {
         if self.0.is_empty() {
             return Err(StageError::config(Stage::Delivery, "destination not found"));
         }
@@ -103,12 +105,20 @@ impl Env {
         self.dir.path().join("jobs")
     }
 
-    fn archive(&self) -> ArchiveSettings {
-        ArchiveSettings {
-            enabled: true,
-            dir: Some(self.dir.path().join("archive")),
-            ..ArchiveSettings::default()
-        }
+    /// Settings with one destination and the archive in the temp folder.
+    fn settings(&self) -> Arc<Settings> {
+        let d = Destination::from_preset(dest(), DestinationKind::Generic, "Hook");
+        Arc::new(Settings {
+            source: "test-src".into(),
+            active_destination: d.id.clone(),
+            destinations: vec![d],
+            archive: ArchiveSettings {
+                enabled: true,
+                dir: Some(self.dir.path().join("archive")),
+                ..ArchiveSettings::default()
+            },
+            ..Settings::default()
+        })
     }
 
     fn stt_with_key(&self, key: &str) -> Arc<dyn Transcriber> {
@@ -128,8 +138,7 @@ impl Env {
             store: JobStore::open(&self.jobs_dir()).unwrap(),
             transcriber: self.stt_with_key(key),
             sinks: Arc::new(OneHook(self.hook.uri())),
-            source: "test-src".into(),
-            archive_root: None,
+            settings: self.settings(),
             clock: self.clock.clone(),
             events,
         };
@@ -138,9 +147,7 @@ impl Env {
             HostDeps {
                 worker,
                 events: events_rx,
-                archive: self.archive(),
                 max_wait: StdDuration::from_millis(20),
-                destinations: vec![dest()],
             },
             move |s| {
                 let _ = tx.send(s);
@@ -199,7 +206,7 @@ async fn host_delivers_enqueued_job_and_reports_summary() {
     let (host, rx) = env.host("good");
     let job = env.recorded();
     let id = job.id;
-    host.send(PipelineCommand::Enqueue(job));
+    host.send(PipelineCommand::Enqueue(Box::new(job)));
     let s = wait_for(&rx, |s| {
         has_event(s, |e| *e == WorkerEvent::Delivered { id })
     });
@@ -218,7 +225,7 @@ async fn commands_are_applied_while_a_delivery_hangs() {
         .mount(&env.hook)
         .await;
     let (host, rx) = env.host("good");
-    host.send(PipelineCommand::Enqueue(env.recorded()));
+    host.send(PipelineCommand::Enqueue(Box::new(env.recorded())));
     let deadline = std::time::Instant::now() + WAIT;
     while env
         .hook
@@ -232,7 +239,7 @@ async fn commands_are_applied_while_a_delivery_hangs() {
     }
     // A new note is admitted at once, not after the slow delivery.
     let started = std::time::Instant::now();
-    host.send(PipelineCommand::Enqueue(env.recorded()));
+    host.send(PipelineCommand::Enqueue(Box::new(env.recorded())));
     wait_for(&rx, |s| s.summary.pending == 2);
     assert!(
         started.elapsed() < StdDuration::from_secs(5),
@@ -247,15 +254,14 @@ async fn host_reconfigure_requeues_config_failures() {
     let (host, rx) = env.host("bad");
     let job = env.recorded();
     let id = job.id;
-    host.send(PipelineCommand::Enqueue(job));
+    host.send(PipelineCommand::Enqueue(Box::new(job)));
     let s = wait_for(&rx, |s| s.summary.failed == 1);
     let row = s.jobs.iter().find(|j| j.id == id).unwrap();
     assert_eq!(row.failure, Some(FailureClass::Config));
     host.send(PipelineCommand::Reconfigure {
         transcriber: env.stt_with_key("good"),
-        archive: env.archive(),
+        settings: env.settings(),
         transcription_changed: false,
-        destinations: vec![dest()],
     });
     wait_for(&rx, |s| {
         has_event(s, |e| *e == WorkerEvent::Delivered { id })
@@ -268,15 +274,14 @@ async fn host_reconfigure_requeues_rejected_transcriptions_after_a_transcription
     let (host, rx) = env.host("rejected");
     let job = env.recorded();
     let id = job.id;
-    host.send(PipelineCommand::Enqueue(job));
+    host.send(PipelineCommand::Enqueue(Box::new(job)));
     let s = wait_for(&rx, |s| s.summary.failed == 1);
     let row = s.jobs.iter().find(|j| j.id == id).unwrap();
     assert_eq!(row.failure, Some(FailureClass::Content));
     host.send(PipelineCommand::Reconfigure {
         transcriber: env.stt_with_key("good"),
-        archive: env.archive(),
+        settings: env.settings(),
         transcription_changed: true,
-        destinations: vec![dest()],
     });
     wait_for(&rx, |s| {
         has_event(s, |e| *e == WorkerEvent::Delivered { id })
@@ -289,7 +294,7 @@ async fn host_delete_failed_updates_summary() {
     let (host, rx) = env.host("bad");
     let job = env.recorded();
     let id = job.id;
-    host.send(PipelineCommand::Enqueue(job));
+    host.send(PipelineCommand::Enqueue(Box::new(job)));
     wait_for(&rx, |s| s.summary.failed == 1);
     host.send(PipelineCommand::DeleteFailed(Some(id)));
     let s = wait_for(&rx, |s| s.summary.failed == 0);
@@ -308,7 +313,7 @@ async fn host_relocate_moves_pending_jobs_and_new_jobs_land_in_new_root() {
     let env = Env::new(503).await;
     let (host, rx) = env.host("good");
     let first = env.recorded();
-    host.send(PipelineCommand::Enqueue(first.clone()));
+    host.send(PipelineCommand::Enqueue(Box::new(first.clone())));
     wait_for(&rx, |s| {
         has_event(
             s,
@@ -327,7 +332,7 @@ async fn host_relocate_moves_pending_jobs_and_new_jobs_land_in_new_root() {
     assert!(load_all(&env.jobs_dir()).is_empty());
     // The controller retargets its own store at the reported root.
     let second = env.recorded_in(&s.store_root);
-    host.send(PipelineCommand::Enqueue(second.clone()));
+    host.send(PipelineCommand::Enqueue(Box::new(second.clone())));
     wait_for(&rx, |s| s.jobs.iter().any(|j| j.id == second.id));
     let ids: Vec<_> = load_all(&new_root).iter().map(|j| j.id).collect();
     assert!(
@@ -363,7 +368,7 @@ async fn host_shutdown_keeps_the_job_and_a_new_host_resumes_it() {
     let (host, rx) = env.host("good");
     let job = env.recorded();
     let id = job.id;
-    host.send(PipelineCommand::Enqueue(job));
+    host.send(PipelineCommand::Enqueue(Box::new(job)));
     wait_for(&rx, |s| {
         has_event(
             s,
@@ -397,7 +402,7 @@ async fn host_wakes_for_retry_without_commands() {
     let (host, rx) = env.host("good");
     let job = env.recorded();
     let id = job.id;
-    host.send(PipelineCommand::Enqueue(job));
+    host.send(PipelineCommand::Enqueue(Box::new(job)));
     wait_for(&rx, |s| {
         has_event(
             s,

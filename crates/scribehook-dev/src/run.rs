@@ -10,7 +10,7 @@ use scribehook_core::http_client::HttpContext;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::pipeline::{Worker, WorkerDeps, WorkerEvent};
 use scribehook_core::secrets::{SecretKey, SecretStore};
-use scribehook_core::sink::SettingsSinkResolver;
+use scribehook_core::sink::SecretSinkResolver;
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -53,13 +53,8 @@ pub async fn run(ctx: &Ctx, retry_failed: bool) -> Result<ExitCode> {
             ElevenLabsConfig::from_settings(&s, api_key),
             &http,
         )),
-        sinks: Arc::new(SettingsSinkResolver::new(
-            ctx.settings_path.clone(),
-            ctx.secrets.clone(),
-            http,
-        )),
-        source: s.source.clone(),
-        archive_root: s.archive.root(),
+        sinks: Arc::new(SecretSinkResolver::new(ctx.secrets.clone(), http)),
+        settings: Arc::new(s.clone()),
         clock,
         events,
     };
