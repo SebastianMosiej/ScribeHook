@@ -4,6 +4,7 @@ use crate::settings::data_root;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use windows::Win32::Storage::CloudFilters::{CF_SYNC_ROOT_INFO_BASIC, CfGetSyncRootInfoByPath};
 use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 use windows::core::PCWSTR;
@@ -12,7 +13,19 @@ const WORK_DIR_NAME: &str = "jobs";
 const ARCHIVE_DIR_NAME: &str = "archive";
 const LOG_DIR_NAME: &str = "logs";
 const CLOUD_ENV_VARS: [&str; 3] = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"];
-const CLOUD_FOLDER_NAMES: [&str; 3] = ["dropbox", "google drive", "my drive"];
+/// Folder names of sync clients, for those that are not Windows cloud-files providers.
+const CLOUD_FOLDER_NAMES: [&str; 8] = [
+    "dropbox",
+    "google drive",
+    "my drive",
+    "iclouddrive",
+    "icloud drive",
+    "box",
+    "nextcloud",
+    "pcloud drive",
+];
+/// How a OneDrive folder begins (`OneDrive`, `OneDrive - Contoso`).
+const ONEDRIVE_PREFIX: &str = "onedrive";
 
 pub fn default_work_dir() -> PathBuf {
     work_dir_in(&data_root())
@@ -51,28 +64,19 @@ pub trait FsProbe: Send + Sync {
 pub struct RealFsProbe;
 
 impl FsProbe for RealFsProbe {
+    /// On a share or a network drive as written, or once resolved: a `subst` drive, a
+    /// junction or a link that leads to one. The path as written is checked first, so a
+    /// network path is never touched.
     fn is_network(&self, p: &Path) -> bool {
-        let mut comps = p.components();
-        let Some(Component::Prefix(prefix)) = comps.next() else {
-            return false;
-        };
-        use std::path::Prefix::*;
-        match prefix.kind() {
-            UNC(..) | VerbatimUNC(..) => true,
-            Disk(letter) | VerbatimDisk(letter) => {
-                let root: Vec<u16> = format!("{}:\\", char::from(letter))
-                    .encode_utf16()
-                    .chain(Some(0))
-                    .collect();
-                // SAFETY: `root` is NUL-terminated and outlives the call.
-                unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_REMOTE }
-            }
-            _ => false,
-        }
+        is_network_as_spelled(p) || resolved(p).is_some_and(|r| is_network_as_spelled(&r))
     }
 
+    /// In a Windows cloud-files sync root (OneDrive, iCloud, Dropbox, Box and other
+    /// providers register one), under a OneDrive folder from the environment, or in a
+    /// folder named after a sync client.
     fn is_cloud_synced(&self, p: &Path) -> bool {
         is_cloud_path(p, &|k| std::env::var(k).ok())
+            || resolved(p).is_some_and(|r| in_sync_root(&r) || is_cloud_path(&r, &|_| None))
     }
 
     /// An existing folder is writable when a file can be created in it. A missing one is
@@ -124,6 +128,66 @@ impl FsProbe for RealFsProbe {
             }
             _ => false,
         }
+    }
+}
+
+/// A share or a network drive, from the path as written (a drive letter is asked of
+/// Windows, which does not touch the network).
+fn is_network_as_spelled(p: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = p.components().next() else {
+        return false;
+    };
+    use std::path::Prefix::*;
+    match prefix.kind() {
+        UNC(..) | VerbatimUNC(..) => true,
+        Disk(letter) | VerbatimDisk(letter) => {
+            let root: Vec<u16> = format!("{}:\\", char::from(letter))
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            // SAFETY: `root` is NUL-terminated and outlives the call.
+            unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_REMOTE }
+        }
+        _ => false,
+    }
+}
+
+/// `p` with its nearest existing folder resolved to its final path (a `subst` drive, a
+/// junction or a link followed to its target) and the rest appended; `None` when nothing
+/// of it exists.
+pub fn resolved(p: &Path) -> Option<PathBuf> {
+    let full = std::path::absolute(p).ok()?;
+    let existing = full.ancestors().find(|a| a.exists())?;
+    let rest = full.strip_prefix(existing).ok()?;
+    Some(std::fs::canonicalize(existing).ok()?.join(rest))
+}
+
+/// Whether `p` (resolved, so its nearest existing folder can be asked) is in a
+/// cloud-files sync root.
+fn in_sync_root(p: &Path) -> bool {
+    let Some(existing) = p.ancestors().find(|a| a.exists()) else {
+        return false;
+    };
+    let wide: Vec<u16> = existing
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    // The basic info: a few fixed fields and the sync root's id (small enough here).
+    let mut info = [0u8; 1024];
+    let mut len = 0u32;
+    // SAFETY: `wide` is NUL-terminated; `info` is writable for its whole length and both
+    // outlive the call.
+    unsafe {
+        CfGetSyncRootInfoByPath(
+            PCWSTR(wide.as_ptr()),
+            CF_SYNC_ROOT_INFO_BASIC,
+            info.as_mut_ptr().cast(),
+            info.len() as u32,
+            Some(&mut len),
+        )
+        .is_ok()
     }
 }
 
@@ -190,5 +254,6 @@ pub fn is_cloud_path(p: &Path, env: &dyn Fn(&str) -> Option<String>) -> bool {
 
 fn is_cloud_folder_name(n: &OsStr) -> bool {
     let n = n.to_string_lossy().to_lowercase();
-    CLOUD_FOLDER_NAMES.contains(&n.as_str())
+    let onedrive = n == ONEDRIVE_PREFIX || n.starts_with(&format!("{ONEDRIVE_PREFIX} - "));
+    onedrive || CLOUD_FOLDER_NAMES.contains(&n.as_str())
 }

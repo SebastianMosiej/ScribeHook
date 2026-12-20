@@ -37,6 +37,23 @@ fn cloud_component_names() {
 }
 
 #[test]
+fn more_sync_clients_are_recognised_by_their_folder_names() {
+    let env = env_with(&[]);
+    for p in [
+        r"C:\Users\u\OneDrive - Contoso\notes",
+        r"C:\Users\u\OneDrive\notes",
+        r"C:\Users\u\iCloudDrive\notes",
+        r"C:\Users\u\Box\notes",
+        r"C:\Users\u\Nextcloud\notes",
+    ] {
+        assert!(is_cloud_path(Path::new(p), &env), "{p}");
+    }
+    for p in [r"C:\Users\u\OneDriveBackup\x", r"C:\Users\u\Boxes\x"] {
+        assert!(!is_cloud_path(Path::new(p), &env), "{p}");
+    }
+}
+
+#[test]
 fn cloud_root_prefix_trap() {
     let env = env_with(&[("OneDrive", r"C:\Users\x\OneDrive")]);
     assert!(!is_cloud_path(
@@ -165,4 +182,34 @@ fn cloud_verbatim_prefix_matches_plain() {
     assert!(is_cloud_path(Path::new(r"C:\Users\x\OneDrive\a"), &verb));
     let unc = env_with(&[("OneDrive", r"\\srv\share\od")]);
     assert!(is_cloud_path(Path::new(r"\\?\UNC\srv\share\od\a"), &unc));
+}
+
+#[test]
+fn a_folder_reached_through_a_junction_resolves_to_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let link = dir.path().join("link");
+    std::fs::create_dir(&real).unwrap();
+    // A junction needs no privilege, unlike a symbolic link.
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&real)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "mklink failed");
+    let got = resolved(&link.join("missing").join("deeper")).unwrap();
+    let want = std::fs::canonicalize(&real)
+        .unwrap()
+        .join("missing")
+        .join("deeper");
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_local_folder_is_neither_on_the_network_nor_synced() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = RealFsProbe;
+    assert!(!p.is_network(&dir.path().join("not-yet")));
+    assert!(!p.is_cloud_synced(&dir.path().join("not-yet")));
 }
