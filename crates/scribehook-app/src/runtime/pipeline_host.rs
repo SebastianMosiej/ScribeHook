@@ -211,6 +211,14 @@ async fn run(
 
     let mut backlog: VecDeque<PipelineCommand> = VecDeque::new();
     loop {
+        // Between jobs too: a steady queue must not hold the archive retry back.
+        if host
+            .archive_retry
+            .is_some_and(|(at, _)| Instant::now() >= at)
+        {
+            host.retry_archives(false);
+            host.report();
+        }
         // Commands first, so a Shutdown or a settings fix is not held behind the queue.
         while let Some(c) = backlog.pop_front().or_else(|| commands.try_recv().ok()) {
             if !host.apply(c) {
@@ -271,13 +279,6 @@ async fn run(
             host.cleanup_archive();
             host.report();
         }
-        if host
-            .archive_retry
-            .is_some_and(|(at, _)| Instant::now() >= at)
-        {
-            host.retry_archives();
-            host.report();
-        }
     }
 }
 
@@ -310,9 +311,10 @@ impl<F: Fn(PipelineStatus)> Host<F> {
                 if let Err(e) = self.worker.requeue_after_fix(&fix) {
                     tracing::warn!(kind = ?e.kind(), "could not requeue fixed failures");
                 }
-                // The archive settings may have been fixed: try now, and soon again.
+                // The archive settings may have been fixed: try now (telling if it still
+                // fails), then from the first wait again.
                 self.archive_retry = None;
-                self.retry_archives();
+                self.retry_archives(true);
             }
             PipelineCommand::Relocate { to, reply } => {
                 let r = self.worker.relocate(&to);
@@ -359,33 +361,30 @@ impl<F: Fn(PipelineStatus)> Host<F> {
         wait
     }
 
-    /// Tries the delivered notes that wait for the archive again, quietly (their failure
-    /// was told once), and plans the next try with a doubled wait while any is left.
-    fn retry_archives(&mut self) {
-        self.worker.retry_archives(false);
+    /// Tries the delivered notes that wait for the archive again, then waits twice as
+    /// long as last time for the next try.
+    fn retry_archives(&mut self, announce: bool) {
+        self.worker.retry_archives(announce);
+        let wait = self.archive_retry.map_or(ARCHIVE_RETRY_FIRST, |(_, w)| {
+            w.saturating_mul(2).min(ARCHIVE_RETRY_MAX)
+        });
+        self.archive_retry = Some((Instant::now() + wait, wait));
         self.plan_archive_retry();
     }
 
-    /// Plans a quiet archive retry while a delivered note waits (the first one
-    /// [`ARCHIVE_RETRY_FIRST`] after it began to wait, each later one twice as long after
-    /// the last, at most [`ARCHIVE_RETRY_MAX`]); none once no note waits.
+    /// Plans the first quiet archive retry when a delivered note begins to wait; drops
+    /// the plan once none waits. A plan already made is kept, also when it is due.
     fn plan_archive_retry(&mut self) {
         let waiting = self
             .worker
             .jobs()
             .iter()
             .any(|j| j.state == JobState::Delivered);
-        let now = Instant::now();
-        self.archive_retry = match (waiting, self.archive_retry) {
-            (false, _) => None,
-            (true, None) => Some((now + ARCHIVE_RETRY_FIRST, ARCHIVE_RETRY_FIRST)),
-            // Planned and not yet due: keep it.
-            (true, Some((at, wait))) if at > now => Some((at, wait)),
-            (true, Some((_, wait))) => {
-                let next = (wait * 2).min(ARCHIVE_RETRY_MAX);
-                Some((now + next, next))
-            }
-        };
+        if !waiting {
+            self.archive_retry = None;
+        } else if self.archive_retry.is_none() {
+            self.archive_retry = Some((Instant::now() + ARCHIVE_RETRY_FIRST, ARCHIVE_RETRY_FIRST));
+        }
     }
 
     fn cleanup_archive(&mut self) {
