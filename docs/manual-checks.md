@@ -289,8 +289,8 @@ Also check:
   **Reset widget position** moves the widget to the corner, and it stays there after a
   restart; with a read-only `settings.json` no position is written (the log says so). A
   move within half a second before the process is killed is lost by design.
-- **Grouped failure notices:** with a few notes queued and the network down, set a
-  wrong API key and **Retry all** → one "Notes not delivered" notice that names the number
+- **Grouped failure notices:** with a few notes failed, set a wrong API key and
+  **Retry all** → one "Notes not delivered" notice that names the number
   of notes, not one per note.
 - **Panic (debug build only):** a forced panic logs its location only, without the
   message, and shows one notice.

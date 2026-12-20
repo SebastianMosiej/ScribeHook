@@ -441,10 +441,10 @@ impl Catalog for En {
                     self.failure(*class)
                 ),
             ),
-            Notice::Failed { class, n } => (
+            Notice::Failed { class, n: count } => (
                 "Notes not delivered",
                 format!(
-                    "{n} notes: {}. The recordings are kept; see the Status tab.",
+                    "{count} notes: {}. The recordings are kept; see the Status tab.",
                     self.failure(*class)
                 ),
             ),
@@ -452,9 +452,9 @@ impl Catalog for En {
                 "Note not archived",
                 "The note was delivered but could not be archived. It stays in the working folder and is tried again later.".into(),
             ),
-            Notice::ArchiveFailed { n } => (
+            Notice::ArchiveFailed { n: count } => (
                 "Notes not archived",
-                format!("{n} notes were delivered but could not be archived. They stay in the working folder and are tried again later."),
+                format!("{count} notes were delivered but could not be archived. They stay in the working folder and are tried again later."),
             ),
             Notice::DeviceLost => (
                 "Microphone disconnected",

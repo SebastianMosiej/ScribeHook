@@ -475,15 +475,16 @@ impl Catalog for Pl {
                     self.failure(*class)
                 ),
             ),
-            Notice::Failed { class, n } => {
-                let notes = match plural(*n) {
-                    Plural::One | Plural::Few => "notatki",
+            Notice::Failed { class, n: count } => {
+                // Two or more: one note is the arm above.
+                let notes = match plural(*count) {
                     Plural::Many => "notatek",
+                    _ => "notatki",
                 };
                 (
                     "Notatki nie zostały dostarczone",
                     format!(
-                        "{n} {notes}: {}. Nagrania zostają zachowane; szczegóły w zakładce Stan.",
+                        "{count} {notes}: {}. Nagrania zostają zachowane; szczegóły w zakładce Stan.",
                         self.failure(*class)
                     ),
                 )
@@ -492,14 +493,14 @@ impl Catalog for Pl {
                 "Notatka nie trafiła do archiwum",
                 "Notatka została dostarczona, ale nie trafiła do archiwum. Zostaje w folderze roboczym; kolejna próba nastąpi później.".into(),
             ),
-            Notice::ArchiveFailed { n } => {
-                let what = match plural(*n) {
-                    Plural::One | Plural::Few => "notatki zostały dostarczone, ale nie trafiły",
+            Notice::ArchiveFailed { n: count } => {
+                let notes = match plural(*count) {
                     Plural::Many => "notatek zostało dostarczonych, ale nie trafiło",
+                    _ => "notatki zostały dostarczone, ale nie trafiły",
                 };
                 (
                     "Notatki nie trafiły do archiwum",
-                    format!("{n} {what} do archiwum. Zostają w folderze roboczym; kolejna próba nastąpi później."),
+                    format!("{count} {notes} do archiwum. Zostają w folderze roboczym; kolejna próba nastąpi później."),
                 )
             }
             Notice::DeviceLost => (

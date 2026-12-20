@@ -19,6 +19,9 @@ use crate::win::toast::{self, BalloonTarget};
 
 /// The notifier thread's name.
 const NOTIFY_THREAD: &str = "notify";
+/// How long a failure notice waits for others of its kind (a shared cause fails many
+/// notes at once).
+const GROUP_FOR: Duration = Duration::from_secs(3);
 
 /// Everything the app tells the user outside its windows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,10 +147,6 @@ pub fn should_show(n: &Notice, notify_on_success: bool) -> bool {
     *n != Notice::Delivered || notify_on_success
 }
 
-/// How long a failure notice is held for others of its kind, to be shown as one: a
-/// shared cause (a rejected key, an archive gone offline) fails many notes at once.
-const GROUP_FOR: Duration = Duration::from_secs(3);
-
 /// One notice to show.
 struct Request {
     notice: Notice,
@@ -210,10 +209,9 @@ struct Groups {
 impl Groups {
     /// Holds `r` when it is a failure notice, counted into one of its kind already held;
     /// any other notice is given back, to be shown now.
-    fn add(&mut self, r: Request, now: Instant) -> Option<Request> {
-        let more = match r.notice {
-            Notice::Failed { n, .. } | Notice::ArchiveFailed { n } => n,
-            _ => return Some(r),
+    fn add(&mut self, mut r: Request, now: Instant) -> Option<Request> {
+        let Some(&mut more) = count_of(&mut r.notice) else {
+            return Some(r);
         };
         let same = |held: &Notice| match (held, &r.notice) {
             (Notice::Failed { class: a, .. }, Notice::Failed { class: b, .. }) => a == b,
@@ -222,7 +220,7 @@ impl Groups {
         };
         match self.held.iter_mut().find(|(h, _)| same(&h.notice)) {
             Some((h, _)) => {
-                if let Notice::Failed { n, .. } | Notice::ArchiveFailed { n } = &mut h.notice {
+                if let Some(n) = count_of(&mut h.notice) {
                     *n += more;
                 }
                 // The language of the latest, as for any notice shown now.
@@ -245,6 +243,14 @@ impl Groups {
             .partition(|(_, due)| now.is_none_or(|now| *due <= now));
         self.held = kept;
         due.into_iter().map(|(r, _)| r).collect()
+    }
+}
+
+/// The number of notes a failure notice stands for; `None` for any other notice.
+fn count_of(n: &mut Notice) -> Option<&mut usize> {
+    match n {
+        Notice::Failed { n, .. } | Notice::ArchiveFailed { n } => Some(n),
+        _ => None,
     }
 }
 
