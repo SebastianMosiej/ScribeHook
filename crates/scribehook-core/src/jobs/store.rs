@@ -69,6 +69,7 @@ impl JobStore {
             transcript: None,
             delivered_at: None,
             delivered_parts: Default::default(),
+            requeued_at_start: false,
             destination_id: destination.clone(),
         };
         if let Err(e) = self.save(&job) {

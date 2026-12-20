@@ -17,7 +17,7 @@ use scribehook_core::clock::Clock;
 use scribehook_core::disk::{DiskStatus, block_threshold};
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::jobs::{Job, JobId, JobState, complete_recording};
-use scribehook_core::pipeline::WorkerEvent;
+use scribehook_core::pipeline::{ConfigFix, WorkerEvent};
 use scribehook_core::settings::Settings;
 use scribehook_core::transcribe::Transcriber;
 use scribehook_core::validate::Problem;
@@ -78,9 +78,8 @@ pub enum ControlMsg {
         settings: Box<Settings>,
         problems: Vec<Problem>,
         transcriber: Arc<dyn Transcriber>,
-        /// The save changed a transcription setting: the jobs the service rejected are
-        /// tried again.
-        transcription_changed: bool,
+        /// What the save may have fixed for failed jobs.
+        fix: ConfigFix,
     },
     /// The saved settings' new validation result (the UI checks them again from time to
     /// time): for the snapshot and the hotkey's check.
@@ -314,8 +313,8 @@ impl ControlLoop {
                         settings,
                         problems,
                         transcriber,
-                        transcription_changed,
-                    }) => self.on_settings(settings, problems, transcriber, transcription_changed),
+                        fix,
+                    }) => self.on_settings(settings, problems, transcriber, fix),
                     Ok(ControlMsg::Problems(problems)) => self.on_problems(problems),
                     Ok(ControlMsg::Relocate { to, reply }) => self.relocate(&to, reply),
                     Ok(ControlMsg::Pipeline(status)) => self.on_pipeline(status),
@@ -549,7 +548,7 @@ impl ControlLoop {
         settings: Box<Settings>,
         problems: Vec<Problem>,
         transcriber: Arc<dyn Transcriber>,
-        transcription_changed: bool,
+        fix: ConfigFix,
     ) {
         if let Ok(mut s) = self.deps.snapshot.write() {
             s.problems = problems.clone();
@@ -571,7 +570,7 @@ impl ControlLoop {
         let reconfigure = PipelineCommand::Reconfigure {
             transcriber,
             settings: Arc::new(self.controller.settings().clone()),
-            transcription_changed,
+            fix,
         };
         if self.deps.pipeline.send(reconfigure).is_err() {
             tracing::warn!("pipeline gone; new settings not applied to the queue");

@@ -50,6 +50,28 @@ pub enum WorkerEvent {
     ArchiveError { id: JobId },
 }
 
+/// What a settings save changed that a `Failed/Config` job may have waited for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigFix {
+    /// The transcription settings or the API key changed: jobs that failed at
+    /// transcription may now succeed.
+    pub transcription: bool,
+    /// Destinations that are new or whose entry, URL or secret changed: their jobs that
+    /// failed at delivery may now succeed.
+    pub destinations: Vec<DestinationId>,
+}
+
+/// Why failed jobs go back into the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Requeue {
+    /// The user asked (Retry): the failure is forgotten, the reminder starts over.
+    Manual,
+    /// A settings save may have fixed the cause.
+    SettingsFix,
+    /// An app start: the settings may have been fixed while the app was closed.
+    Start,
+}
+
 /// Counts of the queue for the UI (tray, Status tab).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct QueueSummary {
@@ -156,7 +178,7 @@ impl Attempt {
 /// [`run_once`](Self::run_once) until it returns `None`, and sleep until
 /// [`next_due_at`](Self::next_due_at) or until something wakes you: [`enqueue`](Self::enqueue)
 /// of a new recording, a settings save ([`reconfigure`](Self::reconfigure) +
-/// [`requeue_config_failures`](Self::requeue_config_failures)) or a manual
+/// [`requeue_after_fix`](Self::requeue_after_fix)) or a manual
 /// [`retry_failed`](Self::retry_failed). `None` from `next_due_at` means the worker is idle.
 ///
 /// # Guarantees
@@ -211,6 +233,24 @@ fn finish_stage(j: &mut Job) {
     j.next_attempt_at = None;
     j.failure = None;
     j.last_error = None;
+}
+
+/// The stage a failed job stopped at; without a recorded error, the one it had reached.
+fn failed_stage(j: &Job) -> Stage {
+    match &j.last_error {
+        Some(e) => e.stage,
+        None if j.transcript.is_some() => Stage::Delivery,
+        None => Stage::Transcription,
+    }
+}
+
+/// A `Failed/Config` job of a destination among `destinations` that a fix may help: not
+/// one the webhook answered with a redirect (it may have run the note already).
+fn is_config_failure_of(j: &Job, destinations: &[DestinationId]) -> bool {
+    let redirected = j.last_error.as_ref().is_some_and(StageError::is_redirect);
+    j.failure == Some(FailureClass::Config)
+        && !redirected
+        && destinations.contains(&j.destination_id)
 }
 
 /// Classifies `err` and applies it to `job`: a retry schedule, `Failed/Exhausted` or a
@@ -364,7 +404,7 @@ impl Worker {
     }
 
     /// Replaces the transcriber and the settings after a settings save. Call before
-    /// [`requeue_config_failures`](Self::requeue_config_failures).
+    /// [`requeue_after_fix`](Self::requeue_after_fix).
     pub fn reconfigure(&mut self, transcriber: Arc<dyn Transcriber>, settings: Arc<Settings>) {
         self.deps.transcriber = transcriber;
         self.deps.settings = settings;
@@ -517,38 +557,67 @@ impl Worker {
         }
     }
 
-    /// Failed/Config jobs whose destination is among `destinations` (the ones the settings
-    /// hold) go back into the queue, after a settings fix. Those of a deleted destination
-    /// stay failed: retrying them could only fail again. A delivery the webhook answered
-    /// with a redirect stays failed too: the webhook may have run it already (a Google
-    /// Apps Script web app redirects after it has), so only a manual Retry sends it
-    /// again. The count includes jobs whose new state could not be saved yet.
-    pub fn requeue_config_failures(&mut self, destinations: &[DestinationId]) -> io::Result<usize> {
-        Ok(self.requeue(|j| {
-            let redirected = j.last_error.as_ref().is_some_and(StageError::is_redirect);
-            j.failure == Some(FailureClass::Config)
-                && !redirected
-                && destinations.contains(&j.destination_id)
-        }))
+    /// After a settings save: the `Failed/Config` jobs `fix` may have fixed go back into
+    /// the queue (those that failed at transcription when the transcription changed, those
+    /// that failed at delivery when their destination changed), and when the
+    /// transcription changed, the jobs the transcription service rejected too (an HTTP
+    /// 4xx answer, such as for a wrong language code or model). A save that changed
+    /// neither (a theme, a shortcut) requeues nothing, so a revoked key never re-uploads
+    /// the queue. Rules of [`requeue_config_failures_at_start`] apply as well. The count
+    /// includes jobs whose new state could not be saved yet.
+    ///
+    /// [`requeue_config_failures_at_start`]: Self::requeue_config_failures_at_start
+    pub fn requeue_after_fix(&mut self, fix: &ConfigFix) -> io::Result<usize> {
+        let destinations = self.destination_ids();
+        let config = self.requeue(Requeue::SettingsFix, |j| {
+            is_config_failure_of(j, &destinations)
+                && match failed_stage(j) {
+                    Stage::Transcription => fix.transcription,
+                    Stage::Delivery => fix.destinations.contains(&j.destination_id),
+                }
+        });
+        let rejected = if fix.transcription {
+            self.requeue(Requeue::SettingsFix, |j| {
+                j.failure == Some(FailureClass::Content)
+                    && j.last_error.as_ref().is_some_and(|e| {
+                        e.stage == Stage::Transcription
+                            && e.http_status.is_some_and(|s| (400..500).contains(&s))
+                    })
+            })
+        } else {
+            0
+        };
+        Ok(config + rejected)
     }
 
-    /// Failed jobs the transcription service rejected (an HTTP 4xx answer, such as for a
-    /// wrong language code or model) go back into the queue after the transcription
-    /// settings changed. An unreadable recording and a webhook's rejection stay failed.
-    pub fn requeue_rejected_transcriptions(&mut self) -> io::Result<usize> {
-        Ok(self.requeue(|j| {
-            j.failure == Some(FailureClass::Content)
-                && j.last_error.as_ref().is_some_and(|e| {
-                    e.stage == Stage::Transcription
-                        && e.http_status.is_some_and(|s| (400..500).contains(&s))
-                })
+    /// At an app start: `Failed/Config` jobs go back into the queue once (the settings may
+    /// have been fixed while the app was closed), but not again at later starts until a
+    /// settings fix or a manual Retry. Those of a deleted destination stay failed:
+    /// retrying them could only fail again. A delivery the webhook answered with a
+    /// redirect stays failed too: the webhook may have run it already (a Google Apps
+    /// Script web app redirects after it has), so only a manual Retry sends it again.
+    /// The count includes jobs whose new state could not be saved yet.
+    pub fn requeue_config_failures_at_start(&mut self) -> io::Result<usize> {
+        let destinations = self.destination_ids();
+        Ok(self.requeue(Requeue::Start, |j| {
+            !j.requeued_at_start && is_config_failure_of(j, &destinations)
         }))
     }
 
     /// Manual retry of one failed job, or of every failed job for `None`. The count
     /// includes jobs whose new state could not be saved yet.
     pub fn retry_failed(&mut self, id: Option<JobId>) -> io::Result<usize> {
-        Ok(self.requeue(|j| id.is_none_or(|id| id == j.id)))
+        Ok(self.requeue(Requeue::Manual, |j| id.is_none_or(|id| id == j.id)))
+    }
+
+    /// The destinations the settings in force hold.
+    fn destination_ids(&self) -> Vec<DestinationId> {
+        self.deps
+            .settings
+            .destinations
+            .iter()
+            .map(|d| d.id.clone())
+            .collect()
     }
 
     /// When the earliest queued job becomes due; a job with no schedule is due now.
@@ -563,8 +632,9 @@ impl Worker {
     }
 
     /// Every `Failed` job matching `pred` goes back to the first stage that still has
-    /// work to do, with a clean retry state.
-    fn requeue(&mut self, pred: impl Fn(&Job) -> bool) -> usize {
+    /// work to do, with a clean retry state. Only a manual Retry forgets when the job
+    /// first failed: an automatic requeue keeps the Failed reminder counting.
+    fn requeue(&mut self, why: Requeue, pred: impl Fn(&Job) -> bool) -> usize {
         let targets: Vec<Job> = self
             .jobs
             .iter()
@@ -581,7 +651,10 @@ impl Worker {
             finish_stage(&mut job);
             // The destination may have changed since: the note goes there whole.
             job.delivered_parts = PartsSent::default();
-            job.first_failure_at = None;
+            job.requeued_at_start = why == Requeue::Start;
+            if why == Requeue::Manual {
+                job.first_failure_at = None;
+            }
             self.commit(job);
         }
         if n > 0 {

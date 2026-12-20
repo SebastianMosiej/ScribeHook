@@ -99,6 +99,10 @@ pub struct Job {
     pub transcript: Option<Transcript>,
     #[serde(default)]
     pub delivered_at: Option<DateTime<Utc>>,
+    /// A start already put this `Failed/Config` job back in the queue; the next starts
+    /// leave it failed until a settings fix or a manual Retry.
+    #[serde(default)]
+    pub requeued_at_start: bool,
     /// How far the delivery of a split chat note got; a retry sends only the rest.
     #[serde(default)]
     pub delivered_parts: PartsSent,

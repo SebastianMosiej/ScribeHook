@@ -32,6 +32,7 @@ fn job(text: &str, duration_ms: u64, transcript: bool) -> Job {
         }),
         delivered_at: None,
         delivered_parts: Default::default(),
+        requeued_at_start: false,
         destination_id: DestinationId::new("default").unwrap(),
     }
 }

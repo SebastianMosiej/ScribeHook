@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use scribehook_core::destination::DestinationId;
+use scribehook_core::pipeline::ConfigFix;
 use scribehook_core::secrets::{SecretError, SecretKey, SecretStore};
 use scribehook_core::settings::{self, Settings, SettingsError, TranscriptionProvider};
 use zeroize::Zeroizing;
@@ -247,6 +248,27 @@ pub fn changes(draft: &Draft) -> Applied {
     }
 }
 
+/// What the draft would fix for failed jobs: a transcription change (as in [`changes`]),
+/// and the destinations that are new or whose entry, URL or secret changed.
+pub fn config_fix(draft: &Draft) -> ConfigFix {
+    let (old, new, secrets) = (&draft.base, &draft.settings, &draft.secrets);
+    let edited = |id: &DestinationId| {
+        [&secrets.urls, &secrets.auth]
+            .iter()
+            .any(|m| m.get(id).is_some_and(|f| *f != SecretField::Unchanged))
+    };
+    let destinations = new
+        .destinations
+        .iter()
+        .filter(|d| old.destinations.iter().find(|o| o.id == d.id) != Some(*d) || edited(&d.id))
+        .map(|d| d.id.clone())
+        .collect();
+    ConfigFix {
+        transcription: changes(draft).transcription,
+        destinations,
+    }
+}
+
 /// The secret store as the draft would leave it: edits over the real store, read-only.
 /// Lets validation see secrets typed but not yet saved.
 pub struct DraftSecretView {
@@ -461,6 +483,25 @@ mod tests {
             Err(ApplyError::Secret(_))
         ));
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_fix_names_the_destinations_a_save_changed() {
+        let mut d = Draft::new(Settings::default());
+        d.settings.ui_language = scribehook_core::settings::UiLanguage::tag("pl");
+        assert_eq!(config_fix(&d), ConfigFix::default());
+        d.secrets.auth.insert(id(), set("s"));
+        assert_eq!(config_fix(&d).destinations, vec![id()]);
+        let mut d = Draft::new(Settings::default());
+        d.settings.destinations[0].follow_redirects ^= true;
+        d.settings.transcription.language = "de".into();
+        assert_eq!(
+            config_fix(&d),
+            ConfigFix {
+                transcription: true,
+                destinations: vec![id()],
+            }
+        );
     }
 
     #[test]

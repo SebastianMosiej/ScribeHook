@@ -22,7 +22,7 @@ use scribehook_core::errors::{Stage, StageError};
 use scribehook_core::jobs::Transcript;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::jobs::{JobId, JobState};
-use scribehook_core::pipeline::{QueueSummary, WorkerEvent};
+use scribehook_core::pipeline::{ConfigFix, QueueSummary, WorkerEvent};
 use scribehook_core::settings::{BlockMode, MicEntry, MicGroup, Quality, Settings};
 use scribehook_core::transcribe::elevenlabs::{ElevenLabs, ElevenLabsConfig};
 use scribehook_core::transcribe::{AudioUpload, Transcriber};
@@ -383,7 +383,7 @@ fn a_block_raised_while_recording_stops_it() {
         settings: Box::new(s),
         problems: Vec::new(),
         transcriber: FakeTranscriber::new(Answer::Text),
-        transcription_changed: false,
+        fix: ConfigFix::default(),
     });
     // The new settings reach the queue first, then the stopped recording.
     let job = loop {

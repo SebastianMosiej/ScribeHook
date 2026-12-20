@@ -18,7 +18,7 @@ use scribehook_core::destination::{
 use scribehook_core::errors::{Stage, StageError};
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::jobs::{FailureClass, Job, JobState};
-use scribehook_core::pipeline::{WorkerDeps, WorkerEvent};
+use scribehook_core::pipeline::{ConfigFix, WorkerDeps, WorkerEvent};
 use scribehook_core::settings::{ArchiveSettings, Quality, Settings};
 use scribehook_core::sink::{HttpSink, Sink, SinkResolver};
 use scribehook_core::transcribe::Transcriber;
@@ -261,7 +261,10 @@ async fn host_reconfigure_requeues_config_failures() {
     host.send(PipelineCommand::Reconfigure {
         transcriber: env.stt_with_key("good"),
         settings: env.settings(),
-        transcription_changed: false,
+        fix: ConfigFix {
+            transcription: true,
+            destinations: Vec::new(),
+        },
     });
     wait_for(&rx, |s| {
         has_event(s, |e| *e == WorkerEvent::Delivered { id })
@@ -281,7 +284,10 @@ async fn host_reconfigure_requeues_rejected_transcriptions_after_a_transcription
     host.send(PipelineCommand::Reconfigure {
         transcriber: env.stt_with_key("good"),
         settings: env.settings(),
-        transcription_changed: true,
+        fix: ConfigFix {
+            transcription: true,
+            destinations: Vec::new(),
+        },
     });
     wait_for(&rx, |s| {
         has_event(s, |e| *e == WorkerEvent::Delivered { id })

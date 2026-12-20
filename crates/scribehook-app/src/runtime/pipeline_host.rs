@@ -2,7 +2,7 @@
 //! runtime, driven by [`PipelineCommand`]s. It reports a [`PipelineStatus`] after every
 //! change; the controller runtime turns that into the UI snapshot and notifications.
 //!
-//! Loop: resume once, requeue configuration failures, clean the archive, report (all
+//! Loop: resume once, requeue configuration failures (once each), clean the archive, report (all
 //! before [`PipelineHost::spawn`] returns). Then repeat: apply pending commands; run one
 //! due job (commands arriving meanwhile are queued, while `Shutdown` and `Relocate` abort
 //! it: its job stays queued on disk and is redone, so a delivery may repeat); clean the
@@ -20,9 +20,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use scribehook_core::archive;
 use scribehook_core::clock::Clock;
-use scribehook_core::destination::DestinationId;
 use scribehook_core::jobs::{Job, JobId};
-use scribehook_core::pipeline::{QueueSummary, Worker, WorkerDeps, WorkerEvent};
+use scribehook_core::pipeline::{ConfigFix, QueueSummary, Worker, WorkerDeps, WorkerEvent};
 use scribehook_core::settings::Settings;
 use scribehook_core::transcribe::Transcriber;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -46,12 +45,12 @@ pub enum PipelineCommand {
     DeleteFailed(Option<JobId>),
     /// A settings save: the new transcriber (built by the caller, so the API key never
     /// passes through here) and the saved settings, which the queue runs on from now on
-    /// (destinations, `source`, archive); `Failed/Config` jobs are requeued, and when
-    /// `transcription_changed`, the jobs the transcription service rejected too.
+    /// (destinations, `source`, archive); the failed jobs `fix` may have fixed are
+    /// requeued ([`Worker::requeue_after_fix`]).
     Reconfigure {
         transcriber: Arc<dyn Transcriber>,
         settings: Arc<Settings>,
-        transcription_changed: bool,
+        fix: ConfigFix,
     },
     /// Move the queue to a new working folder; the caller guarantees no recording is in
     /// progress (the controller thread sends it). The status with the new `store_root` is
@@ -89,12 +88,6 @@ pub struct HostDeps {
     pub events: UnboundedReceiver<WorkerEvent>,
     /// The longest single wait ([`MAX_WAIT`] in the app).
     pub max_wait: Duration,
-}
-
-/// The destinations `s` holds: configuration failures of others (deleted) are not
-/// requeued.
-fn destination_ids(s: &Settings) -> Vec<DestinationId> {
-    s.destinations.iter().map(|d| d.id.clone()).collect()
 }
 
 /// Owner of the host thread. Dropping it shuts the host down and waits for it.
@@ -184,7 +177,6 @@ async fn run(
         max_wait,
     } = deps;
     let clock = worker.clock.clone();
-    let destinations = destination_ids(&worker.settings);
     let mut host = Host {
         worker: Worker::new(worker),
         events,
@@ -196,7 +188,7 @@ async fn run(
     if let Err(e) = host.worker.resume() {
         tracing::error!(kind = ?e.kind(), "could not load the job queue");
     }
-    if let Err(e) = host.worker.requeue_config_failures(&destinations) {
+    if let Err(e) = host.worker.requeue_config_failures_at_start() {
         tracing::warn!(kind = ?e.kind(), "could not requeue configuration failures");
     }
     host.cleanup_archive();
@@ -291,17 +283,11 @@ impl<F: Fn(PipelineStatus)> Host<F> {
             PipelineCommand::Reconfigure {
                 transcriber,
                 settings,
-                transcription_changed,
+                fix,
             } => {
-                let destinations = destination_ids(&settings);
                 self.worker.reconfigure(transcriber, settings);
-                if let Err(e) = self.worker.requeue_config_failures(&destinations) {
-                    tracing::warn!(kind = ?e.kind(), "could not requeue configuration failures");
-                }
-                if transcription_changed
-                    && let Err(e) = self.worker.requeue_rejected_transcriptions()
-                {
-                    tracing::warn!(kind = ?e.kind(), "could not requeue rejected transcriptions");
+                if let Err(e) = self.worker.requeue_after_fix(&fix) {
+                    tracing::warn!(kind = ?e.kind(), "could not requeue fixed failures");
                 }
             }
             PipelineCommand::Relocate { to, reply } => {

@@ -848,6 +848,7 @@ impl App {
         let draft = &mut self.main.draft;
         draft.settings.main_tab = self.main.tab;
         let applied = draft::changes(draft);
+        let fix = draft::config_fix(draft);
         let result = draft::apply(draft, self.secrets.as_ref(), &self.settings_path);
         self.main.secrets_written();
         match result {
@@ -909,7 +910,7 @@ impl App {
         let _ = self.to_control.send(ControlMsg::Settings {
             transcriber: transcriber(&saved, self.secrets.as_ref()),
             problems,
-            transcription_changed: applied.transcription,
+            fix,
             settings: Box::new(saved),
         });
     }

@@ -353,3 +353,19 @@ async fn an_address_that_is_not_https_fails_every_job_without_sending_the_key() 
     assert!(is_usable_base_url(""));
     assert!(is_usable_base_url(" https://api.eu.example/ "));
 }
+#[tokio::test]
+async fn an_empty_key_fails_as_configuration_without_uploading() {
+    let server = status_server(401).await;
+    let dir = tempfile::tempdir().unwrap();
+    let wav = write_wav(dir.path(), 16_000);
+    let stt = ElevenLabs::new(ElevenLabsConfig {
+        base_url: server.uri(),
+        api_key: String::new(),
+        model_id: "scribe_v1".into(),
+        language: "pl".into(),
+        tag_audio_events: false,
+    });
+    let err = stt.transcribe(&upload(wav, RAW_RATE)).await.unwrap_err();
+    assert_eq!(err.class, ErrorClass::Config);
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
