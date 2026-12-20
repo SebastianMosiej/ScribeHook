@@ -195,6 +195,61 @@ fn a_value_this_version_does_not_know_keeps_its_default_and_the_rest_is_read() {
 }
 
 #[test]
+fn a_file_with_skipped_values_is_copied_once_while_it_stays_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    write_edited(&path, |v| v["quality"] = "khz96".into());
+    let first = load_or_recover(&path).unwrap().copy.expect("a copy");
+    // The next start finds the same file: the copy it kept already is named.
+    assert_eq!(load_or_recover(&path).unwrap().copy, Some(first.clone()));
+    let copies = |dir: &std::path::Path| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                name.to_string_lossy().contains(".corrupt-")
+            })
+            .count()
+    };
+    assert_eq!(copies(dir.path()), 1);
+    // A changed file is copied again (a second later: the stamp has seconds).
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    write_edited(&path, |v| v["quality"] = "khz192".into());
+    let second = load_or_recover(&path).unwrap().copy.expect("a new copy");
+    assert_ne!(second, first);
+    assert_eq!(copies(dir.path()), 2);
+}
+
+#[test]
+fn a_copy_that_cannot_be_made_still_leaves_the_settings_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    write_edited(&path, |v| {
+        v["hotkey"] = "Ctrl+Alt+F9".into();
+        v["quality"] = "khz96".into();
+    });
+    // A directory where the copy would go: writing it fails.
+    let mut name = path.file_name().unwrap().to_owned();
+    name.push(".corrupt-");
+    let blocker = dir.path().join(format!(
+        "{}{}",
+        name.to_string_lossy(),
+        chrono::Utc::now().format("%Y%m%d-%H%M%S")
+    ));
+    std::fs::create_dir(&blocker).unwrap();
+    let next = dir.path().join(format!(
+        "{}{}",
+        name.to_string_lossy(),
+        (chrono::Utc::now() + chrono::Duration::seconds(1)).format("%Y%m%d-%H%M%S")
+    ));
+    std::fs::create_dir(&next).unwrap();
+    let loaded = load_or_recover(&path).unwrap();
+    assert_eq!(loaded.settings.hotkey, "Ctrl+Alt+F9");
+    assert_eq!(loaded.skipped, vec!["quality"]);
+    assert_eq!(loaded.copy, None);
+}
+
+#[test]
 fn a_destination_of_an_unknown_kind_is_left_out_and_the_others_kept() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");

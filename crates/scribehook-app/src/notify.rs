@@ -56,8 +56,8 @@ pub enum Notice {
     /// The settings file was damaged and a backup was used.
     SettingsRecovered,
     /// Some settings were not understood: they keep their defaults, and a copy of the
-    /// file was kept.
-    SettingsPartlyRead,
+    /// file was kept (`copied`), or could not be.
+    SettingsPartlyRead { copied: bool },
     /// A newer version wrote the settings: they are used as far as understood and not
     /// saved over.
     SettingsNewer,
@@ -106,7 +106,7 @@ impl Notice {
             Notice::QueueMoving => "QueueMoving",
             Notice::RecordingNotQueued => "RecordingNotQueued",
             Notice::SettingsRecovered => "SettingsRecovered",
-            Notice::SettingsPartlyRead => "SettingsPartlyRead",
+            Notice::SettingsPartlyRead { .. } => "SettingsPartlyRead",
             Notice::SettingsNewer => "SettingsNewer",
             Notice::WorkDirFallback => "WorkDirFallback",
             Notice::Panic => "Panic",
@@ -432,7 +432,8 @@ mod tests {
             Notice::QueueMoving,
             Notice::RecordingNotQueued,
             Notice::SettingsRecovered,
-            Notice::SettingsPartlyRead,
+            Notice::SettingsPartlyRead { copied: true },
+            Notice::SettingsPartlyRead { copied: false },
             Notice::SettingsNewer,
             Notice::WorkDirFallback,
             Notice::Panic,
@@ -456,7 +457,7 @@ mod tests {
                 | Notice::QueueMoving
                 | Notice::RecordingNotQueued
                 | Notice::SettingsRecovered
-                | Notice::SettingsPartlyRead
+                | Notice::SettingsPartlyRead { .. }
                 | Notice::SettingsNewer
                 | Notice::WorkDirFallback
                 | Notice::Panic

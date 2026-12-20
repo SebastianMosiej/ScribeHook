@@ -439,7 +439,9 @@ pub struct Loaded {
     pub newer: Option<u32>,
     /// The file was not JSON: it was moved here and defaults stand in for it.
     pub moved_aside: Option<PathBuf>,
-    /// A copy of a file with skipped values, kept because the next save drops them.
+    /// A copy of a file with skipped values, kept because the next save drops them: a
+    /// new one, or an identical one an earlier start kept. `None` when it could not be
+    /// made (best effort: the settings are used all the same).
     pub copy: Option<PathBuf>,
 }
 
@@ -501,15 +503,14 @@ pub fn load(path: &Path) -> Result<Settings, SettingsError> {
 
 /// Like [`read`], and keeps what it cannot use: a file that is not JSON is renamed to
 /// `<file name>.corrupt-<YYYYMMDD-HHMMSS>` (UTC, same directory, never deleted) and
-/// defaults stand in for it; a file with skipped values is copied to that name, unless
-/// a newer build wrote it (it is never saved over, so nothing is lost).
+/// defaults stand in for it; a file with skipped values is copied to that name (see
+/// [`keep_copy`]), unless a newer build wrote it (it is never saved over, so nothing is
+/// lost).
 pub fn load_or_recover(path: &Path) -> Result<Loaded, SettingsError> {
     match read(path) {
         Ok(mut loaded) => {
             if !loaded.skipped.is_empty() && loaded.newer.is_none() {
-                let copy = corrupt_name(path);
-                std::fs::copy(path, &copy)?;
-                loaded.copy = Some(copy);
+                loaded.copy = keep_copy(path);
             }
             Ok(loaded)
         }
@@ -523,6 +524,37 @@ pub fn load_or_recover(path: &Path) -> Result<Loaded, SettingsError> {
         }
         Err(e) => Err(e),
     }
+}
+
+/// A copy of `path` under a `.corrupt-` name: the newest one already there when it holds
+/// the same bytes (each start would add one more), else a new one. Best effort: `None`
+/// when it cannot be made, and the settings that were read are used all the same.
+fn keep_copy(path: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(path).ok()?;
+    if let Some(same) = newest_copy(path).filter(|c| std::fs::read(c).is_ok_and(|b| b == bytes)) {
+        return Some(same);
+    }
+    let copy = corrupt_name(path);
+    match std::fs::write(&copy, &bytes) {
+        Ok(()) => Some(copy),
+        Err(e) => {
+            tracing::warn!(kind = ?e.kind(), "settings copy not kept; the settings are used");
+            None
+        }
+    }
+}
+
+/// The newest `<file name>.corrupt-*` next to `path` (the UTC stamp sorts by time).
+fn newest_copy(path: &Path) -> Option<PathBuf> {
+    let mut prefix = path.file_name()?.to_owned();
+    prefix.push(".corrupt-");
+    let prefix = prefix.to_string_lossy().into_owned();
+    std::fs::read_dir(path.parent()?)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
+        .max()
 }
 
 /// `<file name>.corrupt-<YYYYMMDD-HHMMSS>` next to `path`.

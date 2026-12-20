@@ -258,7 +258,9 @@ fn read_settings(path: &Path) -> ReadSettings {
             } else if loaded.moved_aside.is_some() {
                 Some(Notice::SettingsRecovered)
             } else if !loaded.skipped.is_empty() {
-                Some(Notice::SettingsPartlyRead)
+                Some(Notice::SettingsPartlyRead {
+                    copied: loaded.copy.is_some(),
+                })
             } else {
                 None
             };
@@ -1677,7 +1679,7 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, r#"{"autostart":true,"quality":"khz96"}"#).unwrap();
         let r = read_settings(&path);
-        assert_eq!(r.notice, Some(Notice::SettingsPartlyRead));
+        assert_eq!(r.notice, Some(Notice::SettingsPartlyRead { copied: true }));
         assert!(!r.trusted, "a default stands in for a value");
         assert_eq!(r.save_refusal, None);
         assert!(r.settings.autostart, "the rest is read");

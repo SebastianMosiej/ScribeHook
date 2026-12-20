@@ -511,9 +511,13 @@ impl Catalog for En {
                 "Settings restored",
                 "The settings file was damaged; the last backup was used. Check your settings.".into(),
             ),
-            Notice::SettingsPartlyRead => (
+            Notice::SettingsPartlyRead { copied: true } => (
                 "Some settings were not understood",
                 "They keep their defaults, and a copy of the settings file was kept next to it. Check your settings.".into(),
+            ),
+            Notice::SettingsPartlyRead { copied: false } => (
+                "Some settings were not understood",
+                "They keep their defaults. No copy of the settings file could be kept, so saving the settings drops them. Check your settings.".into(),
             ),
             Notice::SettingsNewer => (
                 "Settings from a newer version",
