@@ -103,8 +103,8 @@ h.HTTPServer(('127.0.0.1', $port), H).handle_request()"
      `retrying <id> at <time>`. Start the webhook before the retry time: `delivered <id>`.
    - In either case, press Ctrl+C while `run` waits: it exits cleanly and the job stays
      queued; `dev run` picks it up again. A note that ended `failed` (for example a wrong
-     key, now fixed) is retried by `dev run` (configuration failures) or
-     `dev run --retry-failed`; `run` exits with code 1 while failed jobs remain.
+     key, now fixed) is retried once by the next `dev run` (configuration failures),
+     after that only by `dev run --retry-failed`; `run` exits with code 1 while failed jobs remain.
 10. **Kill during recording.** Start `dev record 20`, kill the process after a few seconds
     (end the task or close the terminal). Then `dev run`. Expected: the interrupted job
     is resumed and delivered (partial audio included).

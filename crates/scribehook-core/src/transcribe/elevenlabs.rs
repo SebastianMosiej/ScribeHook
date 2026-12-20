@@ -194,7 +194,7 @@ impl Transcriber for ElevenLabs {
             return Err(err(ErrorClass::Config, "http client unavailable"));
         };
         // Without a key the service can only refuse, after the whole upload.
-        if self.cfg.api_key.is_empty() {
+        if self.cfg.api_key.trim().is_empty() {
             return Err(err(ErrorClass::Config, "api key missing"));
         }
 

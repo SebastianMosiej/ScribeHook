@@ -233,6 +233,8 @@ fn finish_stage(j: &mut Job) {
     j.next_attempt_at = None;
     j.failure = None;
     j.last_error = None;
+    // A new failure of the next stage may be requeued by a start again.
+    j.requeued_at_start = false;
 }
 
 /// The stage a failed job stopped at; without a recorded error, the one it had reached.
@@ -244,8 +246,10 @@ fn failed_stage(j: &Job) -> Stage {
     }
 }
 
-/// A `Failed/Config` job of a destination among `destinations` that a fix may help: not
-/// one the webhook answered with a redirect (it may have run the note already).
+/// A `Failed/Config` job of a destination among `destinations` (one deleted can only fail
+/// again) that a fix may help. Not one the webhook answered with a redirect: it may have
+/// run the note already (a Google Apps Script web app redirects after it has), so only
+/// a manual Retry sends it again.
 fn is_config_failure_of(j: &Job, destinations: &[DestinationId]) -> bool {
     let redirected = j.last_error.as_ref().is_some_and(StageError::is_redirect);
     j.failure == Some(FailureClass::Config)
@@ -557,22 +561,20 @@ impl Worker {
         }
     }
 
-    /// After a settings save: the `Failed/Config` jobs `fix` may have fixed go back into
-    /// the queue (those that failed at transcription when the transcription changed, those
-    /// that failed at delivery when their destination changed), and when the
-    /// transcription changed, the jobs the transcription service rejected too (an HTTP
-    /// 4xx answer, such as for a wrong language code or model). A save that changed
-    /// neither (a theme, a shortcut) requeues nothing, so a revoked key never re-uploads
-    /// the queue. Rules of [`requeue_config_failures_at_start`] apply as well. The count
-    /// includes jobs whose new state could not be saved yet.
-    ///
-    /// [`requeue_config_failures_at_start`]: Self::requeue_config_failures_at_start
+    /// After a settings save, the failed jobs `fix` may have fixed go back into the queue:
+    /// `Config` failures at transcription when it changed and at delivery when their
+    /// destination changed, and when the transcription changed, the jobs its service
+    /// rejected (an HTTP 4xx, such as for a wrong language code). A save that changed
+    /// neither (a theme) requeues nothing. Returns the count.
     pub fn requeue_after_fix(&mut self, fix: &ConfigFix) -> io::Result<usize> {
         let destinations = self.destination_ids();
         let config = self.requeue(Requeue::SettingsFix, |j| {
             is_config_failure_of(j, &destinations)
                 && match failed_stage(j) {
-                    Stage::Transcription => fix.transcription,
+                    // A destination added back (it was deleted) helps either stage.
+                    Stage::Transcription => {
+                        fix.transcription || fix.destinations.contains(&j.destination_id)
+                    }
                     Stage::Delivery => fix.destinations.contains(&j.destination_id),
                 }
         });
@@ -590,13 +592,9 @@ impl Worker {
         Ok(config + rejected)
     }
 
-    /// At an app start: `Failed/Config` jobs go back into the queue once (the settings may
-    /// have been fixed while the app was closed), but not again at later starts until a
-    /// settings fix or a manual Retry. Those of a deleted destination stay failed:
-    /// retrying them could only fail again. A delivery the webhook answered with a
-    /// redirect stays failed too: the webhook may have run it already (a Google Apps
-    /// Script web app redirects after it has), so only a manual Retry sends it again.
-    /// The count includes jobs whose new state could not be saved yet.
+    /// At an app start, each `Failed/Config` failure goes back into the queue once (the
+    /// settings may have been fixed while the app was closed), not again at later starts.
+    /// Returns the count.
     pub fn requeue_config_failures_at_start(&mut self) -> io::Result<usize> {
         let destinations = self.destination_ids();
         Ok(self.requeue(Requeue::Start, |j| {

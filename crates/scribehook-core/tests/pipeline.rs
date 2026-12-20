@@ -37,7 +37,7 @@ fn dest(s: &str) -> DestinationId {
 }
 
 /// A settings save that changed the transcription (or not) and the destinations `ids`.
-fn fix(transcription: bool, ids: &[&str]) -> ConfigFix {
+fn save_fixing(transcription: bool, ids: &[&str]) -> ConfigFix {
     ConfigFix {
         transcription,
         destinations: ids.iter().map(|s| dest(s)).collect(),
@@ -390,7 +390,7 @@ async fn a_note_the_webhook_redirected_is_not_sent_again_by_itself() {
     w.resume().unwrap();
     w.run_once().await;
     assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
-    assert_eq!(w.requeue_after_fix(&fix(true, &["a"])).unwrap(), 0);
+    assert_eq!(w.requeue_after_fix(&save_fixing(true, &["a"])).unwrap(), 0);
     assert_eq!(w.requeue_config_failures_at_start().unwrap(), 0);
     assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
 }
@@ -480,9 +480,9 @@ async fn config_error_then_requeue_after_settings_fix() {
     hook_status(&env, 200).await;
     // A save that changed something else (a theme, the transcription) leaves it failed.
     assert_eq!(w.requeue_after_fix(&ConfigFix::default()).unwrap(), 0);
-    assert_eq!(w.requeue_after_fix(&fix(true, &["b"])).unwrap(), 0);
+    assert_eq!(w.requeue_after_fix(&save_fixing(true, &["b"])).unwrap(), 0);
     assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
-    assert_eq!(w.requeue_after_fix(&fix(false, &["a"])).unwrap(), 1);
+    assert_eq!(w.requeue_after_fix(&save_fixing(false, &["a"])).unwrap(), 1);
     let j = env.load(job.id).unwrap();
     assert_eq!(j.state, JobState::Transcribed);
     assert_eq!((j.attempts, j.failure, j.last_error), (0, None, None));
@@ -503,7 +503,7 @@ async fn content_error_is_terminal_until_manual_retry() {
     let j = env.load(job.id).unwrap();
     assert_eq!(j.failure, Some(FailureClass::Content));
     assert_eq!(
-        w.requeue_after_fix(&fix(true, &["a"])).unwrap(),
+        w.requeue_after_fix(&save_fixing(true, &["a"])).unwrap(),
         0,
         "content is manual only"
     );
@@ -659,7 +659,7 @@ async fn deleted_destination_fails_config_then_requeues() {
     assert!(j.transcript.is_some());
 
     env.table.set(&dest("a"), &env.hook.uri());
-    assert_eq!(w.requeue_after_fix(&fix(false, &["a"])).unwrap(), 1);
+    assert_eq!(w.requeue_after_fix(&save_fixing(false, &["a"])).unwrap(), 1);
     assert_eq!(w.run_once().await, Some(job.id));
     assert!(env.load(job.id).is_none());
 }
@@ -676,13 +676,17 @@ async fn config_failures_of_a_deleted_destination_are_not_requeued() {
     assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
     // Saves while "a" is gone leave it failed: no retry, no new failure notice.
     w.reconfigure(env.elevenlabs(), Arc::new(Settings::default()));
-    assert_eq!(w.requeue_after_fix(&fix(true, &["a", "b"])).unwrap(), 0);
+    assert_eq!(
+        w.requeue_after_fix(&save_fixing(true, &["a", "b"]))
+            .unwrap(),
+        0
+    );
     assert_eq!(w.requeue_config_failures_at_start().unwrap(), 0);
     assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
     // Once "a" exists again (a restored settings file), it is retried.
     env.table.set(&dest("a"), &env.hook.uri());
     w.reconfigure(env.elevenlabs(), env.settings(false));
-    assert_eq!(w.requeue_after_fix(&fix(false, &["a"])).unwrap(), 1);
+    assert_eq!(w.requeue_after_fix(&save_fixing(false, &["a"])).unwrap(), 1);
 }
 
 #[tokio::test]
@@ -758,7 +762,7 @@ async fn transcription_rejections_requeue_after_a_transcription_settings_change(
     assert_failed(&env.load(unreadable.id).unwrap(), FailureClass::Content);
 
     assert_eq!(w.requeue_after_fix(&ConfigFix::default()).unwrap(), 0);
-    assert_eq!(w.requeue_after_fix(&fix(true, &[])).unwrap(), 1);
+    assert_eq!(w.requeue_after_fix(&save_fixing(true, &[])).unwrap(), 1);
     assert_eq!(env.load(by_stt.id).unwrap().state, JobState::Recorded);
     assert_eq!(env.load(by_hook.id).unwrap().state, JobState::Failed);
     assert_eq!(env.load(unreadable.id).unwrap().state, JobState::Failed);
@@ -918,9 +922,9 @@ async fn reconfigure_uses_new_transcriber_on_requeue() {
     assert_failed(&env.load(job.id).unwrap(), FailureClass::Config);
     let calls = Arc::new(AtomicUsize::new(0));
     w.reconfigure(Counting::new(&calls), env.settings(true));
-    // A new destination does not help a note the transcription refused.
-    assert_eq!(w.requeue_after_fix(&fix(false, &["a"])).unwrap(), 0);
-    assert_eq!(w.requeue_after_fix(&fix(true, &[])).unwrap(), 1);
+    // Another destination's change does not help a note the transcription refused.
+    assert_eq!(w.requeue_after_fix(&save_fixing(false, &["b"])).unwrap(), 0);
+    assert_eq!(w.requeue_after_fix(&save_fixing(true, &[])).unwrap(), 1);
     assert_eq!(w.run_once().await, Some(job.id));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(env.load(job.id).is_none());
