@@ -48,12 +48,13 @@ use crate::runtime::control::{self, ControlDeps, ControlMsg, ControlThread, UiEv
 use crate::runtime::pipeline_host::{HostDeps, MAX_WAIT, PipelineCommand, PipelineHost};
 use crate::runtime::snapshot::{RecPhaseView, UiSnapshot};
 use crate::runtime::test_transcription;
+use crate::save_flow::{Answer, Revalidator, SaveFlow, Step, Waiting};
 use crate::theme::{self, Theme};
 use crate::tray::{self, MenuId, Tray};
 use crate::ui::disk_blocked::{self, DiskBlockedAction};
 use crate::ui::draft::{self, ApplyError};
 use crate::ui::fonts::Fallbacks;
-use crate::ui::main_window::{MainWindow, MoveState, WindowAction, WindowView};
+use crate::ui::main_window::{MainWindow, WindowAction, WindowView};
 use crate::ui::missing_mic::{self, MissingMicAction};
 use crate::ui::quit::{self, QuitAsk};
 use crate::ui::tab_status::StatusAction;
@@ -79,38 +80,8 @@ const THEME_POLL: Duration = Duration::from_secs(1);
 /// change outside the app.
 const VALIDATE_EVERY: Duration = Duration::from_secs(5 * 60);
 
-/// How often a queue move refused during a recording is tried again once the recorder
-/// looks idle (the controller may still be finishing the job).
-const MOVE_RETRY: Duration = Duration::from_secs(1);
 /// How long quitting waits for queued notifications to be shown.
 const NOTIFY_DRAIN: Duration = Duration::from_secs(2);
-/// How often a running queue move is checked (the controller answers without a repaint).
-const MOVE_POLL: Duration = Duration::from_millis(100);
-
-/// A save that moves the queue to a new working folder first (§6.8a): the settings are
-/// written only after the move succeeded.
-enum Relocation {
-    /// The new folder is being checked (a network drive is refused at once; whether it
-    /// is writable is probed off the UI thread).
-    Checking { to: PathBuf, usable: Receiver<bool> },
-    /// The controller thread is moving the queue.
-    Moving {
-        to: PathBuf,
-        reply: Receiver<std::io::Result<()>>,
-    },
-    /// Refused during a recording: tried again once the recorder is idle.
-    AfterRecording { to: PathBuf, next_try: Instant },
-}
-
-impl Relocation {
-    /// What the window shows.
-    fn state(&self) -> MoveState {
-        match self {
-            Relocation::Checking { .. } | Relocation::Moving { .. } => MoveState::Moving,
-            Relocation::AfterRecording { .. } => MoveState::AfterRecording,
-        }
-    }
-}
 
 /// The widget's egui viewport.
 fn widget_id() -> egui::ViewportId {
@@ -510,30 +481,23 @@ struct App {
     settings_path: PathBuf,
     /// Why saving over the settings file is not safe (see `ReadSettings::save_refusal`).
     save_refusal: Option<T>,
-    /// A save waiting for the queue to move.
-    relocation: Option<Relocation>,
-    /// The queue moved but the settings were not written: the window keeps the change
-    /// unsaved until a save succeeds (a Revert then moves the queue back).
-    unsaved_move: bool,
+    /// A save of the draft, with the queue move it may wait for (folder check, move).
+    save: SaveFlow<Receiver<bool>, Receiver<std::io::Result<()>>>,
     /// The missing-microphone window, while open: the connected devices and their groups.
     missing_mic: Option<Dialog<Vec<(DeviceInfo, MicGroup)>>>,
     /// The disk-blocked window, while open: free space and the block value.
     disk_blocked: Option<Dialog<(u64, u64)>>,
     /// The question before quitting, while it is shown.
     quit_ask: Option<QuitAsk>,
-    /// Quit once the running queue move has answered (the controller thread is busy
-    /// with it).
-    quit_after_move: bool,
+
     /// Where the remembered windows are; saved when they stop moving.
     placements: placement::Tracker,
     /// The main window was put at its saved place (its position is tracked from then).
     root_placed: bool,
     /// The tab last seen, to notice a change of tab (saved with the placements).
     last_tab: MainTab,
-    /// The result of the running check of the saved settings.
-    validation: Option<crossbeam_channel::Receiver<Vec<Problem>>>,
-    /// When the saved settings are checked next.
-    next_validation: Instant,
+    /// The periodic check of the saved settings, with the result of the running one.
+    revalidate: Revalidator<Receiver<Vec<Problem>>>,
 }
 
 impl App {
@@ -655,17 +619,15 @@ impl App {
             secrets: s.secrets,
             settings_path: s.settings_path,
             save_refusal: s.save_refusal,
-            relocation: None,
-            unsaved_move: false,
+            save: SaveFlow::default(),
             missing_mic: None,
             disk_blocked: None,
             quit_ask: None,
-            quit_after_move: false,
+
             placements: placement::Tracker::default(),
             root_placed: false,
             last_tab: main_tab,
-            validation: None,
-            next_validation: Instant::now() + VALIDATE_EVERY,
+            revalidate: Revalidator::new(Instant::now(), VALIDATE_EVERY),
             theme_id,
             next_theme_poll: Instant::now() + THEME_POLL,
         };
@@ -766,9 +728,8 @@ impl App {
     /// would be interrupted, otherwise after a question in the main window. A running
     /// transcription test is not work: quitting discards it.
     fn request_quit(&mut self) {
-        if self.move_running() {
+        if self.save.quit_waits() {
             // The window shows the move running; the quit follows its answer.
-            self.quit_after_move = true;
             self.open_main_window(None);
             return;
         }
@@ -777,7 +738,7 @@ impl App {
             .read()
             .map(|s| (s.queue.pending, !s.phase.is_quiet()))
             .unwrap_or_default();
-        let unsaved = self.main.draft.is_dirty() || self.unsaved_move;
+        let unsaved = self.main.draft.is_dirty() || self.save.unsaved_move();
         match quit::ask(pending, recording, unsaved) {
             None => self.quit_now(),
             Some(ask) => {
@@ -812,45 +773,23 @@ impl App {
     /// completes in [`Self::poll_relocation`]); the network-drive ban and a folder that
     /// cannot be written stop it before anything moves.
     fn save_settings(&mut self, ctx: &egui::Context) {
-        if let Some(refusal) = self.save_refusal {
-            self.main.save_error = Some(refusal);
-            return;
-        }
-        if self.relocation.is_some() {
-            return;
-        }
         let to = self.main.draft.settings.effective_work_dir();
-        // Against the folder the queue runs from, not the saved one: they differ after a
-        // startup fallback or a move whose settings were not written.
-        if same_folder(&to, &self.queue_root()) {
-            self.finish_save(ctx);
-            return;
-        }
-        // Checked here as well as by the live validation, whose result may lag the last
-        // edit: a queue must never move to a network drive or an unwritable folder. The
-        // answer is taken in `poll_relocation`.
-        let usable = check_queue_folder(to.clone(), Arc::new(RealFsProbe));
-        self.relocation = Some(Relocation::Checking { to, usable });
-        ctx.request_repaint();
+        let in_place = same_folder(&to, &self.queue_root());
+        let step = self.save.save(self.save_refusal, to, in_place, |to| {
+            check_queue_folder(to.to_path_buf(), Arc::new(RealFsProbe))
+        });
+        self.run_save_step(ctx, step);
     }
 
-    /// The new folder `to` was refused: the save stops, unless it is the saved folder.
-    fn folder_refused(&mut self, ctx: &egui::Context, to: &Path) {
-        if same_folder(to, &self.main.draft.base().effective_work_dir()) {
-            // The saved folder is unusable and unchanged: save the rest, the queue stays
-            // where it runs (the problem list says why).
-            self.finish_save(ctx);
-        } else {
-            self.main.save_error = Some(T::WorkDirRejected);
+    /// Does what the save asks for next.
+    fn run_save_step(&mut self, ctx: &egui::Context, step: Step) {
+        match step {
+            Step::Done => {}
+            Step::PollAfter(after) => ctx.request_repaint_after(after),
+            Step::Write => self.finish_save(ctx),
+            Step::Refuse(text) => self.main.save_error = Some(text),
+            Step::Move(to) => self.start_move(to),
         }
-    }
-
-    /// A move is being checked or run: a quit waits for its answer.
-    fn move_running(&self) -> bool {
-        matches!(
-            self.relocation,
-            Some(Relocation::Checking { .. } | Relocation::Moving { .. })
-        )
     }
 
     /// The folder the queue runs from (the saved one until the pipeline first reports).
@@ -871,55 +810,35 @@ impl App {
         };
         // Fails only once the controller has ended (quitting).
         if self.to_control.send(msg).is_ok() {
-            self.relocation = Some(Relocation::Moving { to, reply: answer });
+            self.save.moving(to, answer);
+        } else {
+            self.save.abandon();
         }
     }
 
-    /// Follows a queue move: saves once it succeeded, waits for the end of a recording
-    /// that refused it, and keeps the draft unsaved when it failed.
+    /// Follows a running save: takes the answer of the folder check or the move, and
+    /// does what the save asks for next.
     fn poll_relocation(&mut self, ctx: &egui::Context) {
-        match self.relocation.take() {
-            None => {}
-            Some(Relocation::Checking { to, usable }) => match usable.try_recv() {
-                Err(TryRecvError::Empty) => {
-                    ctx.request_repaint_after(MOVE_POLL);
-                    self.relocation = Some(Relocation::Checking { to, usable });
-                }
-                Ok(true) => self.start_move(to),
-                Ok(false) | Err(TryRecvError::Disconnected) => self.folder_refused(ctx, &to),
+        let answer = match self.save.waiting() {
+            None => return,
+            Some(Waiting::Check(rx)) => match rx.try_recv() {
+                Ok(usable) => Some(Answer::Usable(usable)),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Answer::Usable(false)),
             },
-            Some(Relocation::Moving { to, reply }) => match reply.try_recv() {
-                Err(TryRecvError::Empty) => {
-                    ctx.request_repaint_after(MOVE_POLL);
-                    self.relocation = Some(Relocation::Moving { to, reply });
-                }
-                Ok(Ok(())) => {
-                    // Until the settings say so, the window shows the move as unsaved.
-                    self.unsaved_move = true;
-                    self.finish_save(ctx);
-                }
-                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ResourceBusy => {
-                    let next_try = Instant::now() + MOVE_RETRY;
-                    self.relocation = Some(Relocation::AfterRecording { to, next_try });
-                }
-                Ok(Err(e)) => {
-                    tracing::warn!(kind = ?e.kind(), "queue not moved; settings not saved");
-                    self.main.save_error = Some(T::MoveFailed);
-                }
-                // The controller has ended: the app is quitting.
-                Err(TryRecvError::Disconnected) => {}
+            Some(Waiting::Move(rx)) => match rx.try_recv() {
+                Ok(moved) => Some(Answer::Moved(moved)),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Answer::Gone),
             },
-            Some(Relocation::AfterRecording { to, next_try }) => {
-                // The controller accepts a move once nothing is recorded.
-                let idle = self.snapshot.read().is_ok_and(|s| s.phase.is_quiet());
-                if idle && Instant::now() >= next_try {
-                    self.start_move(to);
-                } else {
-                    ctx.request_repaint_after(MOVE_RETRY);
-                    self.relocation = Some(Relocation::AfterRecording { to, next_try });
-                }
-            }
-        }
+            Some(Waiting::Recording) => None,
+        };
+        let idle = self.snapshot.read().is_ok_and(|s| s.phase.is_quiet());
+        let saved = self.main.draft.base().effective_work_dir();
+        let step = self
+            .save
+            .on(answer, idle, Instant::now(), |to| same_folder(to, &saved));
+        self.run_save_step(ctx, step);
     }
 
     /// Writes the draft and applies what changed without a restart (§6.6): the
@@ -959,11 +878,10 @@ impl App {
             None => (self.main.problems().to_vec(), true),
         };
         self.main.draft.mark_saved();
-        self.unsaved_move = false;
+        self.save.saved();
         self.main.set_problems(problems.clone());
         // A check started before the save would bring back the old settings' result.
-        self.validation = None;
-        self.next_validation = Instant::now() + VALIDATE_EVERY;
+        self.revalidate.saved(Instant::now());
         if recheck {
             self.start_validation();
         }
@@ -1223,10 +1141,10 @@ impl App {
     /// Checks the saved settings again on a thread of its own (validating reads
     /// Credential Manager and probes folders, which may stall); one check at a time.
     fn start_validation(&mut self) {
-        if self.validation.is_some() {
+        let now = Instant::now();
+        if !self.revalidate.should_start(now, true) {
             return;
         }
-        self.next_validation = Instant::now() + VALIDATE_EVERY;
         let settings = self.main.draft.base().clone();
         let secrets = self.secrets.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -1235,27 +1153,31 @@ impl App {
             .spawn(move || {
                 let _ = tx.send(validate(&settings, secrets.as_ref(), &RealFsProbe));
             });
-        match spawned {
-            Ok(_) => self.validation = Some(rx),
-            Err(e) => tracing::warn!(kind = ?e.kind(), "settings check not started"),
-        }
+        let check = match spawned {
+            Ok(_) => Some(rx),
+            Err(e) => {
+                tracing::warn!(kind = ?e.kind(), "settings check not started");
+                None
+            }
+        };
+        self.revalidate.started(now, check);
     }
 
     /// Starts the periodic check when due, and takes its result once it is there.
     fn poll_validation(&mut self) {
-        if Instant::now() >= self.next_validation {
+        if self.revalidate.should_start(Instant::now(), false) {
             self.start_validation();
         }
-        let Some(rx) = &self.validation else {
+        let Some(rx) = self.revalidate.running() else {
             return;
         };
         match rx.try_recv() {
             Ok(problems) => {
-                self.validation = None;
+                self.revalidate.finished();
                 self.apply_problems(problems);
             }
-            Err(crossbeam_channel::TryRecvError::Empty) => {}
-            Err(crossbeam_channel::TryRecvError::Disconnected) => self.validation = None,
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.revalidate.finished(),
         }
     }
 
@@ -1574,8 +1496,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.on_close();
         }
-        if self.quit_after_move && !self.move_running() {
-            self.quit_after_move = false;
+        if self.save.quit_due() {
             self.request_quit();
         }
         while let Ok(e) = self.ui_events.try_recv() {
@@ -1623,9 +1544,9 @@ impl eframe::App for App {
                 waiting: &waiting,
                 to_control: &self.to_control,
                 owner: self.root_hwnd,
-                moving: self.relocation.as_ref().map(Relocation::state),
+                moving: self.save.state(),
                 jobs: &jobs,
-                unsaved_move: self.unsaved_move,
+                unsaved_move: self.save.unsaved_move(),
                 disk,
                 disk_free,
             },
@@ -1635,11 +1556,7 @@ impl eframe::App for App {
                 let ctx = ui.ctx().clone();
                 self.save_settings(&ctx);
             }
-            Some(WindowAction::CancelMove) => {
-                if matches!(self.relocation, Some(Relocation::AfterRecording { .. })) {
-                    self.relocation = None;
-                }
-            }
+            Some(WindowAction::CancelMove) => self.save.cancel(),
             Some(WindowAction::Status(a)) => self.on_status_action(a),
             None => {}
         }
@@ -1648,9 +1565,7 @@ impl eframe::App for App {
                 Some(true) => {
                     self.quit_ask = None;
                     // A save started a queue move meanwhile: quit once it has answered.
-                    if self.move_running() {
-                        self.quit_after_move = true;
-                    } else {
+                    if !self.save.quit_waits() {
                         self.quit_now();
                     }
                 }

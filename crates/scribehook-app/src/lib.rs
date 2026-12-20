@@ -12,6 +12,7 @@ pub mod instance;
 pub mod notify;
 pub mod panic;
 pub mod runtime;
+pub mod save_flow;
 pub mod theme;
 pub mod tray;
 pub mod ui;
