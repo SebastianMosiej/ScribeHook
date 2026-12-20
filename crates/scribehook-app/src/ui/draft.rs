@@ -39,8 +39,9 @@ impl std::fmt::Debug for SecretField {
 /// Every secret edit of the draft.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SecretEdits {
-    /// The API key of the transcription service the draft names.
-    pub api_key: SecretField,
+    /// API keys, by transcription service: a key stays with the service it was typed
+    /// for, whichever the draft names when it is saved.
+    pub api_keys: BTreeMap<TranscriptionProvider, SecretField>,
     /// Webhook URLs, by destination.
     pub urls: BTreeMap<DestinationId, SecretField>,
     /// Authentication secrets, by destination.
@@ -50,27 +51,29 @@ pub struct SecretEdits {
 impl SecretEdits {
     /// No secret changes.
     pub fn is_empty(&self) -> bool {
-        // Whose key it is does not change whether it changed.
-        self.changes(TranscriptionProvider::default())
-            .next()
-            .is_none()
+        self.changes().next().is_none()
+    }
+
+    /// The edit of `provider`'s API key, for its field.
+    pub fn api_key_mut(&mut self, provider: TranscriptionProvider) -> &mut SecretField {
+        self.api_keys.entry(provider).or_default()
     }
 
     /// The pending change for `key`, if any.
     pub fn get(&self, key: &SecretKey) -> Option<&SecretField> {
         match key {
-            SecretKey::ApiKey(_) => Some(&self.api_key),
+            SecretKey::ApiKey(p) => self.api_keys.get(p),
             SecretKey::DestinationUrl(id) => self.urls.get(id),
             SecretKey::DestinationSecret(id) => self.auth.get(id),
         }
     }
 
-    /// Each changed secret with its store key; the API key is `provider`'s.
-    fn changes(
-        &self,
-        provider: TranscriptionProvider,
-    ) -> impl Iterator<Item = (SecretKey, &SecretField)> {
-        let api = std::iter::once((SecretKey::ApiKey(provider), &self.api_key));
+    /// Each changed secret with its store key.
+    fn changes(&self) -> impl Iterator<Item = (SecretKey, &SecretField)> {
+        let api = self
+            .api_keys
+            .iter()
+            .map(|(p, f)| (SecretKey::ApiKey(*p), f));
         let urls = self
             .urls
             .iter()
@@ -213,14 +216,13 @@ pub fn apply(draft: &Draft, store: &dyn SecretStore, path: &Path) -> Result<Appl
         SecretField::Clear => true,
         SecretField::Unchanged => false,
     };
-    let provider = draft.settings.transcription.provider;
-    for (key, field) in draft.secrets.changes(provider).filter(|(_, f)| !removes(f)) {
+    for (key, field) in draft.secrets.changes().filter(|(_, f)| !removes(f)) {
         if let SecretField::Set(v) = field {
             store.put(&key, v).map_err(ApplyError::Secret)?;
         }
     }
     settings::save(path, &draft.settings).map_err(ApplyError::Settings)?;
-    for (key, _) in draft.secrets.changes(provider).filter(|(_, f)| removes(f)) {
+    for (key, _) in draft.secrets.changes().filter(|(_, f)| removes(f)) {
         store.delete(&key).map_err(ApplyError::Cleanup)?;
     }
     Ok(changes(draft))
@@ -229,16 +231,18 @@ pub fn apply(draft: &Draft, store: &dyn SecretStore, path: &Path) -> Result<Appl
 /// What the draft would change compared with what is saved.
 pub fn changes(draft: &Draft) -> Applied {
     let (old, new, secrets) = (&draft.base, &draft.settings, &draft.secrets);
-    let destination_secrets = secrets
-        .changes(new.transcription.provider)
-        .any(|(k, _)| !matches!(k, SecretKey::ApiKey(_)));
+    let (api_keys, destination_secrets) =
+        secrets.changes().fold((false, false), |(a, d), (k, _)| {
+            let key = matches!(k, SecretKey::ApiKey(_));
+            (a || key, d || !key)
+        });
     Applied {
         hotkey: old.hotkey != new.hotkey,
         language: old.ui_language != new.ui_language,
         microphones: old.microphones != new.microphones,
         transcription: old.transcription != new.transcription
             || old.source != new.source
-            || secrets.api_key != SecretField::Unchanged,
+            || api_keys,
         destinations: old.destinations != new.destinations
             || old.active_destination != new.active_destination
             || destination_secrets,
@@ -405,7 +409,7 @@ mod tests {
         d.revert();
         assert!(!d.is_dirty());
         assert_eq!(d.settings, Settings::default());
-        d.secrets.api_key = set("k");
+        *d.secrets.api_key_mut(TranscriptionProvider::ElevenLabs) = set("k");
         assert!(d.is_dirty(), "a secret edit alone is a change");
         d.revert();
         assert!(!d.is_dirty());
@@ -422,7 +426,7 @@ mod tests {
             .unwrap();
         let mut d = Draft::new(Settings::default());
         d.settings.hotkey = "Ctrl+Alt+F9".into();
-        d.secrets.api_key = set("key-1");
+        *d.secrets.api_key_mut(TranscriptionProvider::ElevenLabs) = set("key-1");
         d.secrets
             .urls
             .insert(id(), set("https://example.invalid/hook"));
@@ -477,7 +481,7 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         let mut d = Draft::new(Settings::default());
         d.settings.hotkey = "Ctrl+Alt+F9".into();
-        d.secrets.api_key = set("key-1");
+        *d.secrets.api_key_mut(TranscriptionProvider::ElevenLabs) = set("key-1");
         assert!(matches!(
             apply(&d, &BrokenStore, &path),
             Err(ApplyError::Secret(_))
@@ -521,7 +525,7 @@ mod tests {
             }
         );
         let mut d = Draft::new(Settings::default());
-        d.secrets.api_key = set("k");
+        *d.secrets.api_key_mut(TranscriptionProvider::ElevenLabs) = set("k");
         d.secrets
             .urls
             .insert(id(), set("https://example.invalid/hook"));
@@ -587,7 +591,7 @@ mod tests {
             .put(&SecretKey::ApiKey(TranscriptionProvider::ElevenLabs), "old")
             .unwrap();
         let mut d = Draft::new(Settings::default());
-        d.secrets.api_key = set("");
+        *d.secrets.api_key_mut(TranscriptionProvider::ElevenLabs) = set("");
         apply(&d, &store, &dir.path().join("settings.json")).unwrap();
         assert_eq!(
             store
@@ -604,7 +608,7 @@ mod tests {
         store.put(&SecretKey::DestinationSecret(id()), "s").unwrap();
         let mut d = Draft::new(Settings::default());
         d.secrets.auth.insert(id(), SecretField::Clear);
-        d.secrets.api_key = set("new");
+        *d.secrets.api_key_mut(TranscriptionProvider::ElevenLabs) = set("new");
         // A directory cannot be written as the settings file.
         let r = apply(&d, &store, dir.path());
         assert!(matches!(r, Err(ApplyError::Settings(_))), "{r:?}");

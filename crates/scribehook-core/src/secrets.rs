@@ -17,7 +17,6 @@ pub const SERVICE: &str = "ScribeHook";
 pub const DEV_SERVICE: &str = "ScribeHook-dev";
 
 /// CLI name of [`SecretKey::ApiKey`] of ElevenLabs.
-const NAME_API_KEY: &str = "elevenlabs-api-key";
 /// CLI name of [`SecretKey::DestinationUrl`].
 const NAME_DESTINATION_URL: &str = "destination-url";
 /// CLI name of [`SecretKey::DestinationSecret`].
@@ -45,13 +44,10 @@ pub enum SecretKey {
 type KeyBuilder = fn(Option<&DestinationId>) -> Option<SecretKey>;
 
 impl SecretKey {
-    /// THE table of command-line secret names: name and the builder that turns an optional
-    /// destination id into the key (`None` when the id does not fit the name).
-    const NAMES: [(&'static str, KeyBuilder); 3] = [
-        (NAME_API_KEY, |id| {
-            id.is_none()
-                .then_some(SecretKey::ApiKey(TranscriptionProvider::ElevenLabs))
-        }),
+    /// THE table of the destination secrets' command-line names: name and the builder
+    /// that turns the destination id into the key (`None` without one). An API key's
+    /// name is its service's ([`TranscriptionProvider::key_cli_name`]).
+    const NAMES: [(&'static str, KeyBuilder); 2] = [
         (NAME_DESTINATION_URL, |id| {
             id.cloned().map(SecretKey::DestinationUrl)
         }),
@@ -62,12 +58,24 @@ impl SecretKey {
 
     /// Every command-line secret name.
     pub fn names() -> impl Iterator<Item = &'static str> {
-        Self::NAMES.iter().map(|(n, _)| *n)
+        let keys = TranscriptionProvider::ALL
+            .into_iter()
+            .map(|p| p.key_cli_name());
+        keys.chain(Self::NAMES.iter().map(|(n, _)| *n))
     }
 
     /// The key for a command-line `name`; destination secrets need `id`, the API key
     /// takes none.
     pub fn from_name(name: &str, id: Option<&DestinationId>) -> Result<Self, SecretNameError> {
+        if let Some(p) = TranscriptionProvider::ALL
+            .into_iter()
+            .find(|p| p.key_cli_name() == name)
+        {
+            return match id {
+                None => Ok(SecretKey::ApiKey(p)),
+                Some(_) => Err(SecretNameError::UnexpectedDestination),
+            };
+        }
         let (_, build) = Self::NAMES
             .iter()
             .find(|(n, _)| *n == name)
@@ -82,7 +90,7 @@ impl SecretKey {
     /// The command-line name of this key (inverse of [`from_name`](Self::from_name)).
     pub fn name(&self) -> &'static str {
         match self {
-            SecretKey::ApiKey(TranscriptionProvider::ElevenLabs) => NAME_API_KEY,
+            SecretKey::ApiKey(p) => p.key_cli_name(),
             SecretKey::DestinationUrl(_) => NAME_DESTINATION_URL,
             SecretKey::DestinationSecret(_) => NAME_DESTINATION_SECRET,
         }
@@ -91,9 +99,7 @@ impl SecretKey {
     /// Credential account name.
     pub fn account(&self) -> String {
         match self {
-            // The name the key had before other services were possible: kept, so a
-            // stored key stays found.
-            SecretKey::ApiKey(TranscriptionProvider::ElevenLabs) => "elevenlabs_api_key".to_owned(),
+            SecretKey::ApiKey(p) => p.key_account().to_owned(),
             SecretKey::DestinationUrl(id) => format!("destination:{}:url", id.as_str()),
             SecretKey::DestinationSecret(id) => format!("destination:{}:secret", id.as_str()),
         }

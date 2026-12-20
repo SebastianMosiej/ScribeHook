@@ -145,8 +145,10 @@ impl TranscriptionTab {
             .num_columns(2)
             .show(ui, |ui| {
                 ui.label(i18n::t(lang, T::ApiKeyLabel));
-                let has_key = stored.has(&SecretKey::ApiKey(draft.settings.transcription.provider));
-                secret_field(ui, "api_key", &mut draft.secrets.api_key, has_key, lang);
+                let provider = draft.settings.transcription.provider;
+                let has_key = stored.has(&SecretKey::ApiKey(provider));
+                let field = draft.secrets.api_key_mut(provider);
+                secret_field(ui, "api_key", field, has_key, lang);
                 ui.end_row();
 
                 let s = &mut draft.settings;

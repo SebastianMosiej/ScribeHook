@@ -113,15 +113,36 @@ impl ArchiveSettings {
     }
 }
 
-/// A speech-to-text service. A new one is a variant here, an arm in
-/// [`crate::transcribe::build_transcriber`] and its secret's names in
-/// [`crate::secrets::SecretKey`].
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// A speech-to-text service. A new one is a variant here (in [`Self::ALL`] and the
+/// names of its API key below) and an arm in [`crate::transcribe::build_transcriber`].
+#[derive(
+    Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default,
+)]
 pub enum TranscriptionProvider {
     /// ElevenLabs Scribe.
     #[default]
     #[serde(rename = "elevenlabs")]
     ElevenLabs,
+}
+
+impl TranscriptionProvider {
+    /// Every service.
+    pub const ALL: [Self; 1] = [Self::ElevenLabs];
+
+    /// The command-line name of the service's API key.
+    pub fn key_cli_name(self) -> &'static str {
+        match self {
+            Self::ElevenLabs => "elevenlabs-api-key",
+        }
+    }
+
+    /// The Credential Manager account of the service's API key. ElevenLabs keeps the
+    /// name its key had before other services were possible, so a stored key stays found.
+    pub fn key_account(self) -> &'static str {
+        match self {
+            Self::ElevenLabs => "elevenlabs_api_key",
+        }
+    }
 }
 
 /// The speech-to-text service and how to use it. The fields mean the same for every
