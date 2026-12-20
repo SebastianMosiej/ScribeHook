@@ -468,17 +468,40 @@ impl Catalog for Pl {
     fn notice(&self, n: &Notice) -> (String, String) {
         let (title, body): (&str, String) = match n {
             Notice::Delivered => ("Notatka dostarczona", "Notatka dotarła do celu.".into()),
-            Notice::Failed(class) => (
+            Notice::Failed { class, n: 1 } => (
                 "Notatka nie została dostarczona",
                 format!(
                     "{}. Nagranie zostaje zachowane; szczegóły w zakładce Stan.",
                     self.failure(*class)
                 ),
             ),
-            Notice::ArchiveFailed => (
+            Notice::Failed { class, n } => {
+                let notes = match plural(*n) {
+                    Plural::One | Plural::Few => "notatki",
+                    Plural::Many => "notatek",
+                };
+                (
+                    "Notatki nie zostały dostarczone",
+                    format!(
+                        "{n} {notes}: {}. Nagrania zostają zachowane; szczegóły w zakładce Stan.",
+                        self.failure(*class)
+                    ),
+                )
+            }
+            Notice::ArchiveFailed { n: 1 } => (
                 "Notatka nie trafiła do archiwum",
                 "Notatka została dostarczona, ale nie trafiła do archiwum. Zostaje w folderze roboczym; kolejna próba nastąpi później.".into(),
             ),
+            Notice::ArchiveFailed { n } => {
+                let what = match plural(*n) {
+                    Plural::One | Plural::Few => "notatki zostały dostarczone, ale nie trafiły",
+                    Plural::Many => "notatek zostało dostarczonych, ale nie trafiło",
+                };
+                (
+                    "Notatki nie trafiły do archiwum",
+                    format!("{n} {what} do archiwum. Zostają w folderze roboczym; kolejna próba nastąpi później."),
+                )
+            }
             Notice::DeviceLost => (
                 "Odłączono mikrofon",
                 "Nagrywanie zostało zatrzymane. Nagrany fragment zostaje zachowany i zostanie wysłany.".into(),

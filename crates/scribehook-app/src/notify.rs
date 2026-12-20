@@ -4,9 +4,9 @@
 //! A notice never carries note content: no transcript, no file path, no job id.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use scribehook_core::archive;
 use scribehook_core::audio::AudioError;
 use scribehook_core::jobs::FailureClass;
@@ -25,10 +25,10 @@ const NOTIFY_THREAD: &str = "notify";
 pub enum Notice {
     /// A note reached its destination (shown only with `notify_on_success`).
     Delivered,
-    /// A note stopped and waits for the user.
-    Failed(FailureClass),
-    /// A note was delivered but could not be archived; it is tried again later.
-    ArchiveFailed,
+    /// `n` notes stopped for the same reason and wait for the user.
+    Failed { class: FailureClass, n: usize },
+    /// `n` notes were delivered but could not be archived; they are tried again later.
+    ArchiveFailed { n: usize },
     /// The microphone disappeared while recording; what was recorded is queued.
     DeviceLost,
     /// The recording limit stopped a recording; it is queued.
@@ -90,8 +90,8 @@ impl Notice {
     pub fn name(&self) -> &'static str {
         match self {
             Notice::Delivered => "Delivered",
-            Notice::Failed(_) => "Failed",
-            Notice::ArchiveFailed => "ArchiveFailed",
+            Notice::Failed { .. } => "Failed",
+            Notice::ArchiveFailed { .. } => "ArchiveFailed",
             Notice::DeviceLost => "DeviceLost",
             Notice::LimitReached => "LimitReached",
             Notice::DiskBlockedStopped => "DiskBlockedStopped",
@@ -116,8 +116,11 @@ impl Notice {
     pub fn from_worker(ev: &WorkerEvent) -> Option<Notice> {
         match ev {
             WorkerEvent::Delivered { .. } => Some(Notice::Delivered),
-            WorkerEvent::Failed { class, .. } => Some(Notice::Failed(*class)),
-            WorkerEvent::ArchiveError { .. } => Some(Notice::ArchiveFailed),
+            WorkerEvent::Failed { class, .. } => Some(Notice::Failed {
+                class: *class,
+                n: 1,
+            }),
+            WorkerEvent::ArchiveError { .. } => Some(Notice::ArchiveFailed { n: 1 }),
             WorkerEvent::Retrying { .. } | WorkerEvent::QueueChanged { .. } => None,
         }
     }
@@ -140,6 +143,10 @@ pub fn start_notice(window_shown: bool, s: &Settings) -> Option<Notice> {
 pub fn should_show(n: &Notice, notify_on_success: bool) -> bool {
     *n != Notice::Delivered || notify_on_success
 }
+
+/// How long a failure notice is held for others of its kind, to be shown as one: a
+/// shared cause (a rejected key, an archive gone offline) fails many notes at once.
+const GROUP_FOR: Duration = Duration::from_secs(3);
 
 /// One notice to show.
 struct Request {
@@ -192,7 +199,57 @@ impl Notifier {
     }
 }
 
+/// Failure notices held for [`GROUP_FOR`], one per kind (a failure class, or the
+/// archive), each counting the notes it stands for.
+#[derive(Default)]
+struct Groups {
+    /// Each held notice with when it is shown, in the order they came.
+    held: Vec<(Request, Instant)>,
+}
+
+impl Groups {
+    /// Holds `r` when it is a failure notice, counted into one of its kind already held;
+    /// any other notice is given back, to be shown now.
+    fn add(&mut self, r: Request, now: Instant) -> Option<Request> {
+        let more = match r.notice {
+            Notice::Failed { n, .. } | Notice::ArchiveFailed { n } => n,
+            _ => return Some(r),
+        };
+        let same = |held: &Notice| match (held, &r.notice) {
+            (Notice::Failed { class: a, .. }, Notice::Failed { class: b, .. }) => a == b,
+            (Notice::ArchiveFailed { .. }, Notice::ArchiveFailed { .. }) => true,
+            _ => false,
+        };
+        match self.held.iter_mut().find(|(h, _)| same(&h.notice)) {
+            Some((h, _)) => {
+                if let Notice::Failed { n, .. } | Notice::ArchiveFailed { n } = &mut h.notice {
+                    *n += more;
+                }
+                // The language of the latest, as for any notice shown now.
+                h.lang = r.lang;
+            }
+            None => self.held.push((r, now + GROUP_FOR)),
+        }
+        None
+    }
+
+    /// When the next held notice is due.
+    fn deadline(&self) -> Option<Instant> {
+        self.held.iter().map(|(_, due)| *due).min()
+    }
+
+    /// The held notices due at `now`, or all of them with `None`.
+    fn take_due(&mut self, now: Option<Instant>) -> Vec<Request> {
+        let (due, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|(_, due)| now.is_none_or(|now| *due <= now));
+        self.held = kept;
+        due.into_iter().map(|(r, _)| r).collect()
+    }
+}
+
 /// The notifier thread: toasts until one fails, tray balloons from then on (logged once).
+/// Failure notices are grouped (see [`Groups`]); the rest are shown as they come.
 fn run(requests: &Receiver<Request>, balloon: Option<BalloonTarget>) {
     toast::init_winrt();
     tracing::info!(balloon_fallback = balloon.is_some(), "notifier started");
@@ -206,28 +263,53 @@ fn run(requests: &Receiver<Request>, balloon: Option<BalloonTarget>) {
             false
         }
     };
-    for Request {
+    let mut groups = Groups::default();
+    loop {
+        let next = match groups.deadline() {
+            Some(due) => match requests.recv_deadline(due) {
+                Ok(r) => Some(r),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => match requests.recv() {
+                Ok(r) => Some(r),
+                Err(_) => break,
+            },
+        };
+        let now = Instant::now();
+        let shown_now = next.and_then(|r| groups.add(r, now));
+        for r in shown_now.into_iter().chain(groups.take_due(Some(now))) {
+            show(r, &mut toasts, balloon);
+        }
+    }
+    // The app is ending: what is held is shown at once.
+    for r in groups.take_due(None) {
+        show(r, &mut toasts, balloon);
+    }
+}
+
+/// Shows one notice: a toast while they work, a tray balloon once one failed.
+fn show(r: Request, toasts: &mut bool, balloon: Option<BalloonTarget>) {
+    let Request {
         mut notice,
         lang,
         archive_root,
-    } in requests
-    {
-        let open_archive = match (&mut notice, &archive_root) {
-            (Notice::DiskLow { archive_bytes }, Some(root)) => {
-                // A missing archive holds nothing; an unreadable one is left out.
-                *archive_bytes = archive::total_bytes(root).unwrap_or(0);
-                Some(toast::file_uri(root))
-            }
-            _ => None,
-        };
-        let (title, body) = render(lang, &notice);
-        let button = open_archive
-            .as_deref()
-            .map(|uri| (i18n::t(lang, T::OpenArchive), uri));
-        if let Some(e) = toast::show_notice(&title, &body, button, toasts, balloon) {
-            tracing::warn!(code = e.code().0, "toast failed; using tray balloons");
-            toasts = false;
+    } = r;
+    let open_archive = match (&mut notice, &archive_root) {
+        (Notice::DiskLow { archive_bytes }, Some(root)) => {
+            // A missing archive holds nothing; an unreadable one is left out.
+            *archive_bytes = archive::total_bytes(root).unwrap_or(0);
+            Some(toast::file_uri(root))
         }
+        _ => None,
+    };
+    let (title, body) = render(lang, &notice);
+    let button = open_archive
+        .as_deref()
+        .map(|uri| (i18n::t(lang, T::OpenArchive), uri));
+    if let Some(e) = toast::show_notice(&title, &body, button, *toasts, balloon) {
+        tracing::warn!(code = e.code().0, "toast failed; using tray balloons");
+        *toasts = false;
     }
 }
 
@@ -237,15 +319,98 @@ mod tests {
     use chrono::Utc;
     use scribehook_core::jobs::JobId;
 
+    fn request(notice: Notice) -> Request {
+        Request {
+            notice,
+            lang: Lang::En,
+            archive_root: None,
+        }
+    }
+
+    fn notices(rs: Vec<Request>) -> Vec<Notice> {
+        rs.into_iter().map(|r| r.notice).collect()
+    }
+
+    #[test]
+    fn failures_of_one_kind_are_shown_as_one_counted_notice_and_others_at_once() {
+        let t = Instant::now();
+        let failed = |class| Notice::Failed { class, n: 1 };
+        let mut g = Groups::default();
+        assert!(g.add(request(failed(FailureClass::Config)), t).is_none());
+        assert!(g.add(request(Notice::ArchiveFailed { n: 1 }), t).is_none());
+        assert!(g.add(request(failed(FailureClass::Content)), t).is_none());
+        let later = t + Duration::from_secs(1);
+        assert!(
+            g.add(request(failed(FailureClass::Config)), later)
+                .is_none()
+        );
+        assert!(
+            g.add(request(failed(FailureClass::Config)), later)
+                .is_none()
+        );
+        assert!(
+            g.add(request(Notice::ArchiveFailed { n: 1 }), later)
+                .is_none()
+        );
+        // Anything else is not held.
+        let now = g.add(request(Notice::Panic), later).map(|r| r.notice);
+        assert_eq!(now, Some(Notice::Panic));
+
+        assert_eq!(g.deadline(), Some(t + GROUP_FOR));
+        assert!(g.take_due(Some(t + GROUP_FOR / 2)).is_empty());
+        assert_eq!(
+            notices(g.take_due(Some(t + GROUP_FOR))),
+            vec![
+                Notice::Failed {
+                    class: FailureClass::Config,
+                    n: 3
+                },
+                Notice::ArchiveFailed { n: 2 },
+                failed(FailureClass::Content),
+            ]
+        );
+        assert_eq!(g.deadline(), None);
+    }
+
+    #[test]
+    fn held_failures_are_all_shown_when_the_app_ends() {
+        let t = Instant::now();
+        let mut g = Groups::default();
+        g.add(request(Notice::ArchiveFailed { n: 1 }), t);
+        assert_eq!(
+            notices(g.take_due(None)),
+            vec![Notice::ArchiveFailed { n: 1 }]
+        );
+    }
+
     /// One of every notice; the match makes a new variant fail to compile until it is
     /// listed here.
     fn every_notice() -> Vec<Notice> {
         let all = vec![
             Notice::Delivered,
-            Notice::Failed(FailureClass::Config),
-            Notice::Failed(FailureClass::Content),
-            Notice::Failed(FailureClass::Exhausted),
-            Notice::ArchiveFailed,
+            Notice::Failed {
+                class: FailureClass::Config,
+                n: 1,
+            },
+            Notice::Failed {
+                class: FailureClass::Content,
+                n: 1,
+            },
+            Notice::Failed {
+                class: FailureClass::Exhausted,
+                n: 1,
+            },
+            Notice::Failed {
+                class: FailureClass::Config,
+                n: 3,
+            },
+            Notice::Failed {
+                class: FailureClass::Content,
+                n: 5,
+            },
+            Notice::ArchiveFailed { n: 1 },
+            Notice::ArchiveFailed { n: 2 },
+            Notice::ArchiveFailed { n: 12 },
             Notice::DeviceLost,
             Notice::LimitReached,
             Notice::DiskBlockedStopped,
@@ -272,8 +437,8 @@ mod tests {
         for n in &all {
             match n {
                 Notice::Delivered
-                | Notice::Failed(_)
-                | Notice::ArchiveFailed
+                | Notice::Failed { .. }
+                | Notice::ArchiveFailed { .. }
                 | Notice::DeviceLost
                 | Notice::LimitReached
                 | Notice::DiskBlockedStopped

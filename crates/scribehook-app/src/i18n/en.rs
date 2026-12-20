@@ -434,16 +434,27 @@ impl Catalog for En {
     fn notice(&self, n: &Notice) -> (String, String) {
         let (title, body): (&str, String) = match n {
             Notice::Delivered => ("Note delivered", "The note reached its destination.".into()),
-            Notice::Failed(class) => (
+            Notice::Failed { class, n: 1 } => (
                 "Note not delivered",
                 format!(
                     "{}. The recording is kept; see the Status tab.",
                     self.failure(*class)
                 ),
             ),
-            Notice::ArchiveFailed => (
+            Notice::Failed { class, n } => (
+                "Notes not delivered",
+                format!(
+                    "{n} notes: {}. The recordings are kept; see the Status tab.",
+                    self.failure(*class)
+                ),
+            ),
+            Notice::ArchiveFailed { n: 1 } => (
                 "Note not archived",
                 "The note was delivered but could not be archived. It stays in the working folder and is tried again later.".into(),
+            ),
+            Notice::ArchiveFailed { n } => (
+                "Notes not archived",
+                format!("{n} notes were delivered but could not be archived. They stay in the working folder and are tried again later."),
             ),
             Notice::DeviceLost => (
                 "Microphone disconnected",
