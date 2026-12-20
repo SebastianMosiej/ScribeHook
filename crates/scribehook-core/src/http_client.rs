@@ -199,8 +199,8 @@ fn registry_value(key: &HSTRING, name: &str) -> Vec<u8> {
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-// A delivery's wait must outlast connecting, see `destination::TIMEOUT_SECS_RANGE`.
-const _: () = assert!(*crate::destination::TIMEOUT_SECS_RANGE.start() > CONNECT_TIMEOUT.as_secs());
+// A delivery's wait must outlast connecting, see `limits::TIMEOUT_SECS`.
+const _: () = assert!(*crate::limits::TIMEOUT_SECS.start() > CONNECT_TIMEOUT.as_secs());
 
 /// Quiet time on a connection before the first keepalive probe.
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(60);

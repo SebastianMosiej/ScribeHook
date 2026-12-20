@@ -290,7 +290,7 @@ impl Catalog for En {
             Problem::NoPreferredMicrophone => "No preferred microphone is set.".into(),
             Problem::MaxRecordingOutOfRange => {
                 let r = scribehook_core::limits::RECORDING_MINUTES;
-                format!("The maximum recording length is not between {} and {} minutes.", r.start(), r.end())
+                format!("The maximum recording length must be between {} and {} minutes.", r.start(), r.end())
             }
             Problem::WorkDirNotWritable => "The work folder is not writable.".into(),
             Problem::WorkDirNetwork => "The work folder is on a network drive.".into(),

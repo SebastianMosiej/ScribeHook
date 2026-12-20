@@ -372,10 +372,10 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// How long a stage is retried, held to [`crate::retry::GIVE_UP_HOURS_RANGE`] (an
+    /// How long a stage is retried, held to [`crate::limits::GIVE_UP_HOURS`] (an
     /// edited file cannot give up at once or never).
     pub fn give_up_after(&self) -> std::time::Duration {
-        let range = crate::retry::GIVE_UP_HOURS_RANGE;
+        let range = crate::limits::GIVE_UP_HOURS;
         let hours = self.give_up_after_hours.clamp(*range.start(), *range.end());
         std::time::Duration::from_secs(u64::from(hours) * 3600)
     }

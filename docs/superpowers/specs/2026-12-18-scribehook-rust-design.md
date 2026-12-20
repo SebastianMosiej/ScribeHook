@@ -107,7 +107,7 @@ The `Transcriber` and `Sink` traits are extension points for future features (lo
 - **Resampling from the device's native rate (e.g. 48 kHz) must use `rubato` with an anti-aliasing filter** (sinc / FFT resampler). Naive decimation is not allowed – aliasing degrades transcription. When the quality equals the device rate, resampling is skipped. Downmix to mono: channel average.
 - **16-bit WAV written incrementally to disk during recording** (`hound`) – an application crash does not lose the recording; the WAV stays playable.
 - **No FLAC encoding** (user decision): fewer components and error paths. At 16 kHz only the samples from the WAV file's `data` chunk are sent (offset read from the header, not hard-coded as 44 B).
-- Recording length limit: configurable (default 30 min), after which it automatically stops and sends.
+- Recording length limit: configurable (default 30 min, 1–240 min; every numeric setting's range lives in one table in the core, `limits`, which builds the fields and checks a hand-edited file), after which it automatically stops and sends.
 - Microphone disconnected mid-recording: stop, keep what was recorded, the job goes to the queue, notification.
 
 ### 6.2 Queue and retries (the heart of stability)

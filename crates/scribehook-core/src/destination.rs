@@ -1,20 +1,11 @@
 //! Destination profiles: a webhook platform is data (a kind plus one preset row), not a code path.
 
-use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 /// How long a delivery waits for the webhook's answer unless the destination says.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
-/// The waits a destination may set: a workflow that answers only when it finishes (n8n
-/// "when last node finishes", a Make webhook response after an LLM step) can need minutes.
-/// At least 20 s, longer than the 15 s connect timeout: a shorter wait could run out
-/// while still connecting, and that is told apart from a note that was sent only by the
-/// connect timeout firing first.
-/// (Also in [`crate::limits`], with the other settings' ranges.)
-pub const TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 20..=600;
-
 fn default_timeout_secs() -> u64 {
     DEFAULT_TIMEOUT_SECS
 }
@@ -135,7 +126,7 @@ pub struct Destination {
     pub name: String,
     pub payload_format: PayloadFormat,
     pub auth: AuthMode,
-    /// Seconds to wait for the webhook's answer (kept in [`TIMEOUT_SECS_RANGE`] when used).
+    /// Seconds to wait for the webhook's answer (kept in [`crate::limits::TIMEOUT_SECS`] when used).
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
     /// Follow a redirect the webhook answers with (a Google Apps Script web app runs the
@@ -251,7 +242,7 @@ impl Destination {
 
     /// How long a delivery waits for the answer.
     pub fn timeout(&self) -> Duration {
-        let (low, high) = TIMEOUT_SECS_RANGE.into_inner();
+        let (low, high) = crate::limits::TIMEOUT_SECS.into_inner();
         Duration::from_secs(self.timeout_secs.clamp(low, high))
     }
 }

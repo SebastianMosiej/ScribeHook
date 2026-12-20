@@ -1,4 +1,5 @@
 use scribehook_core::destination::*;
+use scribehook_core::limits;
 use scribehook_core::secrets::SecretKey;
 use scribehook_core::settings::{Settings, load};
 
@@ -73,11 +74,14 @@ fn a_destination_waits_30_seconds_unless_told_and_within_its_range() {
     assert_eq!(d.timeout().as_secs(), 30);
     d.timeout_secs = 300;
     assert_eq!(d.timeout().as_secs(), 300);
-    assert!(*TIMEOUT_SECS_RANGE.start() >= 20, "longer than connecting");
+    assert!(
+        *limits::TIMEOUT_SECS.start() >= 20,
+        "longer than connecting"
+    );
     d.timeout_secs = 0;
-    assert_eq!(d.timeout().as_secs(), *TIMEOUT_SECS_RANGE.start());
+    assert_eq!(d.timeout().as_secs(), *limits::TIMEOUT_SECS.start());
     d.timeout_secs = 100_000;
-    assert_eq!(d.timeout().as_secs(), *TIMEOUT_SECS_RANGE.end());
+    assert_eq!(d.timeout().as_secs(), *limits::TIMEOUT_SECS.end());
 }
 
 #[test]

@@ -40,9 +40,6 @@ fn theme_picker(ui: &mut egui::Ui, id: &str, value: &mut ThemeId) {
         });
 }
 
-/// The longest reminder delay the field offers, in days.
-const MAX_REMINDER_DAYS: u32 = 365;
-
 /// The tab's state: whether the next key press becomes the shortcut.
 #[derive(Default)]
 pub struct GeneralTab {
@@ -138,7 +135,8 @@ impl GeneralTab {
 
                 ui.label(i18n::t(lang, T::FailedReminder));
                 ui.add(
-                    egui::DragValue::new(&mut s.failed_reminder_days).range(1..=MAX_REMINDER_DAYS),
+                    egui::DragValue::new(&mut s.failed_reminder_days)
+                        .range(scribehook_core::limits::REMINDER_DAYS),
                 );
                 ui.end_row();
 

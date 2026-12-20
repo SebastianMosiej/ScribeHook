@@ -312,7 +312,7 @@ impl Catalog for Pl {
             Problem::NoPreferredMicrophone => "Nie ustawiono preferowanego mikrofonu.".into(),
             Problem::MaxRecordingOutOfRange => {
                 let r = scribehook_core::limits::RECORDING_MINUTES;
-                format!("Maksymalna długość nagrania nie mieści się między {} a {} minut.", r.start(), r.end())
+                format!("Maksymalna długość nagrania musi mieścić się w zakresie od {} do {} minut.", r.start(), r.end())
             }
             Problem::WorkDirNotWritable => "Brak prawa zapisu do folderu roboczego.".into(),
             Problem::WorkDirNetwork => "Folder roboczy jest na dysku sieciowym.".into(),
