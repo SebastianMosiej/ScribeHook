@@ -7,6 +7,7 @@ use async_trait::async_trait;
 
 use crate::destination::{AuthMode, Destination, DestinationId, DestinationKind};
 use crate::errors::{Stage, StageError};
+use crate::http_client::HttpContext;
 use chrono::{DateTime, FixedOffset};
 
 use crate::payload::{Payload, test_payload};
@@ -15,6 +16,7 @@ use crate::settings;
 
 mod http;
 
+pub(crate) use http::redirect_policy;
 pub use http::{HttpOptions, HttpSink};
 use http::{config_err, validate_auth};
 
@@ -36,8 +38,13 @@ pub trait SinkResolver: Send + Sync {
 }
 
 /// THE factory: builds the sink for a destination from its settings entry and its
-/// Credential Manager secrets. Failures are `Config` errors; none include the URL.
-pub fn build_sink(d: &Destination, secrets: &dyn SecretStore) -> Result<Arc<dyn Sink>, StageError> {
+/// Credential Manager secrets, on the shared clients and clock of `http`. Failures are
+/// `Config` errors; none include the URL.
+pub fn build_sink(
+    http: &HttpContext,
+    d: &Destination,
+    secrets: &dyn SecretStore,
+) -> Result<Arc<dyn Sink>, StageError> {
     let unavailable = |_| config_err("secret store unavailable");
     let url = secrets
         .get(&SecretKey::DestinationUrl(d.id.clone()))
@@ -76,6 +83,7 @@ pub fn build_sink(d: &Destination, secrets: &dyn SecretStore) -> Result<Arc<dyn 
                 timeout: d.timeout(),
                 follow_redirects: d.follow_redirects,
             },
+            http,
         ))),
     }
 }
@@ -93,14 +101,16 @@ pub async fn send_test(
 pub struct SettingsSinkResolver {
     settings_path: PathBuf,
     secrets: Arc<dyn SecretStore>,
+    http: HttpContext,
 }
 
 impl SettingsSinkResolver {
     /// `settings_path` is usually [`settings::settings_path`].
-    pub fn new(settings_path: PathBuf, secrets: Arc<dyn SecretStore>) -> Self {
+    pub fn new(settings_path: PathBuf, secrets: Arc<dyn SecretStore>, http: HttpContext) -> Self {
         Self {
             settings_path,
             secrets,
+            http,
         }
     }
 }
@@ -124,6 +134,6 @@ impl SinkResolver for SettingsSinkResolver {
             .iter()
             .find(|d| &d.id == id)
             .ok_or_else(|| config_err("destination not found"))?;
-        build_sink(d, self.secrets.as_ref())
+        build_sink(&self.http, d, self.secrets.as_ref())
     }
 }

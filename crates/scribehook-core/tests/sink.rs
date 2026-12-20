@@ -2,10 +2,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::DateTime;
+use scribehook_core::clock::FakeClock;
 use scribehook_core::destination::{
     AuthMode, Destination, DestinationId, DestinationKind, PayloadFormat,
 };
 use scribehook_core::errors::{ErrorClass, NO_ANSWER_WAIT, Stage, StageError};
+use scribehook_core::http_client::HttpContext;
 use scribehook_core::payload::{Payload, encode, sign, test_payload};
 use scribehook_core::secrets::{MemoryStore, SecretError, SecretKey, SecretStore};
 use scribehook_core::settings::{self, Settings};
@@ -60,7 +62,7 @@ fn hdr(r: &wiremock::Request, name: &str) -> Option<String> {
 async fn posts_json_with_idempotency_key() {
     let srv = ok_server().await;
     let d = dest("t", DestinationKind::Generic, AuthMode::None);
-    let sink = build_sink(&d, &store(&d, &srv.uri(), None)).unwrap();
+    let sink = build_sink(&HttpContext::system(), &d, &store(&d, &srv.uri(), None)).unwrap();
     let p = payload();
     sink.deliver(&p).await.unwrap();
     let r = &srv.received_requests().await.unwrap()[0];
@@ -73,13 +75,18 @@ async fn posts_json_with_idempotency_key() {
 }
 
 #[tokio::test]
-async fn signature_matches_body() {
+async fn signature_matches_body_at_the_clock_s_time() {
     let srv = ok_server().await;
     let d = dest("t", DestinationKind::Generic, AuthMode::Hmac);
-    let sink = build_sink(&d, &store(&d, &srv.uri(), Some("s3cret"))).unwrap();
+    let at = DateTime::parse_from_rfc3339("2026-12-18T09:00:00Z")
+        .unwrap()
+        .to_utc();
+    let http = HttpContext::new(Arc::new(FakeClock::new(at)));
+    let sink = build_sink(&http, &d, &store(&d, &srv.uri(), Some("s3cret"))).unwrap();
     sink.deliver(&payload()).await.unwrap();
     let r = &srv.received_requests().await.unwrap()[0];
-    let ts: i64 = hdr(r, "x-scribehook-timestamp").unwrap().parse().unwrap();
+    let ts = at.timestamp();
+    assert_eq!(hdr(r, "x-scribehook-timestamp").unwrap(), ts.to_string());
     assert_eq!(
         hdr(r, "x-scribehook-signature").unwrap(),
         sign(b"s3cret", ts, &r.body)
@@ -92,7 +99,7 @@ async fn no_signature_headers_without_secret() {
         let srv = ok_server().await;
         let d = dest("t", DestinationKind::Generic, AuthMode::Hmac);
         let st = store(&d, &srv.uri(), secret);
-        let sink = build_sink(&d, &st).unwrap();
+        let sink = build_sink(&HttpContext::system(), &d, &st).unwrap();
         sink.deliver(&payload()).await.unwrap();
         let r = &srv.received_requests().await.unwrap()[0];
         assert!(r.headers.get("x-scribehook-signature").is_none());
@@ -121,7 +128,12 @@ async fn header_token_sent() {
             header: "X-Api-Token".into(),
         },
     );
-    let sink = build_sink(&d, &store(&d, &srv.uri(), Some("tok"))).unwrap();
+    let sink = build_sink(
+        &HttpContext::system(),
+        &d,
+        &store(&d, &srv.uri(), Some("tok")),
+    )
+    .unwrap();
     sink.deliver(&payload()).await.unwrap();
     let r = &srv.received_requests().await.unwrap()[0];
     assert_eq!(hdr(r, "x-api-token").unwrap(), "tok");
@@ -148,9 +160,13 @@ async fn header_token_invalid_name_is_config() {
                 header: name.into(),
             },
         );
-        let e = build_sink(&d, &store(&d, "http://127.0.0.1:1/", Some("tok")))
-            .err()
-            .unwrap_or_else(|| panic!("{name:?} accepted"));
+        let e = build_sink(
+            &HttpContext::system(),
+            &d,
+            &store(&d, "http://127.0.0.1:1/", Some("tok")),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{name:?} accepted"));
         assert_eq!(e.class, ErrorClass::Config, "{name:?}");
         assert_eq!(e.stage, Stage::Delivery);
     }
@@ -165,9 +181,13 @@ fn header_token_missing_secret_is_config() {
             header: "X-Token".into(),
         },
     );
-    let e = build_sink(&d, &store(&d, "http://127.0.0.1:1/", None))
-        .err()
-        .unwrap();
+    let e = build_sink(
+        &HttpContext::system(),
+        &d,
+        &store(&d, "http://127.0.0.1:1/", None),
+    )
+    .err()
+    .unwrap();
     assert_eq!(e.class, ErrorClass::Config);
 }
 
@@ -185,7 +205,7 @@ async fn status_mapping() {
             .mount(&srv)
             .await;
         let d = dest("t", DestinationKind::Generic, AuthMode::None);
-        let sink = build_sink(&d, &store(&d, &srv.uri(), None)).unwrap();
+        let sink = build_sink(&HttpContext::system(), &d, &store(&d, &srv.uri(), None)).unwrap();
         let r = sink.deliver(&payload()).await;
         match want {
             None => r.unwrap(),
@@ -209,7 +229,7 @@ async fn a_wait_the_destination_asks_for_is_kept() {
         .mount(&srv)
         .await;
     let d = dest("t", DestinationKind::Generic, AuthMode::None);
-    let sink = build_sink(&d, &store(&d, &srv.uri(), None)).unwrap();
+    let sink = build_sink(&HttpContext::system(), &d, &store(&d, &srv.uri(), None)).unwrap();
     let e = sink.deliver(&payload()).await.unwrap_err();
     assert_eq!(e.class, ErrorClass::Retryable);
     assert_eq!(e.retry_after_secs, Some(300));
@@ -231,6 +251,7 @@ async fn a_delivery_with_no_answer_in_time_may_have_arrived_and_waits_long() {
             timeout: std::time::Duration::from_millis(300),
             follow_redirects: false,
         },
+        &HttpContext::system(),
     );
     let e = sink.deliver(&payload()).await.unwrap_err();
     assert_eq!(e.class, ErrorClass::Retryable);
@@ -247,7 +268,12 @@ async fn a_delivery_with_no_answer_in_time_may_have_arrived_and_waits_long() {
 async fn a_delivery_that_cannot_connect_has_not_arrived() {
     let d = dest("t", DestinationKind::Generic, AuthMode::None);
     // Nothing listens on port 9 (discard) here: the connection is refused.
-    let sink = build_sink(&d, &store(&d, "http://127.0.0.1:9/", None)).unwrap();
+    let sink = build_sink(
+        &HttpContext::system(),
+        &d,
+        &store(&d, "http://127.0.0.1:9/", None),
+    )
+    .unwrap();
     let e = sink.deliver(&payload()).await.unwrap_err();
     assert!(!e.may_have_arrived());
 }
@@ -270,7 +296,7 @@ async fn deliver_following(
 ) -> Result<(), StageError> {
     let mut d = dest("t", DestinationKind::Generic, auth);
     d.follow_redirects = true;
-    let sink = build_sink(&d, &store(&d, url, secret)).unwrap();
+    let sink = build_sink(&HttpContext::system(), &d, &store(&d, url, secret)).unwrap();
     sink.deliver(&payload()).await
 }
 
@@ -377,7 +403,7 @@ async fn redirect_is_not_followed() {
         .mount(&srv)
         .await;
     let d = dest("t", DestinationKind::Generic, AuthMode::None);
-    let sink = build_sink(&d, &store(&d, &srv.uri(), None)).unwrap();
+    let sink = build_sink(&HttpContext::system(), &d, &store(&d, &srv.uri(), None)).unwrap();
     let e = sink.deliver(&payload()).await.unwrap_err();
     assert_eq!(e.class, ErrorClass::Config);
     assert_eq!(target.received_requests().await.unwrap().len(), 0);
@@ -387,7 +413,7 @@ async fn redirect_is_not_followed() {
 async fn connect_failure_is_retryable_and_leaks_nothing() {
     let d = dest("t", DestinationKind::Generic, AuthMode::None);
     let url = "http://127.0.0.1:1/hook/TOKEN123";
-    let sink = build_sink(&d, &store(&d, url, None)).unwrap();
+    let sink = build_sink(&HttpContext::system(), &d, &store(&d, url, None)).unwrap();
     let e = sink.deliver(&payload()).await.unwrap_err();
     assert_eq!(e.class, ErrorClass::Retryable);
     assert!(!e.detail.contains("TOKEN123"));
@@ -397,7 +423,9 @@ async fn connect_failure_is_retryable_and_leaks_nothing() {
 #[test]
 fn factory_empty_url_is_config() {
     let d = dest("t", DestinationKind::Generic, AuthMode::None);
-    let e = build_sink(&d, &store(&d, "", None)).err().unwrap();
+    let e = build_sink(&HttpContext::system(), &d, &store(&d, "", None))
+        .err()
+        .unwrap();
     assert_eq!(e.class, ErrorClass::Config);
 }
 
@@ -412,7 +440,7 @@ async fn header_token_invalid_value_is_config() {
         },
     );
     let st = store(&d, &srv.uri(), Some("tok\nX-Evil: 1"));
-    let e = build_sink(&d, &st).err().unwrap();
+    let e = build_sink(&HttpContext::system(), &d, &st).err().unwrap();
     assert_eq!(e.class, ErrorClass::Config);
     assert_eq!(srv.received_requests().await.unwrap().len(), 0);
 }
@@ -420,7 +448,9 @@ async fn header_token_invalid_value_is_config() {
 #[test]
 fn factory_missing_url_is_config() {
     let d = dest("t", DestinationKind::Generic, AuthMode::None);
-    let e = build_sink(&d, &MemoryStore::new()).err().unwrap();
+    let e = build_sink(&HttpContext::system(), &d, &MemoryStore::new())
+        .err()
+        .unwrap();
     assert_eq!(e.class, ErrorClass::Config);
     assert_eq!(e.stage, Stage::Delivery);
 }
@@ -434,7 +464,9 @@ fn non_http_scheme_is_config() {
         "not a url",
         "javascript:alert(1)",
     ] {
-        let e = build_sink(&d, &store(&d, url, None)).err().unwrap();
+        let e = build_sink(&HttpContext::system(), &d, &store(&d, url, None))
+            .err()
+            .unwrap();
         assert_eq!(e.class, ErrorClass::Config, "{url}");
         assert!(!e.detail.contains("example.com"));
     }
@@ -456,7 +488,9 @@ impl SecretStore for BrokenStore {
 #[test]
 fn store_error_is_config() {
     let d = dest("t", DestinationKind::Generic, AuthMode::None);
-    let e = build_sink(&d, &BrokenStore).err().unwrap();
+    let e = build_sink(&HttpContext::system(), &d, &BrokenStore)
+        .err()
+        .unwrap();
     assert_eq!(e.class, ErrorClass::Config);
 }
 
@@ -493,8 +527,16 @@ async fn make_and_zapier_presets_send_identical_body() {
     st.put(&SecretKey::DestinationUrl(zap.id.clone()), &b.uri())
         .unwrap();
     let p = payload();
-    build_sink(&make, &st).unwrap().deliver(&p).await.unwrap();
-    build_sink(&zap, &st).unwrap().deliver(&p).await.unwrap();
+    build_sink(&HttpContext::system(), &make, &st)
+        .unwrap()
+        .deliver(&p)
+        .await
+        .unwrap();
+    build_sink(&HttpContext::system(), &zap, &st)
+        .unwrap()
+        .deliver(&p)
+        .await
+        .unwrap();
     let ra = &a.received_requests().await.unwrap()[0];
     let rb = &b.received_requests().await.unwrap()[0];
     assert_eq!(ra.body, rb.body);
@@ -518,7 +560,7 @@ fn resolver_fixture(srv_uri: &str) -> (tempfile::TempDir, PathBuf, Arc<MemorySto
 async fn resolver_builds_sink_and_reloads_settings() {
     let srv = ok_server().await;
     let (_dir, path, st, d) = resolver_fixture(&srv.uri());
-    let r = SettingsSinkResolver::new(path.clone(), st);
+    let r = SettingsSinkResolver::new(path.clone(), st, HttpContext::system());
     r.sink_for(&d.id)
         .await
         .unwrap()
@@ -537,7 +579,7 @@ async fn resolver_builds_sink_and_reloads_settings() {
 #[tokio::test]
 async fn resolver_unknown_destination_is_config() {
     let (_dir, path, st, _d) = resolver_fixture("http://127.0.0.1:1/");
-    let r = SettingsSinkResolver::new(path, st);
+    let r = SettingsSinkResolver::new(path, st, HttpContext::system());
     let e = r.sink_for(&id("nope")).await.err().unwrap();
     assert_eq!(e.class, ErrorClass::Config);
     assert_eq!(e.stage, Stage::Delivery);
@@ -548,7 +590,7 @@ async fn resolver_settings_that_are_not_json_are_config() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     std::fs::write(&path, "{ not json").unwrap();
-    let r = SettingsSinkResolver::new(path, Arc::new(MemoryStore::new()));
+    let r = SettingsSinkResolver::new(path, Arc::new(MemoryStore::new()), HttpContext::system());
     let e = r.sink_for(&id("hook")).await.err().unwrap();
     assert_eq!(e.class, ErrorClass::Config);
 }
@@ -559,7 +601,7 @@ async fn resolver_settings_that_cannot_be_read_right_now_are_retried() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     std::fs::create_dir(&path).unwrap();
-    let r = SettingsSinkResolver::new(path, Arc::new(MemoryStore::new()));
+    let r = SettingsSinkResolver::new(path, Arc::new(MemoryStore::new()), HttpContext::system());
     let e = r.sink_for(&id("hook")).await.err().unwrap();
     assert_eq!(e.class, ErrorClass::Retryable);
     assert_eq!(e.stage, Stage::Delivery);

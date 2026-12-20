@@ -9,7 +9,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
@@ -21,6 +21,7 @@ use scribehook_core::audio::watch::DeviceWatcher;
 use scribehook_core::audio::{DeviceInfo, list_input_devices};
 use scribehook_core::clock::SystemClock;
 use scribehook_core::disk::{self, DiskStatus};
+use scribehook_core::http_client::HttpContext;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::logging::init_logging;
 use scribehook_core::paths::{FsProbe, RealFsProbe, default_log_dir, default_work_dir};
@@ -206,7 +207,17 @@ fn dialog_builder(title: &str, size: [f32; 2]) -> egui::ViewportBuilder {
 /// every job with a configuration error, shown as a problem).
 pub fn transcriber(s: &Settings, secrets: &dyn SecretStore) -> Arc<dyn Transcriber> {
     let key = stored_api_key(secrets).unwrap_or_default();
-    Arc::new(ElevenLabs::new(ElevenLabsConfig::from_settings(s, key)))
+    Arc::new(ElevenLabs::with_http(
+        ElevenLabsConfig::from_settings(s, key),
+        http(),
+    ))
+}
+
+/// The HTTP clients (one connection pool per redirect policy) and the clock every
+/// request of the app shares.
+pub fn http() -> &'static HttpContext {
+    static HTTP: OnceLock<HttpContext> = OnceLock::new();
+    HTTP.get_or_init(HttpContext::system)
 }
 
 /// The stored ElevenLabs API key, if one is stored and readable and not empty.
@@ -385,7 +396,11 @@ pub fn run() -> i32 {
             worker: WorkerDeps {
                 store,
                 transcriber: transcriber(&settings, secrets.as_ref()),
-                sinks: Arc::new(SettingsSinkResolver::new(path.clone(), secrets.clone())),
+                sinks: Arc::new(SettingsSinkResolver::new(
+                    path.clone(),
+                    secrets.clone(),
+                    http().clone(),
+                )),
                 source: settings.source.clone(),
                 // Set by the host from `archive`.
                 archive_root: None,

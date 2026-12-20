@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
-use scribehook_core::clock::SystemClock;
+use scribehook_core::clock::{Clock, SystemClock};
+use scribehook_core::http_client::HttpContext;
 use scribehook_core::jobs::store::JobStore;
 use scribehook_core::pipeline::{Worker, WorkerDeps, WorkerEvent};
 use scribehook_core::secrets::{SecretKey, SecretStore};
@@ -44,18 +45,22 @@ pub async fn run(ctx: &Ctx, retry_failed: bool) -> Result<ExitCode> {
     }
     let work_dir = s.effective_work_dir();
     let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let http = HttpContext::new(clock.clone());
     let deps = WorkerDeps {
         store: JobStore::open(&work_dir)?,
-        transcriber: Arc::new(ElevenLabs::new(ElevenLabsConfig::from_settings(
-            &s, api_key,
-        ))),
+        transcriber: Arc::new(ElevenLabs::with_http(
+            ElevenLabsConfig::from_settings(&s, api_key),
+            &http,
+        )),
         sinks: Arc::new(SettingsSinkResolver::new(
             ctx.settings_path.clone(),
             ctx.secrets.clone(),
+            http,
         )),
         source: s.source.clone(),
         archive_root: s.archive.root(),
-        clock: Arc::new(SystemClock),
+        clock,
         events,
     };
     let mut worker = Worker::new(deps);

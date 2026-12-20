@@ -436,7 +436,7 @@ fn test_destination(
     store: &dyn SecretStore,
     source: &str,
 ) -> Result<(), StageError> {
-    let sink = build_sink(d, store)?;
+    let sink = build_sink(crate::app::http(), d, store)?;
     let rt = crate::runtime::test_runtime(Stage::Delivery)?;
     rt.block_on(send_test(
         &*sink,

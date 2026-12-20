@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::io::{self, SeekFrom};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -13,9 +14,11 @@ use tokio_util::io::ReaderStream;
 
 use super::{AudioUpload, Transcriber};
 use crate::audio::wav::pcm_data_range;
+use crate::clock::Clock;
 use crate::errors::{
     ErrorClass, Stage, StageError, classify_io, classify_transport, retry_after, transport_kind,
 };
+use crate::http_client::HttpContext;
 use crate::jobs::{Transcript, UploadMode};
 use crate::settings::Settings;
 
@@ -73,6 +76,8 @@ pub struct ElevenLabs {
     cfg: ElevenLabsConfig,
     /// `None` if the HTTP client could not be built (reported as a Config error).
     client: Option<Client>,
+    /// Reads `Retry-After` dates.
+    clock: Arc<dyn Clock>,
 }
 
 impl fmt::Debug for ElevenLabs {
@@ -84,12 +89,20 @@ impl fmt::Debug for ElevenLabs {
 }
 
 impl ElevenLabs {
-    /// Builds the HTTP client (15 s connect timeout, redirects disabled so the API key is
-    /// never forwarded to another host).
+    /// With clients of its own and the wall clock (for tests; the app shares one
+    /// [`HttpContext`]).
     pub fn new(cfg: ElevenLabsConfig) -> Self {
-        let client =
-            crate::http_client::build(None, reqwest::redirect::Policy::none(), "ElevenLabs");
-        Self { cfg, client }
+        Self::with_http(cfg, &HttpContext::system())
+    }
+
+    /// On the clients and clock of `http`: the client that follows no redirect, so the
+    /// API key never goes to another host.
+    pub fn with_http(cfg: ElevenLabsConfig, http: &HttpContext) -> Self {
+        Self {
+            cfg,
+            client: http.plain(),
+            clock: http.clock(),
+        }
     }
 
     fn url(&self) -> String {
@@ -226,7 +239,7 @@ impl Transcriber for ElevenLabs {
 
         let status = resp.status();
         if !status.is_success() {
-            let wait = retry_after(resp.headers(), chrono::Utc::now());
+            let wait = retry_after(resp.headers(), self.clock.now());
             return Err(
                 StageError::http(Stage::Transcription, status.as_u16(), "ElevenLabs")
                     .with_retry_after(wait),

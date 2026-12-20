@@ -62,7 +62,11 @@ async fn test(ctx: &Ctx, s: &Settings, id: &DestinationId) -> Result<ExitCode> {
         "sending test payload to {}",
         url.as_deref().map_or("<no url>".to_owned(), mask_url)
     );
-    let resolver = SettingsSinkResolver::new(ctx.settings_path.clone(), ctx.secrets.clone());
+    let resolver = SettingsSinkResolver::new(
+        ctx.settings_path.clone(),
+        ctx.secrets.clone(),
+        scribehook_core::http_client::HttpContext::system(),
+    );
     let now = chrono::Local::now().fixed_offset();
     let result = match resolver.sink_for(id).await {
         Ok(sink) => send_test(&*sink, &s.source, now).await,
