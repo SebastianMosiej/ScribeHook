@@ -3341,6 +3341,7 @@ dependencies = [
  "crossbeam-channel",
  "eframe",
  "global-hotkey",
+ "raw-window-handle",
  "scribehook-core",
  "tempfile",
  "tokio",

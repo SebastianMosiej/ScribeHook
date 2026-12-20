@@ -63,6 +63,9 @@ use crate::win::{self, Hwnd, placement, system_theme, widget as win_widget};
 
 /// The root (settings) window's title; also used to find its HWND.
 pub const ROOT_TITLE: &str = "ScribeHook";
+/// The fixed titles the dialogs are found by (see [`Dialog`]).
+const MISSING_MIC_FINDER: &str = "ScribeHook missing-microphone window";
+const DISK_BLOCKED_FINDER: &str = "ScribeHook disk-blocked window";
 /// Logical size of the root window.
 const ROOT_SIZE: [f32; 2] = [720.0, 520.0];
 /// Distance of the widget's default place from the work area's corner, in pixels.
@@ -125,8 +128,8 @@ fn disk_blocked_id() -> egui::ViewportId {
 }
 
 /// A dialog window and what it shows; declared every pass while it is open (a viewport
-/// that is not declared is closed by egui). Its title is the translated caption, which is
-/// also how its window is found.
+/// that is not declared is closed by egui). Until its window is found it is titled with
+/// a fixed name (`finder`), which is how it is found; then with its translated caption.
 struct Dialog<C> {
     /// What the window shows.
     content: C,
@@ -145,13 +148,27 @@ impl<C> Dialog<C> {
         }
     }
 
-    /// Finds the window once and shows it without taking focus (the user may be typing
-    /// elsewhere); later brings it to the front when asked.
-    fn place(&mut self, ctx: &egui::Context, title: &str, saved: Option<&WindowPlacement>) {
+    /// The title to declare: the fixed `finder` until the window is found, then `title`.
+    fn title<'a>(&self, finder: &'a str, title: &'a str) -> &'a str {
+        if self.hwnd.is_some() { title } else { finder }
+    }
+
+    /// Finds the window by `finder` once, gives it its caption `title` and shows it
+    /// without taking focus (the user may be typing elsewhere); later brings it to the
+    /// front when asked.
+    fn place(
+        &mut self,
+        ctx: &egui::Context,
+        finder: &str,
+        title: &str,
+        saved: Option<&WindowPlacement>,
+    ) {
         if self.hwnd.is_none() {
-            self.hwnd = win::find_own_window(title);
+            self.hwnd = win::find_own_window(finder);
             match self.hwnd {
                 Some(h) => {
+                    // Before it is shown; egui sets the same from the next pass on.
+                    win::set_title(h, title);
                     // Dialogs have a fixed size: only their place comes back; Windows'
                     // own place when the saved one no longer fits.
                     placement::restore_window(h, saved, false, |cur| cur);
@@ -411,6 +428,7 @@ pub fn run() -> i32 {
                     notices,
                     instance,
                     settings_read,
+                    root_hwnd: win::from_window_handle(cc),
                 },
             )))
         }),
@@ -446,6 +464,8 @@ struct Startup {
     instance: InstanceGuard,
     /// The settings came from the file (not defaults standing in for an unreadable one).
     settings_read: bool,
+    /// The root window, from eframe.
+    root_hwnd: Option<Hwnd>,
 }
 
 /// The UI thread's state. `lang` and `hotkey_error` live here, not in the snapshot: the
@@ -635,7 +655,7 @@ impl App {
             widget_pending_show: false,
             show_root,
             root_settle_until: Some(Instant::now() + ROOT_SETTLE),
-            root_hwnd: None,
+            root_hwnd: s.root_hwnd,
             root_shown: false,
             main,
             fonts: Fallbacks::default(),
@@ -1030,7 +1050,7 @@ impl App {
         let mic_title = i18n::t(lang, T::MissingMicTitle);
         let disk_title = i18n::t(lang, T::DiskBlockedTitle);
         if let Some(d) = &self.missing_mic {
-            let builder = dialog_builder(mic_title, missing_mic::SIZE);
+            let builder = dialog_builder(d.title(MISSING_MIC_FINDER, mic_title), missing_mic::SIZE);
             let action = ctx.show_viewport_immediate(missing_mic_id(), builder, |ui, _| {
                 missing_mic::draw(ui, &d.content, short_names, lang, &theme)
             });
@@ -1045,11 +1065,12 @@ impl App {
         }
         if let Some(d) = &mut self.missing_mic {
             let saved = self.main.draft.base().windows.get(WIN_MISSING_MIC).cloned();
-            d.place(ctx, mic_title, saved.as_ref());
+            d.place(ctx, MISSING_MIC_FINDER, mic_title, saved.as_ref());
         }
         if let Some(d) = &self.disk_blocked {
             let (free, block) = d.content;
-            let builder = dialog_builder(disk_title, disk_blocked::SIZE);
+            let builder =
+                dialog_builder(d.title(DISK_BLOCKED_FINDER, disk_title), disk_blocked::SIZE);
             let action = ctx.show_viewport_immediate(disk_blocked_id(), builder, |ui, _| {
                 disk_blocked::draw(ui, free, block, lang)
             });
@@ -1060,7 +1081,7 @@ impl App {
             }
         }
         if let Some(d) = &mut self.disk_blocked {
-            d.place(ctx, disk_title, None);
+            d.place(ctx, DISK_BLOCKED_FINDER, disk_title, None);
         }
     }
 
@@ -1293,7 +1314,8 @@ impl App {
         );
     }
 
-    /// The root window, found once (finding it walks every top-level window).
+    /// The root window: from eframe, else found once by its fixed title (finding it walks
+    /// every top-level window).
     fn root(&mut self) -> Option<Hwnd> {
         if self.root_hwnd.is_none() {
             self.root_hwnd = win::find_own_window(ROOT_TITLE);

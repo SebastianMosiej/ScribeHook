@@ -20,9 +20,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
     IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SetForegroundWindow, ShowWindow,
+    SetForegroundWindow, SetWindowTextW, ShowWindow,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, HSTRING};
 
 /// A window handle that can cross threads. Win32 window calls such as `ShowWindow` may be
 /// made from any thread; across threads the call waits for the owning thread, so it
@@ -218,10 +218,24 @@ pub fn bring_to_front(h: Hwnd) {
     }
 }
 
+/// The Win32 handle of a window eframe gives a handle for (the root window).
+pub fn from_window_handle(w: &impl raw_window_handle::HasWindowHandle) -> Option<Hwnd> {
+    match w.window_handle().ok()?.as_raw() {
+        raw_window_handle::RawWindowHandle::Win32(h) => Some(Hwnd(h.hwnd.get())),
+        _ => None,
+    }
+}
+
+/// Sets a window's caption.
+pub fn set_title(h: Hwnd, title: &str) {
+    // SAFETY: any handle is accepted and a stale one fails harmlessly.
+    let _ = unsafe { SetWindowTextW(h.raw(), &HSTRING::from(title)) };
+}
+
 /// A top-level window of this process with exactly this title (eframe exposes no handle
-/// of a deferred viewport, so the handle is found by title; the UI spike did the same).
-/// Titles are translated: find a window once, before its title can change, and keep the
-/// handle.
+/// of a deferred or immediate viewport, so the handle is found by title; the UI spike
+/// did the same). Give `title` a fixed, untranslated name unique to the window, not its
+/// caption: a translation could match another window, or change before the lookup.
 pub fn find_own_window(title: &str) -> Option<Hwnd> {
     struct Find {
         pid: u32,
@@ -295,6 +309,35 @@ mod tests {
         assert!(is_visible(h) && is_cloaked(h), "shown, still cloaked");
         cloak(h, false);
         assert!(!is_cloaked(h), "uncloaked");
+        // SAFETY: the window was created above on this thread.
+        let _ = unsafe { DestroyWindow(raw) };
+    }
+
+    #[test]
+    fn a_window_found_by_its_fixed_name_keeps_its_handle_under_a_new_caption() {
+        // SAFETY: a hidden top-level window of a system class, destroyed below.
+        let raw = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("ScribeHook find test window"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                100,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("window created");
+        let h = Hwnd::from_raw(raw);
+        assert_eq!(find_own_window("ScribeHook find test window"), Some(h));
+        set_title(h, "Brak mikrofonu");
+        assert_eq!(find_own_window("ScribeHook find test window"), None);
+        assert_eq!(find_own_window("Brak mikrofonu"), Some(h));
         // SAFETY: the window was created above on this thread.
         let _ = unsafe { DestroyWindow(raw) };
     }

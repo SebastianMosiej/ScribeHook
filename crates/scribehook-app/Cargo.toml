@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
 tray-icon = "0.28.0"
+raw-window-handle = "0.6.2"
 global-hotkey = "0.11.0"
 scribehook-core = { path = "../scribehook-core" }
 chrono = { workspace = true, features = ["clock"] }
