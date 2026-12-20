@@ -90,10 +90,10 @@ The `Transcriber` and `Sink` traits are extension points for future features (lo
   - **Neutral** – all the rest, including new/unknown devices.
   - Devices are remembered by ID (with the last known name, so that disconnected ones are visible in the settings list).
   - At recording start the widget briefly shows the name of the microphone in use (e.g. "REC · USB Mic").
-- A start that gives no audio for 3 s re-opens the device once; 3 s more without audio ends it as "microphone not responding" (no empty file is kept). The wait is long because a Bluetooth headset switches to its hands-free profile when capture starts, which often takes 1–3 s, and a re-open mid-switch restarts it.
   - **No preferred microphone connected → recording does NOT start (user decision).** A small window appears: "None of the preferred microphones is connected" + a list of currently connected ones (with their group: neutral/blocked) and the buttons **"Microphone settings"** (opens the main window directly on the microphones section, where the groups can be changed, including unblocking a device) and **"Close"**. Neutral microphones are never used automatically – only after being added to preferred. Pressing the shortcut again while the window is open does not open a second one, it brings the existing one forward.
   - Settings: a list of all known microphones with a live level, ↑/↓ buttons (order of preferred) and a group selector.
 - **The audio client is opened at application start and on device change, but the stream is started only by the shortcut** (target < 300 ms). The microphone is not active between recordings (the Windows privacy indicator does not stay lit). If the spike measurement shows that `Start()` alone is slow, the decision goes back to the user (see §9).
+- A start that gives no audio for 3 s re-opens the device once; 3 s more without audio ends it as "microphone not responding" (no empty file is kept). The wait is long because a Bluetooth headset switches to its hands-free profile when capture starts, which often takes 1–3 s, and a re-open mid-switch restarts it.
 - **Recording quality – selectable in settings (user requirement):**
 
   | Quality | File on disk | Upload to ElevenLabs | Size |

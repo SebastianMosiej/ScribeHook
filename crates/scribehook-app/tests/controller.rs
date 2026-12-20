@@ -1,5 +1,5 @@
 use scribehook_app::controller::{
-    Controller, Effect, Input, Notice, RecPhase, SAVED_SHOWN, TestRefusal,
+    Controller, Effect, Input, Notice, QUIT_GUARD, RecPhase, SAVED_SHOWN, TestRefusal,
 };
 use scribehook_core::audio::recorder::{RecorderCommand, RecorderEvent};
 use scribehook_core::audio::{AudioError, DeviceInfo};
@@ -484,13 +484,10 @@ fn quit_guard_exits_after_timeout() {
     let mut c = live_ctl(t);
     c.handle(t, Input::Quit);
     assert!(
-        c.handle(t + Duration::from_millis(4900), Input::Tick)
+        c.handle(t + QUIT_GUARD - Duration::from_millis(100), Input::Tick)
             .is_empty()
     );
-    assert_eq!(
-        c.handle(t + Duration::from_secs(5), Input::Tick),
-        vec![Effect::Exit]
-    );
+    assert_eq!(c.handle(t + QUIT_GUARD, Input::Tick), vec![Effect::Exit]);
     assert!(
         c.handle(t + Duration::from_secs(6), Input::Tick).is_empty(),
         "exits once"

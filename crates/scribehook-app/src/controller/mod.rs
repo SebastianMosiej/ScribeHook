@@ -26,8 +26,11 @@ use std::time::{Duration, Instant};
 /// How long "Saved – processing" stays on the widget (§6.7).
 pub const SAVED_SHOWN: Duration = Duration::from_millis(1500);
 /// After `Quit` during a recording, exit at the latest this long after (the `Recording`
-/// job is then recovered by `Worker::resume` at the next start).
-pub const QUIT_GUARD: Duration = Duration::from_secs(5);
+/// job is then recovered by `Worker::resume` at the next start). Longer than a start that
+/// never gets audio takes to give up (two watchdog waits), so such a start ends first.
+pub const QUIT_GUARD: Duration = scribehook_core::audio::recorder::START_WATCHDOG
+    .saturating_mul(2)
+    .saturating_add(Duration::from_secs(2));
 
 /// Something that happened.
 #[derive(Debug, Clone)]
